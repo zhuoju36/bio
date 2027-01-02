@@ -304,18 +304,6 @@ const STRUCT_LAYER = {
       client: './client/index.js',
     },
     {
-      id: 'bio-plugin-struct-material-takeoff',
-      entry: '@building-in-one/bio-plugin-struct-material-takeoff',
-      name: '结构材料统计',
-      trustLevel: 'official' as const,
-      // 只读派生当前项目文档的材料汇总/明细：Ribbon「构件设计 → 材料」+
-      // 非模态对话框 + `/api/struct/material-takeoff` + 三类 AI 工具。不写
-      // 文档、不要求求解（因此不放按结果状态禁用的「结果」页）；缺工作台时
-      // 没有文档可读，因此声明硬依赖。
-      requires: ['bio-plugin-struct-workbench'],
-      client: './client/index.js',
-    },
-    {
       id: 'bio-plugin-struct-quantity-takeoff',
       entry: '@building-in-one/bio-plugin-struct-quantity-takeoff',
       name: '结构工程量统计',

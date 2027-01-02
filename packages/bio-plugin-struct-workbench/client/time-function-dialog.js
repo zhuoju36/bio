@@ -27,6 +27,7 @@
 
 import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 
 import { TIME_SERIES_KIND_OPTIONS, createTableEditor } from './case-dialog.js'
 import {
@@ -71,6 +72,16 @@ export function blankTimeFunctionDraft() {
   return { name: '', kind: 'trig', a: '1', b: '1', c: '0', points: [], note: '' }
 }
 
+/** 新建时程函数：沿用合法的 1 Hz 简谐默认，并生成唯一名称。 */
+export function newTimeFunctionDraft(options = {}) {
+  const draft = blankTimeFunctionDraft()
+  draft.name = uniqueDefinitionName(
+    t('workbench.default-name.time-function'),
+    options.existingNames,
+  )
+  return draft
+}
+
 /** 文档里的时程函数 → 编辑草稿。 */
 export function timeFunctionDraftOf(timeFunction) {
   const draft = blankTimeFunctionDraft()
@@ -90,7 +101,7 @@ export function timeFunctionDraftOf(timeFunction) {
 export function copyTimeFunctionDraft(draft) {
   return {
     ...draft,
-    name: draft.name.trim() === '' ? '' : `${draft.name} 副本`,
+    name: draft.name.trim() === '' ? '' : t('workbench.auto.11ed043c6f', { p0: draft.name }),
     points: Array.isArray(draft.points) ? draft.points.map((row) => ({ ...row })) : [],
   }
 }
@@ -114,7 +125,7 @@ export function timeFunctionSummary(timeFunction) {
   const c = numberFromText(timeFunction.c)
   if (kind === 'table') {
     const count = Array.isArray(timeFunction.points) ? timeFunction.points.length : 0
-    return `表格 ${count} 点`
+    return t('workbench.auto.27a203cc43', { p0: count })
   }
   if (kind === 'const') return `a=${a ?? '?'}`
   if (kind === 'linear') return `a=${a ?? '?'}, b=${b ?? '?'} /s`
@@ -199,10 +210,10 @@ export function timeFunctionFromDraft(draft) {
     return { name, kind, points: parsed.points, ...(note === '' ? {} : { note }) }
   }
   const a = numberFromText(draft?.a)
-  if (a === undefined) throw new Error('时程函数的 a 必须是有限数。')
+  if (a === undefined) throw new Error(t('workbench.auto.0fc91fce52'))
   if (kind === 'const') return { name, kind, a, ...(note === '' ? {} : { note }) }
   const b = numberFromText(draft?.b)
-  if (b === undefined) throw new Error('时程函数的 b 必须是有限数。')
+  if (b === undefined) throw new Error(t('workbench.auto.608dd90ebd'))
   const c = numberFromText(draft?.c)
   return {
     name,
@@ -305,7 +316,7 @@ export function renderTimeFunctionPreview(doc, host, draft, kit) {
     viewBox: `0 0 ${width} ${height}`,
     class: 'tf-preview-svg',
     role: 'img',
-    'aria-label': '时程函数曲线预览',
+    'aria-label': t('workbench.auto.ed5b050cfb'),
   })
 
   // 零线（a=0）：让用户一眼看出波形是否过零。
@@ -390,7 +401,7 @@ export function openTimeFunctionDialog(api, options = {}) {
 
   let snapshot = null
   let currentId = null
-  let draft = blankTimeFunctionDraft()
+  let draft = newTimeFunctionDraft()
   let dirty = false
   let saving = false
   let closed = false
@@ -411,8 +422,11 @@ export function openTimeFunctionDialog(api, options = {}) {
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
+      const existingNames = Array.isArray(snapshot?.timeFunctions)
+        ? snapshot.timeFunctions.map((item) => item?.name)
+        : []
       currentId = null
-      draft = blankTimeFunctionDraft()
+      draft = newTimeFunctionDraft({ existingNames })
       dirty = false
       renderForm()
       renderList()
@@ -506,9 +520,9 @@ export function openTimeFunctionDialog(api, options = {}) {
     if (frame.confirm === undefined) return true
     return (
       (await frame.confirm(t('workbench.time-function.discard'), {
-        title: '未应用的修改',
-        detail: '继续会丢弃当前表单里的改动。',
-        confirmLabel: '丢弃修改',
+        title: t('workbench.auto.136cebc3ef'),
+        detail: t('workbench.auto.84996bcbfb'),
+        confirmLabel: t('workbench.auto.8968277972'),
         tone: 'danger',
       })) === true
     )
@@ -693,7 +707,7 @@ export function openTimeFunctionDialog(api, options = {}) {
       selectFunction(functions[0].id)
     } else {
       currentId = null
-      draft = blankTimeFunctionDraft()
+      draft = newTimeFunctionDraft()
       dirty = false
       renderForm()
     }
@@ -751,9 +765,9 @@ export function openTimeFunctionDialog(api, options = {}) {
     if (
       frame.confirm !== undefined &&
       (await frame.confirm(t('workbench.time-function.delete-confirm', { name }), {
-        title: '删除时程函数',
-        detail: '被时程荷载引用时服务端会拒绝并说明引用位置。可以用撤销恢复。',
-        confirmLabel: '删除',
+        title: t('workbench.auto.89dfaf8441'),
+        detail: t('workbench.auto.c0717af248'),
+        confirmLabel: t('workbench.auto.8b640daf84'),
         tone: 'danger',
       })) !== true
     ) {
@@ -777,7 +791,7 @@ export function openTimeFunctionDialog(api, options = {}) {
     }
     dirty = false
     currentId = null
-    draft = blankTimeFunctionDraft()
+    draft = newTimeFunctionDraft()
     await reload(undefined)
     frame.footerError.textContent = ''
     api.setStatus?.(t('workbench.time-function.deleted', { name }))

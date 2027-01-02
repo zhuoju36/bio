@@ -38,6 +38,9 @@
     "test": "node --test client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
+  "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*"
+  },
   "devDependencies": {
     "three": "^0.187.0"
   }

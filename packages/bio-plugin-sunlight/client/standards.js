@@ -67,6 +67,7 @@
  * 而不是分钟数。
  */
 
+import { t } from './i18n.js'
 /** 建筑气候区划（罗马数字，与 GB 50180-2018 4.0.9 表格同一套）。 */
 export const SUNLIGHT_CLIMATE_ZONES = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'])
 
@@ -74,7 +75,9 @@ export const SUNLIGHT_CLIMATE_ZONES = Object.freeze(['I', 'II', 'III', 'IV', 'V'
 export const SUNLIGHT_JUDGMENT_DAYS = Object.freeze({
   'major-cold': Object.freeze({
     id: 'major-cold',
-    name: '大寒日',
+    get name() {
+      return t('sunlight.major-cold')
+    },
     month: 1,
     day: 20,
     startMinutes: 8 * 60,
@@ -83,7 +86,9 @@ export const SUNLIGHT_JUDGMENT_DAYS = Object.freeze({
   }),
   'winter-solstice': Object.freeze({
     id: 'winter-solstice',
-    name: '冬至日',
+    get name() {
+      return t('sunlight.winter-solstice')
+    },
     month: 12,
     day: 21,
     startMinutes: 9 * 60,
@@ -110,21 +115,27 @@ export const SUNLIGHT_THRESHOLD_RULES = Object.freeze([
     zones: Object.freeze(['I', 'II', 'III', 'VII']),
     dateType: 'major-cold',
     thresholdMinutes: 120,
-    label: 'Ⅰ、Ⅱ、Ⅲ、Ⅶ 气候区·大寒日 ≥ 2 h',
+    get label() {
+      return t('sunlight.climate-zones-i-ii-iii-vii-major-cold-2-h')
+    },
   }),
   Object.freeze({
     id: 'gb50180-4.0.9-residential-hot-summer',
     zones: Object.freeze(['IV']),
     dateType: 'major-cold',
     thresholdMinutes: 180,
-    label: 'Ⅳ 气候区·大寒日 ≥ 3 h',
+    get label() {
+      return t('sunlight.climate-zone-iv-major-cold-3-h')
+    },
   }),
   Object.freeze({
     id: 'gb50180-4.0.9-residential-mild',
     zones: Object.freeze(['V', 'VI']),
     dateType: 'winter-solstice',
     thresholdMinutes: 60,
-    label: 'Ⅴ、Ⅵ 气候区·冬至日 ≥ 1 h',
+    get label() {
+      return t('sunlight.climate-zones-v-vi-winter-solstice-1-h')
+    },
   }),
 ])
 
@@ -133,7 +144,9 @@ export const SUNLIGHT_ELDERLY_RULE = Object.freeze({
   id: 'gb50180-4.0.9-elderly',
   dateType: 'winter-solstice',
   thresholdMinutes: 120,
-  label: '老年人居住建筑·冬至日 ≥ 2 h',
+  get label() {
+    return t('sunlight.elderly-residential-buildings-winter-solstice-2')
+  },
 })
 
 /** 判定结论常量（三态；不把"不知道"折成 pass/fail）。 */
@@ -199,7 +212,7 @@ export function resolveSunlightThreshold(input) {
     return {
       ok: false,
       reason:
-        '建筑气候区划无法识别：请给出 Ⅰ–Ⅶ 之一（' +
+        t('sunlight.unrecognized-building-climate-zone-give-one-of') +
         `${SUNLIGHT_CLIMATE_ZONES.join('/')}）。`,
     }
   }
@@ -208,8 +221,8 @@ export function resolveSunlightThreshold(input) {
     return {
       ok: false,
       reason:
-        '日照标准日只能是 major-cold（大寒日）或 winter-solstice（冬至日）；' +
-        `收到 ${String(dateType)}。`,
+        t('sunlight.the-sunlight-standard-day-must-be-major-cold') +
+        t('sunlight.got-0', { 0: String(dateType) }),
     }
   }
   const day = SUNLIGHT_JUDGMENT_DAYS[dateType]
@@ -219,8 +232,8 @@ export function resolveSunlightThreshold(input) {
       return {
         ok: false,
         reason:
-          '老年人居住建筑按冬至日判定，当前日照标准日是大寒日；' +
-          '请把计算日切到冬至日，或取消老年人标准。',
+          t('sunlight.elderly-residential-buildings-are-judged-on-the') +
+          t('sunlight.switch-the-analysis-day-to-the-winter-solstice'),
       }
     }
     return {
@@ -240,8 +253,8 @@ export function resolveSunlightThreshold(input) {
       return {
         ok: false,
         reason:
-          `${zone} 气候区的规范日照标准日是${required.name}（${required.windowLabel}），` +
-          `当前是${day.name}；请把计算日切到${required.name}再判定。`,
+          t('sunlight.for-climate-zone-0-the-standard-sunlight-day-is', { 0: zone, 1: required.name, 2: required.windowLabel }) +
+          t('sunlight.but-the-current-day-is-0-switch-the-analysis', { 0: day.name, 1: required.name }),
       }
     }
     return {
@@ -256,7 +269,7 @@ export function resolveSunlightThreshold(input) {
 
   return {
     ok: false,
-    reason: `${zone} 气候区在 GB 50180-2018 4.0.9 的阈值表里没有对应行；请检查区划。`,
+    reason: t('sunlight.climate-zone-0-has-no-row-in-the-gb-50180-2018', { 0: zone }),
   }
 }
 
@@ -288,7 +301,7 @@ export function resolveSunlightThreshold(input) {
  */
 export function judgeSunlightCompliance(input) {
   if (input === null || typeof input !== 'object') {
-    throw new TypeError('judgeSunlightCompliance 需要一个对象参数。')
+    throw new TypeError(t('sunlight.judgesunlightcompliance-needs-an-object'))
   }
   const values = input.minutesPerSample
   const isArrayLike =
@@ -333,7 +346,7 @@ export function judgeSunlightCompliance(input) {
   }
 
   if (!isArrayLike) {
-    return { ...base, reason: '没有逐采样点日照数据（minutesPerSample 不是数组）。' }
+    return { ...base, reason: t('sunlight.no-per-sample-sunlight-data-minutespersample-is') }
   }
 
   const resolved = resolveSunlightThreshold({ climateZone: zone, dateType, isElderly })
@@ -343,12 +356,12 @@ export function judgeSunlightCompliance(input) {
   const day = resolved.day
   const requiredWindowMinutes = day.endMinutes - day.startMinutes
   const basis =
-    `GB 50180-2018 4.0.9：${resolved.label}；` +
-    `有效日照时间带（当地真太阳时口径，本工具按当地民用时执行）${day.windowLabel}`
+    t('sunlight.standard-basis', { 0: resolved.label }) +
+    t('sunlight.effective-sunlight-window-local-true-solar-time', { 0: day.windowLabel })
 
   // 窗口与判定日不匹配：不判。
   if (windowMinutes === null) {
-    return { ...base, judgmentDay: day, ruleId: resolved.ruleId, basis, reason: '缺少时间窗长度（windowMinutes），无法核对判定日的时间带。' }
+    return { ...base, judgmentDay: day, ruleId: resolved.ruleId, basis, reason: t('sunlight.missing-windowminutes-cannot-check-the-judgment') }
   }
   if (windowMinutes !== requiredWindowMinutes) {
     return {
@@ -357,9 +370,9 @@ export function judgeSunlightCompliance(input) {
       ruleId: resolved.ruleId,
       basis,
       reason:
-        `时间窗 ${Math.round(windowMinutes)} 分钟与${day.name}的有效日照时间带 ` +
-        `${day.windowLabel}（${requiredWindowMinutes} 分钟）不一致：` +
-        '窗口不同会改变累计日照，不能直接套用规范阈值。',
+        t('sunlight.the-0-minute-window-does-not-match-the', { 0: Math.round(windowMinutes), 1: day.name }) +
+        t('sunlight.0-1-minutes', { 0: day.windowLabel, 1: requiredWindowMinutes }) +
+        t('sunlight.a-different-window-changes-accumulated-sunlight'),
     }
   }
 
@@ -375,8 +388,8 @@ export function judgeSunlightCompliance(input) {
       ruleId: resolved.ruleId,
       basis,
       reason:
-        `当前计算日是 ${input.month}-${input.day}，不是${day.name}；` +
-        `GB 50180-2018 4.0.9 的${resolved.label}要在${day.name}判定。`,
+        t('sunlight.the-current-analysis-date-is-0-1-not-2', { 0: input.month, 1: input.day, 2: day.name }) +
+        t('sunlight.the-gb-50180-2018-4-0-9-0-is-judged-on-1', { 0: resolved.label, 1: day.name }),
     }
   }
 
@@ -386,7 +399,7 @@ export function judgeSunlightCompliance(input) {
       judgmentDay: day,
       ruleId: resolved.ruleId,
       basis,
-      reason: '没有采样点：当前场景没有可判定对象。',
+      reason: t('sunlight.no-sample-points-the-current-scene-has-nothing'),
     }
   }
 
@@ -477,7 +490,7 @@ export function longestHitRunSteps(series) {
  */
 export function maxContinuousMinutes(input) {
   if (input === null || typeof input !== 'object') {
-    throw new TypeError('maxContinuousMinutes 需要一个对象参数。')
+    throw new TypeError(t('sunlight.maxcontinuousminutes-needs-an-object-parameter'))
   }
   const { hits } = input
   const sunCount = input.sunCount
@@ -509,7 +522,9 @@ export function maxContinuousMinutes(input) {
 export function sunlightVerdictText(judgment) {
   if (judgment === null || typeof judgment !== 'object') return '—'
   if (judgment.verdict === SUNLIGHT_VERDICTS.insufficient) {
-    return `数据不足，无法判定${judgment.reason ? `：${judgment.reason}` : ''}`
+    return t('sunlight.insufficient-data-cannot-judge-0', {
+      0: judgment.reason ? t('sunlight.reason-suffix', { 0: judgment.reason }) : '',
+    })
   }
   const threshold = judgment.thresholdMinutes
   const thresholdText = Number.isFinite(threshold)
@@ -518,9 +533,9 @@ export function sunlightVerdictText(judgment) {
       : `${threshold} min`
     : '—'
   if (judgment.verdict === SUNLIGHT_VERDICTS.pass) {
-    return `达标：全部 ${judgment.totalCount} 个采样点累计日照均 ≥ ${thresholdText}`
+    return t('sunlight.pass-all-0-samples-meet-accumulated-sunlight-1', { 0: judgment.totalCount, 1: thresholdText })
   }
   return (
-    `不达标：${judgment.nonCompliantCount} / ${judgment.totalCount} 个采样点累计日照 < ${thresholdText}`
+    t('sunlight.fail-0-1-samples-have-accumulated-sunlight-2', { 0: judgment.nonCompliantCount, 1: judgment.totalCount, 2: thresholdText })
   )
 }

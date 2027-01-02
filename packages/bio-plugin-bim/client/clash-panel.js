@@ -23,6 +23,7 @@
  * 项目文档的 `view.clashes`。
  */
 
+import { t } from './i18n.js'
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
 
 export const CLASH_PANEL_ID = 'bio-plugin-bim.clash'
@@ -42,14 +43,14 @@ export const CLASH_PANEL_SELECTORS = Object.freeze({
 })
 
 const KIND_LABELS = Object.freeze({
-  hard: '硬碰撞',
-  clearance: '间隙',
+  hard: t("bim.hard-clash"),
+  clearance: t("bim.clearance-2"),
 })
 
 const SEVERITY_LABELS = Object.freeze({
-  low: '轻微',
-  medium: '中等',
-  high: '严重',
+  low: t("bim.minor"),
+  medium: t("bim.moderate"),
+  high: t("bim.major"),
 })
 
 /** 坐标显示到毫米（0.001 m），避免一行里出现 1.2345678901234。 */
@@ -77,7 +78,7 @@ function kindText(clash) {
 }
 
 function clampKind(kind) {
-  return typeof kind === 'string' && kind !== '' ? kind : '碰撞'
+  return typeof kind === 'string' && kind !== '' ? kind : t("bim.clash")
 }
 
 function linkLabel(state, linkId) {
@@ -93,7 +94,7 @@ export function createClashPanel(store, api, options = {}) {
   const docked = options.docked === true
   return {
     id: CLASH_PANEL_ID,
-    title: '碰撞结果',
+    title: t("bim.clash-results"),
     ...(docked ? {} : { slot: 'bottom', order: 30 }),
     mount(container) {
       const doc = container.ownerDocument
@@ -102,7 +103,7 @@ export function createClashPanel(store, api, options = {}) {
       const root = createEl(doc, 'div', 'bio-bim-panel bio-bim-clash')
       const head = createEl(doc, 'div', 'bio-bim-head')
       const titleRow = createEl(doc, 'div', 'bio-bim-title-row')
-      const title = createEl(doc, 'span', 'bio-bim-title', '碰撞结果')
+      const title = createEl(doc, 'span', 'bio-bim-title', t("bim.clash-results"))
       const count = createEl(doc, 'span', 'bio-bim-badge bio-bim-clash-count', '0')
       count.dataset.bimClashCount = ''
       titleRow.append(title, count)
@@ -150,35 +151,35 @@ export function createClashPanel(store, api, options = {}) {
 
         let statusText = ''
         if (state.clashStatus === 'running') {
-          statusText = '正在计算碰撞…（结果会在完成后出现在这里）'
+          statusText = t("bim.computing-clashes-results-will-appear-here-when")
         } else if (state.clashError !== null && state.clashError !== undefined) {
-          statusText = `上次碰撞检查失败：${state.clashError.message ?? '未知错误'}`
+          statusText = t("bim.the-last-clash-check-failed-0", { 0: state.clashError.message ?? t('bim.unknown-error') })
         } else if (clashes.length > 0) {
-          const parts = [`共 ${clashes.length} 条`, `硬碰撞 ${hard}`, `间隙 ${clearance}`]
+          const parts = [t("bim.0-items", { 0: clashes.length }), t("bim.hard-clashes-0", { 0: hard }), t("bim.clearance-0", { 0: clearance })]
           if (stats !== null && stats !== undefined) {
             parts.push(`${stats.elapsedMs} ms`)
-            if (stats.coordinateSpace === 'file') parts.push('文件坐标')
-            else parts.push('对齐坐标')
+            if (stats.coordinateSpace === 'file') parts.push(t("bim.file-coordinates"))
+            else parts.push(t("bim.aligned-coordinates"))
           }
           statusText = parts.join(' · ')
           if (stats?.truncated === true) {
             const reasons = Array.isArray(stats.truncationReasons) && stats.truncationReasons.length > 0
               ? stats.truncationReasons.join('、')
-              : '预算'
-            statusText += ` · 结果不完整（${reasons}）`
+              : t("bim.budget")
+            statusText += t("bim.incomplete-results-0", { 0: reasons })
           }
           if (clashes.length > CLASH_ROW_LIMIT) {
-            statusText += ` · 仅显示前 ${CLASH_ROW_LIMIT} 条`
+            statusText += t("bim.showing-only-the-first-0-items", { 0: CLASH_ROW_LIMIT })
           }
         } else if (stats !== null && stats !== undefined) {
           // 已经算过但是 0 条：不能显示成"还没有算过"，否则用户会重复点。
-          const coordinate = stats.coordinateSpace === 'file' ? '文件坐标' : '对齐坐标'
-          statusText = `共 0 条 · ${stats.elapsedMs} ms · ${coordinate}`
+          const coordinate = stats.coordinateSpace === 'file' ? t("bim.file-coordinates") : t("bim.aligned-coordinates")
+          statusText = t("bim.0-items-0-ms-1", { 0: stats.elapsedMs, 1: coordinate })
           if (stats.truncated === true) {
             const reasons = Array.isArray(stats.truncationReasons) && stats.truncationReasons.length > 0
               ? stats.truncationReasons.join('、')
-              : '预算'
-            statusText += ` · 结果不完整（${reasons}）`
+              : t("bim.budget")
+            statusText += t("bim.incomplete-results-0", { 0: reasons })
           }
         }
         status.textContent = statusText
@@ -199,19 +200,19 @@ export function createClashPanel(store, api, options = {}) {
         } else {
           empty.hidden = false
           if (state.clashStatus === 'running') {
-            empty.textContent = '正在计算碰撞…'
+            empty.textContent = t("bim.computing-clashes")
           } else if (state.clashError !== null && state.clashError !== undefined) {
-            empty.textContent = `上次碰撞检查失败：${state.clashError.message ?? '未知错误'}；可调整参数后重试。`
+            empty.textContent = t("bim.the-last-clash-check-failed-0-adjust-the", { 0: state.clashError.message ?? t('bim.unknown-error') })
           } else if (state.links.length < 2) {
-            empty.textContent = '至少导入两个 IFC 链接后，才能做碰撞检查。'
+            empty.textContent = t("bim.import-at-least-two-ifc-links-to-run-a-clash-2")
           } else if (state.clashStats !== null && state.clashStats !== undefined) {
             empty.textContent =
-              '碰撞检查完成：没有发现碰撞。可以调大间隙阈值（clearance）再试，' +
-              '或确认两条链接是否已经对齐。'
+              t("bim.clash-check-finished-no-clashes-found-try-a") +
+              t("bim.or-check-whether-the-two-links-are-aligned")
           } else {
             empty.textContent =
-              '还没有碰撞结果。用「查看 → 碰撞检查…」选择两个链接运行；' +
-              '结果会随项目保存，点击一条可定位到碰撞点。'
+              t("bim.no-clash-results-yet-run-view-clash-check-with") +
+              t("bim.results-are-saved-with-the-project-and-clicking")
           }
         }
       }
@@ -239,7 +240,7 @@ export function createClashDockTab(store, api) {
   return {
     id: CLASH_PANEL_ID,
     key: CLASH_TAB_KEY,
-    title: '碰撞结果',
+    title: t("bim.clash-results"),
     icon: '⚠',
     order: 20,
     focusOnTyping: false,

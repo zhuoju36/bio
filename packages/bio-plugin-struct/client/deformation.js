@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 变形图的纯几何（无 three、无 DOM）。
  *
@@ -80,22 +81,22 @@ function isVec3(value) {
  */
 export function displacementMismatch(displacements, nodeCount, dofs) {
   if (!Array.isArray(displacements)) {
-    return '求解响应没有位移数组（`cases[].displacements`），无法画变形图'
+    return t('struct.auto.be9f724728')
   }
   if (!Number.isInteger(nodeCount) || nodeCount < 0) {
-    return `结点数不是非负整数（${String(nodeCount)}），无法核对位移数组`
+    return t('struct.auto.c06fcdf9ac', { p0: String(nodeCount) })
   }
   if (!Number.isInteger(dofs) || dofs < TRANSLATION_DOFS) {
     return (
-      `每结点自由度数不合法（${String(dofs)}），` +
-      `至少需要 ${String(TRANSLATION_DOFS)} 个平动分量`
+      t('struct.auto.b9b39098c8', { p0: String(dofs) }) +
+      t('struct.auto.c0205a974b', { p0: String(TRANSLATION_DOFS) })
     )
   }
   const expected = nodeCount * dofs
   if (displacements.length !== expected) {
     return (
-      `位移数组长度 ${String(displacements.length)} ≠ 结点数 ${String(nodeCount)} × ` +
-      `自由度 ${String(dofs)} = ${String(expected)}：位移与结点不是同一份模型，不画变形图`
+      t('struct.auto.d661f36890', { p0: String(displacements.length), p1: String(nodeCount) }) +
+      t('struct.auto.0626524779', { p0: String(dofs), p1: String(expected) })
     )
   }
   return null
@@ -114,26 +115,26 @@ export function displacementMismatch(displacements, nodeCount, dofs) {
  */
 export function displacedPoint(node, displacements, dofs, factor, warn = () => {}) {
   if (!isVec3(node?.coords)) {
-    warn('变形图：结点缺少有效坐标（coords），已跳过这些结点')
+    warn(t('struct.auto.ffefc26278'))
     return undefined
   }
   const nodeIndex = nodeOrderIndex(node)
   if (nodeIndex < 0) {
     // 依次优先用服务端下发的顺序号；旧数据才回退 id - 1 且要求合法。
-    warn('变形图：结点缺少有效序号，无法定位位移分量，已跳过')
+    warn(t('struct.auto.8dcf5d3460'))
     return undefined
   }
   if (!Array.isArray(displacements)) {
-    warn('变形图：位移数组缺失，已跳过变形点')
+    warn(t('struct.auto.8d71317e8b'))
     return undefined
   }
   if (!Number.isInteger(dofs) || dofs < TRANSLATION_DOFS) {
-    warn(`变形图：每结点自由度数不合法（${String(dofs)}），已跳过变形点`)
+    warn(t('struct.auto.8db81ee0ef', { p0: String(dofs) }))
     return undefined
   }
   const offset = nodeIndex * dofs
   if (offset + TRANSLATION_DOFS > displacements.length) {
-    warn('变形图：位移数组长度不足（结点数多于位移分量），已跳过越界结点')
+    warn(t('struct.auto.91e7f6e3cb'))
     return undefined
   }
   const ux = displacements[offset]
@@ -141,7 +142,7 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
   const uz = displacements[offset + 2]
   if (![ux, uy, uz].every((value) => typeof value === 'number' && Number.isFinite(value))) {
     // NaN 会让 three.js 的包围盒/几何静默失效，表现为"变形图不见了"。
-    warn('变形图：位移分量不是有限数（NaN/Infinity），已跳过这些结点')
+    warn(t('struct.auto.cfcd7051dd'))
     return undefined
   }
   const coords = node.coords
@@ -223,7 +224,7 @@ export function hermiteTangents(
   let length
   if (undeformed === undefined) {
     // 兼容畸形/旧数据：变形弦也能画，但跨中尖点会回来，所以显式告警而不是静默。
-    warn('变形图：构件缺少有效的未变形端点坐标（coords），切线按变形弦近似')
+    warn(t('struct.auto.b02b90d82f'))
     length = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
     if (!(length > 1e-12)) return undefined
     axis = [(to[0] - from[0]) / length, (to[1] - from[1]) / length, (to[2] - from[2]) / length]
@@ -320,8 +321,9 @@ function isIndexedLength(value) {
  * 失败都是"求解器/绑定层给出的表不自洽"，用户侧的动作完全相同——回退结点位移。
  * 具体坏了哪一条不影响下一步，保留一句可诊断的话即可。
  */
-const END_TABLE_INVALID =
-  '端位移表不是合法的 CSR（缺字段 / 偏移不连续 / 单元 id 或口径非法），已回退到结点位移画变形图'
+function endTableInvalid() {
+  return t('struct.deformation.end-table-invalid')
+}
 
 /**
  * `CaseResult.elementEndDisplacements` 的 CSR 表 → `Map<单元 id, 段>`。
@@ -338,7 +340,7 @@ const END_TABLE_INVALID =
  */
 export function buildEndDisplacementIndex(table) {
   if (table === undefined || table === null) return { index: null, error: null }
-  if (typeof table !== 'object') return { index: null, error: END_TABLE_INVALID }
+  if (typeof table !== 'object') return { index: null, error: endTableInvalid() }
   const values = table.values
   const offsets = table.offsets
   const elementIds = table.elementIds
@@ -351,11 +353,11 @@ export function buildEndDisplacementIndex(table) {
     !isIndexedLength(bases) ||
     !isIndexedLength(types)
   ) {
-    return { index: null, error: END_TABLE_INVALID }
+    return { index: null, error: endTableInvalid() }
   }
   const count = elementIds.length
-  if (offsets.length !== count + 1) return { index: null, error: END_TABLE_INVALID }
-  if (offsets[0] !== 0) return { index: null, error: END_TABLE_INVALID }
+  if (offsets.length !== count + 1) return { index: null, error: endTableInvalid() }
+  if (offsets[0] !== 0) return { index: null, error: endTableInvalid() }
   const index = new Map()
   let cursor = 0
   for (let i = 0; i < count; i += 1) {
@@ -378,12 +380,12 @@ export function buildEndDisplacementIndex(table) {
       typeof type !== 'string' ||
       typeof basis !== 'string'
     ) {
-      return { index: null, error: END_TABLE_INVALID }
+      return { index: null, error: endTableInvalid() }
     }
     cursor = end
     index.set(elementId, { start, length: end - start, basis, type })
   }
-  if (offsets[count] !== values.length) return { index: null, error: END_TABLE_INVALID }
+  if (offsets[count] !== values.length) return { index: null, error: endTableInvalid() }
   return { index, error: null }
 }
 
@@ -440,12 +442,12 @@ export function globalEndState(tuple, axes, start = 0) {
 export function elementEndCurve(from, to, tuple, scale, warn = () => {}, start = 0) {
   const axes = frameAxes(from, to)
   if (axes === undefined) {
-    warn('变形图：单元端点坐标无效或端位移元组不是 12 个有限数，无法按端位移画线')
+    warn(t('struct.auto.72971b5ee6'))
     return undefined
   }
   const state = globalEndState(tuple, axes, start)
   if (state === undefined) {
-    warn('变形图：单元端点坐标无效或端位移元组不是 12 个有限数，无法按端位移画线')
+    warn(t('struct.auto.72971b5ee6'))
     return undefined
   }
   const factor = Number.isFinite(scale) ? scale : 0

@@ -23,6 +23,7 @@
  */
 
 import { normalizeImageAttachments } from './images.js'
+import { t } from './i18n.js'
 
 /** DSH `compaction-tool-result-pruner` 的缺省预算（字符 = Unicode code point）。 */
 export const TOOL_RESULT_BUDGET = Object.freeze({
@@ -746,7 +747,7 @@ export function modelHistoryOf(messages, options = {}) {
  */
 export function compactHistory(messages, options = {}) {
   if (!Array.isArray(messages)) {
-    return { status: 'failed', message: '历史不是数组，未做任何修改', beforeChars: 0 }
+    return { status: 'failed', message: t('ai.context-budget.not-array'), beforeChars: 0 }
   }
   if (messages.length === 0) return { status: 'empty', beforeChars: 0 }
   const beforeChars = messagesChars(messages)

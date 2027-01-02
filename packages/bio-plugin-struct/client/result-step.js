@@ -36,6 +36,7 @@
  *    历史被截断，都要给出可操作原因，而不是让下拉显示一个假的「第 1 步」。
  */
 
+import { t } from './i18n.js'
 import { modeCount, modeSourceAvailability } from './mode.js'
 
 function isRecord(value) {
@@ -136,7 +137,7 @@ export function stepAvailability(input = {}) {
         kind: 'amplitude',
         modeKind: null,
         count: 0,
-        reason: '当前工况没有反应谱结果（先求解这条反应谱工况）',
+        reason: t('struct.auto.530b80c7ef'),
       }
     }
     return {
@@ -144,8 +145,8 @@ export function stepAvailability(input = {}) {
       modeKind: null,
       count: 1,
       reason:
-        '反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形、模态阶次或荷载步；' +
-        '需要带符号包络请选择含反应谱的组合工况。',
+        t('struct.auto.ee556429c6') +
+        t('struct.auto.083ab46b84'),
     }
   }
   // 含 RSA 的组合包络：同样只有一档，min / max 逐分量取最不利。
@@ -154,7 +155,7 @@ export function stepAvailability(input = {}) {
       kind: 'envelope',
       modeKind: null,
       count: 1,
-      reason: '组合包络按逐分量 min / max 取最不利（governing），不对应单一时刻受力状态。',
+      reason: t('struct.auto.e9db5a4a11'),
     }
   }
 
@@ -173,10 +174,10 @@ export function stepAvailability(input = {}) {
         reason:
           typeof timeHistory.truncatedReason === 'string' && timeHistory.truncatedReason !== ''
             ? timeHistory.truncatedReason
-            : '时程结果过大，未下发逐步位移（只有峰值）',
+            : t('struct.auto.11d345072a'),
       }
     }
-    return { kind: 'time', modeKind: null, count: 0, reason: '当前工况没有时程结果（先求解这条时程工况）' }
+    return { kind: 'time', modeKind: null, count: 0, reason: t('struct.auto.9a2a1ada52') }
   }
 
   if (caseType === 'nonlinear-static') {
@@ -192,13 +193,13 @@ export function stepAvailability(input = {}) {
       entry !== null && entry.truncated === true
         ? typeof entry.truncatedReason === 'string' && entry.truncatedReason.trim() !== ''
           ? entry.truncatedReason
-          : '非线性逐荷载步结果过大，未下发逐步位移（只显示末态）'
+          : t('struct.auto.e15c37c1a9')
         : null
     return {
       kind: 'static',
       modeKind: null,
       count: 1,
-      reason: truncatedReason ?? '当前求解内核未提供逐荷载步位移：只导出末态位移',
+      reason: truncatedReason ?? t('struct.auto.da23d30556'),
     }
   }
 
@@ -209,7 +210,7 @@ export function stepAvailability(input = {}) {
       kind: 'static',
       modeKind: null,
       count: 1,
-      reason: '非线性静力只导出末态位移（内核限制），无法逐步查看',
+      reason: t('struct.auto.67f441b959'),
     }
   }
 
@@ -218,7 +219,7 @@ export function stepAvailability(input = {}) {
       kind: 'static',
       modeKind: null,
       count: 1,
-      reason: '施工阶段结果尚未接入逐步查看（当前只画末阶段）',
+      reason: t('struct.auto.d221d0a1ae'),
     }
   }
 

@@ -376,12 +376,20 @@ test('连接（Link）：create / remove → undo/redo', () => {
       [6, 0, 4],
       [6, 0, 0],
     ],
-    stiffness: [0, 0, 1e6, 0, 0, 0],
   }
   const prepare = (workbench: StructWorkbench): unknown => {
+    let propertyId = ''
+    workbench.edit((store) => {
+      propertyId = store.addLinkProperty({
+        id: '',
+        name: '连接属性',
+        type: 'linear',
+        directions: { U3: { effectiveStiffness: 1e6 } },
+      })
+    })
     let body: Record<string, unknown> = {}
     workbench.edit((store) => {
-      body = memberBodyWithJoints(store, linkMember)
+      body = memberBodyWithJoints(store, { ...linkMember, linkPropertyId: propertyId })
     })
     return { action: 'create', link: { ...body, kind: 'link' } }
   }
@@ -397,7 +405,13 @@ test('连接（Link）：create / remove → undo/redo', () => {
   const { workbench, session } = setup()
   let linkId = 0
   workbench.edit((store) => {
-    linkId = addMemberFromCoords(store, linkMember)
+    const propertyId = store.addLinkProperty({
+      id: '',
+      name: '删除前置连接属性',
+      type: 'linear',
+      directions: { U3: { effectiveStiffness: 1e6 } },
+    })
+    linkId = addMemberFromCoords(store, { ...linkMember, linkPropertyId: propertyId })
   })
   const before = workbench.document()
   const removePayload = { action: 'remove', id: linkId }

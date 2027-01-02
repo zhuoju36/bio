@@ -5,7 +5,7 @@
  * 下一次改动里悄悄退回 1280 写死宽度。这里把关键口径钉在源码上：
  *  - 自建壳宽度 400/520/720/900，body 12px（与宿主壳同一对齐线）；
  *  - 结果对话框只用 xwide(900) + 显式 height:820（例外，理由写在 panel.js）；
- *  - 计算过程 / 导出不写死高度；
+ *  - 计算过程不写死高度；导出已并入结果对话框的「导出报告」页签；
  *  - 表单对话框统一用本地 form-kit 的行内结构，不再出现纵向字段类。
  */
 import assert from 'node:assert/strict'
@@ -15,6 +15,7 @@ import { test } from 'node:test'
 const ui = readFileSync(new URL('./ui.js', import.meta.url), 'utf8')
 const panel = readFileSync(new URL('./panel.js', import.meta.url), 'utf8')
 const dialogs = readFileSync(new URL('./dialogs.js', import.meta.url), 'utf8')
+const index = readFileSync(new URL('./index.js', import.meta.url), 'utf8')
 
 test('自建对话框壳：宽度四档 + body 12px 对齐', () => {
   assert.match(ui, /\.bio-concrete-dialog\{[^}]*width:520px/)
@@ -27,7 +28,7 @@ test('自建对话框壳：宽度四档 + body 12px 对齐', () => {
 })
 
 test('结果对话框：xwide(900) + auto 高度，不写死宽度/高度', () => {
-  const start = panel.indexOf("title: '混凝土设计结果'")
+  const start = panel.indexOf("title: t('concrete.ui.concrete-design-results')")
   assert.ok(start > 0, '结果对话框入口存在')
   const block = panel.slice(start - 160, start + 900)
   assert.match(block, /size: 'xwide'/)
@@ -36,14 +37,15 @@ test('结果对话框：xwide(900) + auto 高度，不写死宽度/高度', () =
   assert.match(block, /高度按规范默认 \*\*auto\*\*|max-height:88vh/)
 })
 
-test('计算过程与导出：宽度用 wide、清空高度改 body 滚动', () => {
-  const detail = panel.indexOf("title: `构件 #${memberId} 计算过程`")
+test('计算过程：宽度用 wide；导出报告已并入结果对话框页签', () => {
+  const detail = panel.indexOf("title: t('concrete.ui.member-memberid-calculation-steps', { memberId: memberId })")
   assert.ok(detail > 0, '计算过程入口存在')
   assert.match(panel.slice(detail, detail + 140), /size: 'wide'/)
-  const exportIndex = dialogs.indexOf("title: '导出混凝土设计报告'")
-  assert.ok(exportIndex > 0, '导出对话框入口存在')
-  const exportBlock = dialogs.slice(exportIndex - 160, exportIndex + 160)
-  assert.doesNotMatch(exportBlock, /height:|width:/)
+  assert.doesNotMatch(dialogs, /openExportDialog|export-concrete-design-report/, '独立导出对话框已移除')
+  assert.match(panel, /CONCRETE_RESULT_TABS = Object\.freeze\(\[[^\]]*'export'[^\]]*\]\)/)
+  assert.match(panel, /const renderExport = \(\) =>/)
+  assert.match(panel, /concreteApi\.report\(format/)
+  assert.doesNotMatch(index, /id: 'concrete\.export'/, 'Ribbon 不再注册导出报告命令')
 })
 
 test('表单对话框：统一本地 form-kit 行内结构，没有纵向字段残留', () => {
@@ -57,5 +59,5 @@ test('表单对话框：统一本地 form-kit 行内结构，没有纵向字段�
 
 test('构件选型对话框支持关键词实时筛选并显示匹配计数', () => {
   assert.match(dialogs, /type: 'search'/)
-  assert.match(dialogs, /已匹配 \$\{filtered\.length\} \/ \$\{members\.length\}/)
+  assert.ok(dialogs.includes("t('concrete.ui.matched-total-members-matched', { matched: filtered.length, total: members.length })"), '匹配计数走词条（占位符带实际计数）')
 })

@@ -15,17 +15,26 @@
  * 纯判定函数单独导出，`node --test` 可以直接钉住文案；缓存本身不碰 DOM。
  */
 
+import { t } from './i18n.js'
 /** 状态还没读到时两个入口都禁用：不能让用户在未知状态上点击。 */
-export const STATE_LOADING_REASON = '正在读取设计状态…'
+export function stateLoadingReason() {
+  return t('steel.ui.loading-design-status')
+}
 
 /** 运行验算：没有未过期的结构求解结果。 */
-export const RUN_NEEDS_ANALYSIS_REASON = '请先完成结构求解'
+export function runNeedsAnalysisReason() {
+  return t('steel.ui.complete-the-structural-analysis-first')
+}
 
 /** D/C 云图：还没有验算结果。 */
-export const CLOUD_NEEDS_RUN_REASON = '请先运行验算'
+export function cloudNeedsRunReason() {
+  return t('steel.ui.run-the-design-check-first')
+}
 
 /** D/C 云图：有验算结果但已过期（文档/求解/参数变了）。 */
-export const CLOUD_STALE_REASON = '验算结果已过期，请重新运行验算'
+export function cloudStaleReason() {
+  return t('steel.ui.the-check-result-is-stale-run-the-design-check-again')
+}
 
 /**
  * 「运行验算」的禁用原因；`null` = 可以点。
@@ -35,9 +44,9 @@ export const CLOUD_STALE_REASON = '验算结果已过期，请重新运行验算
  */
 export function runDisabledReasonOf(state) {
   if (state === null || state === undefined || typeof state !== 'object') {
-    return STATE_LOADING_REASON
+    return stateLoadingReason()
   }
-  return state.analysisReady === true ? null : RUN_NEEDS_ANALYSIS_REASON
+  return state.analysisReady === true ? null : runNeedsAnalysisReason()
 }
 
 /**
@@ -48,13 +57,13 @@ export function runDisabledReasonOf(state) {
  */
 export function cloudDisabledReasonOf(state) {
   if (state === null || state === undefined || typeof state !== 'object') {
-    return STATE_LOADING_REASON
+    return stateLoadingReason()
   }
   if (state.result !== null && state.result !== undefined && state.resultStale !== true) {
     return null
   }
-  if (state.resultStale === true) return CLOUD_STALE_REASON
-  return CLOUD_NEEDS_RUN_REASON
+  if (state.resultStale === true) return cloudStaleReason()
+  return cloudNeedsRunReason()
 }
 
 /**

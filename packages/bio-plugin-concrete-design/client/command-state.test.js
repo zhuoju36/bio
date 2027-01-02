@@ -8,31 +8,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  CLOUD_NEEDS_RUN_REASON,
-  CLOUD_STALE_REASON,
-  RUN_NEEDS_ANALYSIS_REASON,
-  STATE_LOADING_REASON,
   cloudDisabledReasonOf,
+  cloudNeedsRunReason,
+  cloudStaleReason,
   createDesignStateCache,
   runDisabledReasonOf,
+  runNeedsAnalysisReason,
+  stateLoadingReason,
 } from './command-state.js'
 
 test('运行验算：只有 analysisReady 才可点', () => {
-  assert.equal(runDisabledReasonOf(null), STATE_LOADING_REASON)
-  assert.equal(runDisabledReasonOf({ analysisReady: false }), RUN_NEEDS_ANALYSIS_REASON)
-  assert.match(RUN_NEEDS_ANALYSIS_REASON, /结构求解/)
+  assert.equal(runDisabledReasonOf(null), stateLoadingReason())
+  assert.equal(runDisabledReasonOf({ analysisReady: false }), runNeedsAnalysisReason())
+  assert.match(runNeedsAnalysisReason(), /结构求解/)
   assert.equal(runDisabledReasonOf({ analysisReady: true }), null)
 })
 
 test('D/C 云图：要有未过期结果，过期/没有结果分别说明', () => {
-  assert.equal(cloudDisabledReasonOf(null), STATE_LOADING_REASON)
-  assert.equal(cloudDisabledReasonOf({ result: null }), CLOUD_NEEDS_RUN_REASON)
-  assert.match(CLOUD_NEEDS_RUN_REASON, /运行验算/)
-  assert.equal(cloudDisabledReasonOf({ result: null, resultStale: true }), CLOUD_STALE_REASON)
-  assert.match(CLOUD_STALE_REASON, /过期/)
+  assert.equal(cloudDisabledReasonOf(null), stateLoadingReason())
+  assert.equal(cloudDisabledReasonOf({ result: null }), cloudNeedsRunReason())
+  assert.match(cloudNeedsRunReason(), /运行验算/)
+  assert.equal(cloudDisabledReasonOf({ result: null, resultStale: true }), cloudStaleReason())
+  assert.match(cloudStaleReason(), /过期/)
   assert.equal(cloudDisabledReasonOf({ result: { members: [] }, resultStale: false }), null)
   // 有旧结果但已判过期：同样禁用，不能拿旧 D/C 云图放行。
-  assert.equal(cloudDisabledReasonOf({ result: { members: [] }, resultStale: true }), CLOUD_STALE_REASON)
+  assert.equal(cloudDisabledReasonOf({ result: { members: [] }, resultStale: true }), cloudStaleReason())
 })
 
 function fakeTarget() {

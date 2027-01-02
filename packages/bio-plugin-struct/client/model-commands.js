@@ -64,7 +64,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.member',
     mode: DRAW_MODES.member,
-    label: '框架',
+    get label() { return t('struct.model.member') },
     // P349/P356：构件建模入口归对象页签，建模页只保留通用工具。
     tab: 'frames',
     group: 'draw',
@@ -76,7 +76,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     // 索（P4-A）：与框架同页签、同绘制状态机（两点），但创建 kind:'cable'。
     id: 'struct.model.cable',
     mode: DRAW_MODES.cable,
-    label: '索',
+    get label() { return t('struct.model.cable') },
     tab: 'frames',
     group: 'draw',
     groupLabel: () => t('struct.group.draw'),
@@ -88,7 +88,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     // 三角面 / 四角面是两个命令：同一个状态机按"最多几个角点"区分。
     id: 'struct.model.surface-triangle',
     mode: DRAW_MODES.surface3,
-    label: '三角形面',
+    get label() { return t('struct.model.surface-triangle') },
     tab: 'surfaces',
     group: 'draw',
     groupLabel: () => t('struct.group.draw'),
@@ -98,7 +98,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.surface-quad',
     mode: DRAW_MODES.surface4,
-    label: '四边形面',
+    get label() { return t('struct.model.surface-quad') },
     tab: 'surfaces',
     group: 'draw',
     groupLabel: () => t('struct.group.draw'),
@@ -120,7 +120,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.node',
     mode: DRAW_MODES.node,
-    label: '节点',
+    get label() { return t('struct.model.node') },
     tab: 'nodes',
     group: 'nodes-supports',
     groupLabel: () => t('struct.group.nodes-supports'),
@@ -131,7 +131,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     // 连接与节点同属"结点上的关系"：两者都靠点选节点表达。
     id: 'struct.model.link',
     mode: DRAW_MODES.link,
-    label: '连接',
+    get label() { return t('struct.model.link') },
     tab: 'links',
     group: 'draw',
     groupLabel: () => t('struct.group.draw'),

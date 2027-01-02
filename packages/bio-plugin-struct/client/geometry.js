@@ -13,6 +13,7 @@
  *  - 面对退化输入（零长构件、共线宽度方向、NaN 坐标）返回 `null` 或一个
  *    可用的退化结果，**不抛异常**：视口不能因为一条坏构件整屏白掉。
  */
+import { t } from './i18n.js'
 import { nominalSectionSize } from './section-profile.js'
 import { sectionThicknessOf } from './section-v8.js'
 import { perpendicularUnit } from './support-symbols.js'
@@ -511,7 +512,12 @@ export function plateThickness(member, sections, documentMember) {
  */
 export function fallbackThicknessNote(count) {
   const total = Number.isFinite(count) ? Math.trunc(count) : 0
-  return total > 0 ? `${total} 块面缺少面厚度（按 ${DEFAULT_PLATE_THICKNESS} m 显示）` : ''
+  return total > 0
+    ? t('struct.geometry.fallback-thickness-note', {
+        count: total,
+        thickness: DEFAULT_PLATE_THICKNESS,
+      })
+    : ''
 }
 
 /**

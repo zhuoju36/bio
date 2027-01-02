@@ -118,7 +118,7 @@ function lazyViewportApi() {
       get(_target, property) {
         const viewport = currentViewport()
         if (viewport === null) {
-          throw new Error('图纸视口尚未就绪：请先打开一张图纸再调用 CAD 工具')
+          throw new Error(t("cad.index.the-drawing-viewport-is-not-ready-yet-please-ope"))
         }
         const value = viewport[property]
         return typeof value === 'function' ? value.bind(viewport) : value
@@ -168,9 +168,7 @@ export default {
       } catch (error) {
         // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
         api.notify?.(
-          `二维选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t("cad.index.2d-selection-service-p0-failed-to-publish-p1", { p0: String(BIO_SELECTION_SERVICE_ID), p1: String(error instanceof Error ? error.message : String(error)) }),
           'error',
         )
       }
@@ -193,8 +191,8 @@ export default {
     } else {
       // 旧宿主：面板/命令/绘图照旧，只是别的插件拿不到二维选择。
       api.notify?.(
-        '宿主没有 api.services（旧宿主）：二维选择服务 bio.selection.v1 未发布；' +
-          '绘图与选择仍可使用，AI 助手读不到二维当前选择。',
+        t("cad.index.host-has-no-api-services-old-host-2d-selection-s") +
+          t("cad.index.drawing-and-selection-still-work-the-ai-assistan"),
         'warn',
       )
       selectionService.dispose()
@@ -326,7 +324,7 @@ export default {
         void (async () => {
           const viewport = currentViewport()
           if (viewport === null || typeof viewport.openFile !== 'function') {
-            notify('二维视口尚未就绪，无法打开拖放的图纸。')
+            notify(t("cad.index.the-2d-viewport-is-not-ready-to-open-the-dragged"))
             return
           }
           const fileIO = api?.fileIO
@@ -338,15 +336,15 @@ export default {
               ? fileIO.toSourcePayload(source)
               : source
           if (wire === null || wire === undefined) {
-            notify('拖放的图纸无法转换成文件来源。')
+            notify(t("cad.index.drag-and-drop-drawings-cannot-be-converted-to-fi"))
             return
           }
           const result = await viewport.openFile(fileName, { source: wire })
           if (result?.ok !== true) {
-            notify(result?.message ?? '打开失败')
+            notify(result?.message ?? t("cad.dialogs.open-failed"))
             return
           }
-          notify(result.message ?? `已打开：${fileName}`)
+          notify(result.message ?? t("cad.viewport.opened-p0", { p0: String(fileName) }))
         })()
       }
       window.addEventListener('bio:file-dropped', onFileDropped)
@@ -408,7 +406,7 @@ export default {
             ? viewport.selectByWorldRect(left, bottom, right, top)
             : viewport.selectByWorldRect(right, bottom, left, top)
         viewport.setStatus?.(
-          `${result.mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${result.count} 个图元`,
+          t("cad.viewport.p0-select-p1-entities", { p0: String(result.mode === 'window' ? t("cad.viewport.window-selection") : t("cad.viewport.crossing-selection")), p1: String(result.count) }),
         )
       })
     }

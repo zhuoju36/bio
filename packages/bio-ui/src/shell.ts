@@ -105,6 +105,11 @@ const SETTINGS_GROUPS: readonly {
 }[] = [
   { id: 'interface', title: () => t('settings.group.interface'), icon: '◧' },
   { id: 'model', title: () => t('settings.group.model'), icon: '▦' },
+  {
+    id: 'plugin-management',
+    title: () => t('settings.group.pluginManagement'),
+    icon: '⚙',
+  },
   { id: 'plugins', title: () => t('settings.group.plugins'), icon: '⬡' },
   { id: 'project', title: () => t('settings.group.project'), icon: '▤' },
 ]

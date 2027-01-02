@@ -10,6 +10,7 @@
  * 圆角、阴影全部走变量；不写死色值/魔法字号。
  */
 
+import { t } from './i18n.js'
 import { FORM_STYLES } from './form-kit.js'
 
 const STYLE_ID = 'bio-concrete-design.styles'
@@ -257,7 +258,7 @@ export function openDialog(api, options) {
 
   const doc = document
   const titleId = `bio-concrete-dialog-title-${Date.now()}`
-  const closeButton = el('button', { class: 'bio-concrete-close', type: 'button', 'aria-label': '关闭', text: '×' })
+  const closeButton = el('button', { class: 'bio-concrete-close', type: 'button', 'aria-label': t('concrete.ui.close'), text: '×' })
   const body = el('div', { class: 'bio-concrete-body' })
   const footer = el('div', { class: 'bio-concrete-foot' })
   const sizeClass = ['compact', 'standard', 'wide', 'xwide'].includes(size) ? `is-${size}` : 'is-standard'

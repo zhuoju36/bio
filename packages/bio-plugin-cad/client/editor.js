@@ -25,6 +25,7 @@ import {
 } from './geometry.js'
 import { entityIntersections, rayIntersections } from './intersect.js'
 import { offsetEntityGeometry } from './geometry/offset.js'
+import { t } from './i18n.js'
 
 /** 角度/参数判定的统一容差。 */
 const BREAK_EPS = 1e-9
@@ -455,7 +456,7 @@ export class DraftEditor {
      * 保存再打开不会残留。隐藏后同时把该对象移出选中集（避免"看不见却能动"）。
      */
     this.hiddenEntities = new Set()
-    this.inkLayer = '梁'
+    this.inkLayer = t("cad.editor.beam")
     /**
      * 图纸单位（DXF `$INSUNITS`，0..20；`undefined` = 文件没声明）。
      *
@@ -537,12 +538,12 @@ export class DraftEditor {
   setUnits(units) {
     if (!Number.isInteger(units) || units < 0 || units > 20) {
       throw new Error(
-        '图纸单位无效：只支持标准图纸单位。',
+        t("cad.editor.invalid-drawing-units-only-standard-drawing-unit"),
       )
     }
     if (this.insunits === units) return false
     const previous = this.insunits
-    this.transaction('设置图纸单位', () => {
+    this.transaction(t("cad.tooltable.set-drawing-units"), () => {
       this.insunits = units
       return () => {
         this.insunits = previous
@@ -724,7 +725,7 @@ export class DraftEditor {
     const previousSelection = new Set(this.selection)
 
     this.stack.run(
-      defineCommand(`删除 ${removed.length} 个图元`, () => {
+      defineCommand(t("cad.editor.delete-p0-entities", { p0: String(removed.length) }), () => {
         this.entities = this.entities.filter((entity) => !ids.has(entity.id))
         this.selection.clear()
         this.#changed()
@@ -749,7 +750,7 @@ export class DraftEditor {
    *
    * @returns 新图元的 id
    */
-  addEntities(inputs, label = '绘制') {
+  addEntities(inputs, label = t("cad.editor.draw")) {
     const created = inputs.map((input) => normalizeEntityInput(input, this.nextId++, this.inkLayer))
     if (created.length === 0) return []
 
@@ -770,7 +771,7 @@ export class DraftEditor {
 
   /** 新增一条线（可撤销）。 */
   addLine(x1, y1, x2, y2, layer = this.inkLayer) {
-    return this.addEntities([{ kind: 'line', layer, points: [x1, y1, x2, y2] }], '画线')[0]
+    return this.addEntities([{ kind: 'line', layer, points: [x1, y1, x2, y2] }], t("cad.tooltable.draw-line"))[0]
   }
 
   /**
@@ -780,16 +781,16 @@ export class DraftEditor {
    */
   setLayerForSelected(layer) {
     if (typeof layer !== 'string' || layer.trim() === '') {
-      return { changed: false, reason: '图层名无效' }
+      return { changed: false, reason: t("cad.editor.invalid-layer-name") }
     }
     const targets = this.selectedEntities()
-    if (targets.length === 0) return { changed: false, reason: '没有选中图元' }
+    if (targets.length === 0) return { changed: false, reason: t("cad.commands.no-entity-selected") }
     if (targets.every((entity) => entity.layer === layer)) {
-      return { changed: false, reason: `选中图元已经在图层「${layer}」` }
+      return { changed: false, reason: t("cad.editor.the-selected-entity-is-already-on-layer-p0", { p0: String(layer) }) }
     }
     const previous = targets.map((entity) => ({ entity, layer: entity.layer }))
     this.stack.run(
-      defineCommand(`更改图层 ${layer}`, () => {
+      defineCommand(t("cad.editor.change-layer-p0", { p0: String(layer) }), () => {
         for (const entity of targets) entity.layer = layer
         this.#changed()
         return () => {
@@ -809,17 +810,17 @@ export class DraftEditor {
    */
   setTextContent(id, text) {
     const entity = this.entities.find((candidate) => candidate.id === id)
-    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
+    if (entity === undefined) return { changed: false, reason: t("cad.editor.primitive-p0-does-not-exist", { p0: String(id) }) }
     if (entity.kind !== 'text' && entity.kind !== 'mtext') {
-      return { changed: false, reason: '选中的图元不是文字' }
+      return { changed: false, reason: t("cad.editor.the-selected-entity-is-not-text") }
     }
     if (typeof text !== 'string' || text.trim() === '') {
-      return { changed: false, reason: '文字内容不能为空（要删除请用 Delete）' }
+      return { changed: false, reason: t("cad.editor.text-content-cannot-be-empty-please-use-delete-t") }
     }
     const previous = entity.text ?? ''
-    if (previous === text) return { changed: false, reason: '文字内容没有变化' }
+    if (previous === text) return { changed: false, reason: t("cad.editor.text-content-has-not-changed") }
     this.stack.run(
-      defineCommand('修改文字', () => {
+      defineCommand(t("cad.tooltable.modify-text"), () => {
         entity.text = text
         this.#changed()
         return () => {
@@ -828,7 +829,7 @@ export class DraftEditor {
         }
       }),
     )
-    return { changed: true, reason: '已修改文字' }
+    return { changed: true, reason: t("cad.editor.text-modified") }
   }
 
   /**
@@ -843,81 +844,81 @@ export class DraftEditor {
    */
   setTextLayout(id, patch) {
     const entity = this.entities.find((candidate) => candidate.id === id)
-    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
+    if (entity === undefined) return { changed: false, reason: t("cad.editor.primitive-p0-does-not-exist", { p0: String(id) }) }
     if (entity.kind !== 'text' && entity.kind !== 'mtext') {
-      return { changed: false, reason: '选中的图元不是文字' }
+      return { changed: false, reason: t("cad.editor.the-selected-entity-is-not-text") }
     }
     if (patch === null || typeof patch !== 'object') {
-      return { changed: false, reason: '排版参数必须是对象' }
+      return { changed: false, reason: t("cad.editor.typesetting-parameters-must-be-objects") }
     }
     const isText = entity.kind === 'text'
     const next = {}
     const reject = (reason) => ({ changed: false, reason })
 
     if (patch.halign !== undefined) {
-      if (!isText) return reject('多行文字没有逐图元的水平对齐')
+      if (!isText) return reject(t("cad.editor.multiline-text-is-not-aligned-horizontally-on-a"))
       const value = Number(patch.halign)
       if (!Number.isInteger(value) || value < 0 || value > 5) {
-        return reject('水平对齐必须是 0–5 的整数')
+        return reject(t("cad.editor.horizontal-alignment-must-be-an-integer-from-0-5"))
       }
       next.halign = value
     }
     if (patch.valign !== undefined) {
-      if (!isText) return reject('多行文字没有逐图元的垂直对齐')
+      if (!isText) return reject(t("cad.editor.multiline-text-does-not-have-per-entity-vertical"))
       const value = Number(patch.valign)
       if (!Number.isInteger(value) || value < 0 || value > 3) {
-        return reject('垂直对齐必须是 0–3 的整数')
+        return reject(t("cad.editor.vertical-alignment-must-be-an-integer-from-0-3"))
       }
       next.valign = value
     }
     if (patch.alignmentPoint !== undefined) {
-      if (!isText) return reject('多行文字没有对齐点')
+      if (!isText) return reject(t("cad.editor.multiline-text-has-no-alignment-points"))
       const point = patch.alignmentPoint
       if (!Array.isArray(point) || point.length < 2 || !point.slice(0, 2).every(Number.isFinite)) {
-        return reject('对齐点必须是 [x, y]（可带 z）')
+        return reject(t("cad.editor.the-alignment-point-must-be-x-y-can-include-z"))
       }
       next.alignmentPoint = [point[0], point[1], Number.isFinite(point[2]) ? point[2] : 0]
     }
     if (patch.attachment !== undefined) {
-      if (isText) return reject('单行文字没有 MTEXT 附着点')
+      if (isText) return reject(t("cad.editor.single-line-text-has-no-mtext-attachment-point"))
       const value = Number(patch.attachment)
       if (!Number.isInteger(value) || value < 1 || value > 9) {
-        return reject('附着点必须是 1–9 的整数')
+        return reject(t("cad.editor.attachment-point-must-be-an-integer-from-1-9"))
       }
       next.attachment = value
     }
     if (patch.width !== undefined) {
-      if (isText) return reject('单行文字没有参考宽度')
+      if (isText) return reject(t("cad.editor.single-line-text-has-no-reference-width"))
       const value = Number(patch.width)
-      if (!Number.isFinite(value) || value < 0) return reject('参考宽度必须是非负数')
+      if (!Number.isFinite(value) || value < 0) return reject(t("cad.editor.reference-width-must-be-non-negative"))
       next.width = value
     }
     if (patch.lineSpacing !== undefined) {
-      if (isText) return reject('单行文字没有行距')
+      if (isText) return reject(t("cad.editor.single-line-text-has-no-line-spacing"))
       const value = Number(patch.lineSpacing)
-      if (!Number.isFinite(value) || value <= 0) return reject('行距必须是正数')
+      if (!Number.isFinite(value) || value <= 0) return reject(t("cad.editor.line-spacing-must-be-a-positive-number"))
       next.lineSpacing = value
     }
     if (patch.textHeight !== undefined) {
       const value = Number(patch.textHeight)
-      if (!Number.isFinite(value) || value <= 0) return reject('字高必须是正数')
+      if (!Number.isFinite(value) || value <= 0) return reject(t("cad.editor.character-height-must-be-a-positive-number"))
       next.textHeight = value
     }
     if (patch.rotation !== undefined) {
       const value = Number(patch.rotation)
-      if (!Number.isFinite(value)) return reject('旋转角必须是数字（弧度）')
+      if (!Number.isFinite(value)) return reject(t("cad.editor.rotation-angle-must-be-a-number-radians"))
       next.rotation = value
     }
     if (patch.widthFactor !== undefined) {
-      if (!isText) return reject('多行文字的宽高比来自文字样式，不能逐图元修改')
+      if (!isText) return reject(t("cad.editor.the-aspect-ratio-of-multiline-text-comes-from-th"))
       const value = Number(patch.widthFactor)
-      if (!Number.isFinite(value) || value <= 0) return reject('宽高比必须是正数')
+      if (!Number.isFinite(value) || value <= 0) return reject(t("cad.editor.aspect-ratio-must-be-positive"))
       next.widthFactor = value
     }
     if (patch.oblique !== undefined) {
-      if (!isText) return reject('多行文字的倾斜来自文字样式，不能逐图元修改')
+      if (!isText) return reject(t("cad.editor.the-tilt-of-multi-line-text-comes-from-the-text"))
       const value = Number(patch.oblique)
-      if (!Number.isFinite(value)) return reject('倾斜角必须是数字（弧度）')
+      if (!Number.isFinite(value)) return reject(t("cad.editor.tilt-angle-must-be-numeric-radians"))
       next.oblique = value
     }
 
@@ -925,12 +926,12 @@ export class DraftEditor {
       (key) => JSON.stringify(entity[key]) !== JSON.stringify(next[key]),
     )
     if (changedKeys.length === 0) {
-      return { changed: false, reason: '排版参数没有变化' }
+      return { changed: false, reason: t("cad.editor.text-layout-parameters-have-not-changed") }
     }
     const previous = {}
     for (const key of changedKeys) previous[key] = entity[key]
     this.stack.run(
-      defineCommand('修改文字排版', () => {
+      defineCommand(t("cad.editor.modify-text-layout"), () => {
         for (const key of changedKeys) entity[key] = next[key]
         this.#changed()
         return () => {
@@ -942,7 +943,7 @@ export class DraftEditor {
         }
       }),
     )
-    return { changed: true, reason: '已修改文字排版' }
+    return { changed: true, reason: t("cad.editor.text-layout-has-been-modified") }
   }
 
   /**
@@ -954,22 +955,22 @@ export class DraftEditor {
    */
   setAttributeValue(id, tag, value) {
     const entity = this.entities.find((candidate) => candidate.id === id)
-    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
-    if (entity.kind !== 'insert') return { changed: false, reason: '选中的图元不是块插入' }
+    if (entity === undefined) return { changed: false, reason: t("cad.editor.primitive-p0-does-not-exist", { p0: String(id) }) }
+    if (entity.kind !== 'insert') return { changed: false, reason: t("cad.editor.the-selected-entity-is-not-a-block-insertion") }
     if (typeof tag !== 'string' || tag === '') {
-      return { changed: false, reason: '属性 tag 不能为空' }
+      return { changed: false, reason: t("cad.editor.attribute-tag-cannot-be-empty") }
     }
-    if (typeof value !== 'string') return { changed: false, reason: '属性值必须是文本' }
+    if (typeof value !== 'string') return { changed: false, reason: t("cad.editor.attribute-value-must-be-text") }
     const attributes = Array.isArray(entity.attributes) ? entity.attributes : []
     const index = attributes.findIndex((attribute) => attribute?.tag === tag)
     if (index < 0) {
-      return { changed: false, reason: `块插入没有属性「${tag}」` }
+      return { changed: false, reason: t("cad.editor.block-insert-has-no-attribute-p0", { p0: String(tag) }) }
     }
     const previous = attributes[index]?.value ?? ''
-    if (previous === value) return { changed: false, reason: '属性值没有变化' }
+    if (previous === value) return { changed: false, reason: t("cad.editor.the-attribute-value-has-not-changed") }
     const previousList = entity.attributes
     this.stack.run(
-      defineCommand(`修改块属性 ${tag}`, () => {
+      defineCommand(t("cad.editor.modify-block-properties-p0", { p0: String(tag) }), () => {
         const next = (entity.attributes ?? []).map((attribute, position) =>
           position === index ? { ...attribute, value } : attribute,
         )
@@ -981,7 +982,7 @@ export class DraftEditor {
         }
       }),
     )
-    return { changed: true, reason: '已修改块属性' }
+    return { changed: true, reason: t("cad.editor.block-properties-modified") }
   }
 
   /**
@@ -1012,7 +1013,7 @@ export class DraftEditor {
 
     const addedIds = new Set(lines.map((line) => line.id))
     this.stack.run(
-      defineCommand(`炸开 ${lines.length} 段`, () => {
+      defineCommand(t("cad.editor.explode-segment-p0", { p0: String(lines.length) }), () => {
         this.entities = [...this.entities.filter((entity) => entity.id !== target.id), ...lines]
         // 第一段沿用原 id，选中保留
         this.#changed()
@@ -1106,10 +1107,10 @@ export class DraftEditor {
     const left = this.entities.find((entity) => entity.id === idA)
     const right = this.entities.find((entity) => entity.id === idB)
     if (left === undefined || right === undefined || left.id === right.id) {
-      return { pieces: 0, changed: false, reason: '圆角需要两条不同的线' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.filleting-requires-two-different-lines") }
     }
     if (left.kind !== 'line' || right.kind !== 'line' || left.points.length < 4 || right.points.length < 4) {
-      return { pieces: 0, changed: false, reason: '圆角目前只支持两条直线' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.fillet-currently-only-supports-two-lines") }
     }
 
     const geometry = filletLines(
@@ -1120,7 +1121,7 @@ export class DraftEditor {
       radius,
     )
     if (geometry === null) {
-      return { pieces: 0, changed: false, reason: '两线平行，或半径超出线段可延伸范围' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.the-two-lines-are-parallel-or-the-radius-exceeds") }
     }
 
     // 两条线各自保留原 id：倒完角它们仍然是"同一条线"（只是变短了）
@@ -1150,7 +1151,7 @@ export class DraftEditor {
       )
     }
 
-    this.#applyBatch([left, right], created, geometry.arc === null ? '收角' : '圆角')
+    this.#applyBatch([left, right], created, geometry.arc === null ? t("cad.editor.close-corner") : t("cad.commands.fillet"))
     return { pieces: created.length, changed: true }
   }
 
@@ -1163,10 +1164,10 @@ export class DraftEditor {
     const left = this.entities.find((entity) => entity.id === idA)
     const right = this.entities.find((entity) => entity.id === idB)
     if (left === undefined || right === undefined || left.id === right.id) {
-      return { pieces: 0, changed: false, reason: '倒角需要两条不同的线' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.beveling-requires-two-different-lines") }
     }
     if (left.kind !== 'line' || right.kind !== 'line' || left.points.length < 4 || right.points.length < 4) {
-      return { pieces: 0, changed: false, reason: '倒角目前只支持两条直线' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.chamfering-currently-only-supports-two-lines") }
     }
 
     const geometry = chamferLines(
@@ -1178,7 +1179,7 @@ export class DraftEditor {
       distanceB,
     )
     if (geometry === null) {
-      return { pieces: 0, changed: false, reason: '两线平行，或倒角距离超出线段可延伸范围' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.the-two-lines-are-parallel-or-the-chamfer-distan") }
     }
 
     const created = [
@@ -1207,7 +1208,7 @@ export class DraftEditor {
       )
     }
 
-    this.#applyBatch([left, right], created, '倒角')
+    this.#applyBatch([left, right], created, t("cad.commands.chamfer"))
     return { pieces: created.length, changed: true }
   }
 
@@ -1221,15 +1222,15 @@ export class DraftEditor {
    */
   breakAt(id, x, y) {
     const target = this.entities.find((entity) => entity.id === id)
-    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    if (target === undefined) return { pieces: 0, changed: false, reason: t("cad.editor.entity-does-not-exist") }
     if (target.kind === 'circle') {
-      return { pieces: 0, changed: false, reason: '圆请用两点打断（会变成一段弧）' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.please-interrupt-the-circle-with-two-points-it-w") }
     }
     const pieces = splitEntityAt(target, x, y)
     if (pieces.length === 0) {
-      return { pieces: 0, changed: false, reason: '该点落在端点上，无需打断' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.the-point-falls-on-the-endpoint-no-need-to-inter") }
     }
-    return { pieces: this.#replace(target, pieces, '打断'), changed: true }
+    return { pieces: this.#replace(target, pieces, t("cad.commands.break")), changed: true }
   }
 
   /**
@@ -1241,12 +1242,12 @@ export class DraftEditor {
    */
   breakBetween(id, ax, ay, bx, by) {
     const target = this.entities.find((entity) => entity.id === id)
-    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    if (target === undefined) return { pieces: 0, changed: false, reason: t("cad.editor.entity-does-not-exist") }
     const pieces = cutEntityBetween(target, ax, ay, bx, by)
     if (pieces === null) {
-      return { pieces: 0, changed: false, reason: '两点之间没有可删除的部分' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.there-is-no-part-between-two-points-that-can-be") }
     }
-    return { pieces: this.#replace(target, pieces, '打断'), changed: true }
+    return { pieces: this.#replace(target, pieces, t("cad.commands.break")), changed: true }
   }
 
   /**
@@ -1257,7 +1258,7 @@ export class DraftEditor {
    *
    * @returns 被替换的图元数
    */
-  applyReplacements(replacements, label = '批量打断') {
+  applyReplacements(replacements, label = t("cad.editor.batch-break")) {
     const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
     // 被替换的图元马上会消失，它们的 id 可以安全地让第一段继承
     const replacedIds = new Set(replacements.map((replacement) => replacement.sourceId))
@@ -1329,9 +1330,9 @@ export class DraftEditor {
    */
   trim(id, x, y, boundaries = []) {
     const target = this.entities.find((entity) => entity.id === id)
-    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    if (target === undefined) return { pieces: 0, changed: false, reason: t("cad.editor.entity-does-not-exist") }
     if (paramSpan(target) <= 0) {
-      return { pieces: 0, changed: false, reason: '该类型不支持修剪' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.this-type-does-not-support-trim") }
     }
 
     const span = paramSpan(target)
@@ -1364,10 +1365,10 @@ export class DraftEditor {
     }
 
     if (unique.length === 0) {
-      return { pieces: 0, changed: false, reason: '点击处没有边界交点' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.there-is-no-boundary-intersection-at-the-click") }
     }
     if (target.kind === 'circle' && unique.length < 2) {
-      return { pieces: 0, changed: false, reason: '圆需要至少两个交点才能修剪' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.circles-require-at-least-two-intersection-points") }
     }
 
     // 找包含点击位置的区间；圆是环形参数，越过 0 要绕回
@@ -1389,9 +1390,9 @@ export class DraftEditor {
     const upperPoint = upper === null ? paramToPoint(target, span) : [upper.x, upper.y]
     const pieces = cutEntityBetween(target, lowerPoint[0], lowerPoint[1], upperPoint[0], upperPoint[1])
     if (pieces === null) {
-      return { pieces: 0, changed: false, reason: '这一段无需修剪' }
+      return { pieces: 0, changed: false, reason: t("cad.editor.no-need-to-trim-this-section") }
     }
-    return { pieces: this.#replace(target, pieces, '修剪'), changed: true }
+    return { pieces: this.#replace(target, pieces, t("cad.commands.trim")), changed: true }
   }
 
   /**
@@ -1403,7 +1404,7 @@ export class DraftEditor {
    */
   extend(id, x, y, boundaries = []) {
     const target = this.entities.find((entity) => entity.id === id)
-    if (target === undefined) return { changed: false, reason: '图元不存在' }
+    if (target === undefined) return { changed: false, reason: t("cad.editor.entity-does-not-exist") }
     const pool = boundaries.filter((boundary) => boundary.id !== id)
 
     let points = null
@@ -1414,13 +1415,13 @@ export class DraftEditor {
     } else if (target.kind === 'arc') {
       points = extendArcPoints(target, x, y, pool)
     } else if (target.kind === 'circle') {
-      return { changed: false, reason: '圆是闭合图元，无法延伸' }
+      return { changed: false, reason: t("cad.editor.the-circle-is-a-closed-entity-and-cannot-be-exte") }
     } else {
-      return { changed: false, reason: '该类型不支持延伸' }
+      return { changed: false, reason: t("cad.editor.this-type-does-not-support-extend") }
     }
 
-    if (points === null) return { changed: false, reason: '延伸方向上没有边界' }
-    this.#replace(target, [{ kind: target.kind, points }], '延伸')
+    if (points === null) return { changed: false, reason: t("cad.editor.there-is-no-boundary-in-the-extension-direction") }
+    this.#replace(target, [{ kind: target.kind, points }], t("cad.commands.extend"))
     return { changed: true }
   }
 
@@ -1437,7 +1438,7 @@ export class DraftEditor {
     const before = targets.map((entity) => ({ entity, points: [...entity.points] }))
 
     this.stack.run(
-      defineCommand(`旋转 ${targets.length} 个图元`, () => {
+      defineCommand(t("cad.editor.rotate-p0-entities", { p0: String(targets.length) }), () => {
         for (const target of targets) {
           const rotated = rotateEntity(target, cx, cy, angle)
           if (rotated !== null) target.points = rotated.points
@@ -1464,7 +1465,7 @@ export class DraftEditor {
     const before = targets.map((entity) => ({ entity, points: [...entity.points] }))
 
     this.stack.run(
-      defineCommand(`缩放 ${targets.length} 个图元`, () => {
+      defineCommand(t("cad.editor.scale-p0-entities", { p0: String(targets.length) }), () => {
         for (const target of targets) {
           const scaled = scaleEntity(target, cx, cy, factor)
           if (scaled !== null) target.points = scaled.points
@@ -1492,7 +1493,7 @@ export class DraftEditor {
     const positions = dividePositions(target, segments)
     if (positions.length === 0) return []
     const inputs = positions.map(([x, y]) => ({ kind: 'point', layer: target.layer, points: [x, y] }))
-    return this.addEntities(inputs, `定数等分 ${positions.length} 点`)
+    return this.addEntities(inputs, t("cad.editor.definite-equal-number-p0-points", { p0: String(positions.length) }))
   }
 
   /**
@@ -1506,7 +1507,7 @@ export class DraftEditor {
     const positions = measurePositions(target, distance)
     if (positions.length === 0) return []
     const inputs = positions.map(([x, y]) => ({ kind: 'point', layer: target.layer, points: [x, y] }))
-    return this.addEntities(inputs, `定距等分 ${positions.length} 点`)
+    return this.addEntities(inputs, t("cad.editor.divide-p0-points-at-regular-intervals", { p0: String(positions.length) }))
   }
 
   /**
@@ -1519,7 +1520,7 @@ export class DraftEditor {
     if (target === undefined) return null
     const next = offsetEntityGeometry(target, distance, sidePoint)
     if (next === null) return null
-    const ids = this.addEntities([next], '偏移')
+    const ids = this.addEntities([next], t("cad.commands.offset"))
     return ids[0] ?? null
   }
 
@@ -1636,7 +1637,7 @@ export class DraftEditor {
       }
     })
     this.stack.run(
-      defineCommand('夹点拉伸', () => {
+      defineCommand(t("cad.editor.grip-stretch"), () => {
         for (const { id, points, alignmentPoint } of preview) {
           const entity = byId.get(id)
           entity.points = [...points]
@@ -1687,7 +1688,7 @@ export class DraftEditor {
   copySelected(dx, dy) {
     const targets = this.selectedEntities()
     if (targets.length === 0) return []
-    const ids = this.addEntities(this.#translated(this.#toInputs(targets), dx, dy), '复制')
+    const ids = this.addEntities(this.#translated(this.#toInputs(targets), dx, dy), t("cad.commands.copy"))
     this.setSelection(ids)
     return ids
   }
@@ -1714,7 +1715,7 @@ export class DraftEditor {
         inputs.push(...this.#translated(base, col * stepX, row * stepY))
       }
     }
-    const ids = this.addEntities(inputs, `阵列 ${rowCount}×${colCount}`)
+    const ids = this.addEntities(inputs, t("cad.editor.array-p0-p1", { p0: String(rowCount), p1: String(colCount) }))
     this.setSelection(ids)
     return ids
   }
@@ -1751,7 +1752,7 @@ export class DraftEditor {
     }
     if (inputs.length === 0) return []
 
-    const ids = this.addEntities(inputs, `环形阵列 ${total}`)
+    const ids = this.addEntities(inputs, t("cad.editor.circular-array-p0", { p0: String(total) }))
     this.setSelection(ids)
     return ids
   }
@@ -1771,7 +1772,7 @@ export class DraftEditor {
       if (mirrored !== null) inputs.push(mirrored)
     }
     if (inputs.length === 0) return []
-    const ids = this.addEntities(inputs, '镜像')
+    const ids = this.addEntities(inputs, t("cad.commands.mirror"))
     this.setSelection(ids)
     return ids
   }
@@ -1800,7 +1801,7 @@ export class DraftEditor {
       }
     })
     this.stack.run(
-      defineCommand(`移动 ${moved.length} 个图元`, () => {
+      defineCommand(t("cad.editor.move-p0-entities", { p0: String(moved.length) }), () => {
         for (const target of targets) {
           const entity = moved.find((candidate) => candidate.id === target.id)
           entity.points = [...target.points]

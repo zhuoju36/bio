@@ -29,6 +29,7 @@
 
 import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 
 import { createDialogFrame, setSubmitEnabled } from './definitions-dialog.js'
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
@@ -75,6 +76,26 @@ export function blankResponseSpectrumDraft() {
   }
 }
 
+/** 默认谱形是示例起点（非规范谱）；打开后应提示用户按工程实际复核或替换。 */
+const DEFAULT_SPECTRUM_POINTS = Object.freeze([
+  { period: '0', value: '0.1' },
+  { period: '0.1', value: '0.25' },
+  { period: '0.5', value: '0.25' },
+  { period: '1', value: '0.15' },
+  { period: '2', value: '0.05' },
+])
+
+/** 新建反应谱：唯一名称 + 一组满足升序/非负校验的示例点列。 */
+export function newResponseSpectrumDraft(options = {}) {
+  const draft = blankResponseSpectrumDraft()
+  draft.name = uniqueDefinitionName(
+    t('workbench.default-name.response-spectrum'),
+    options.existingNames,
+  )
+  draft.points = DEFAULT_SPECTRUM_POINTS.map((point) => ({ ...point }))
+  return draft
+}
+
 /** 文档里的命名反应谱 → 编辑草稿（数值存用户键入的字符串）。 */
 export function responseSpectrumDraftOf(spectrum) {
   const draft = blankResponseSpectrumDraft()
@@ -100,7 +121,7 @@ export function responseSpectrumDraftOf(spectrum) {
 export function copyResponseSpectrumDraft(draft) {
   return {
     ...draft,
-    name: draft.name.trim() === '' ? '' : `${draft.name} 副本`,
+    name: draft.name.trim() === '' ? '' : t('workbench.auto.11ed043c6f', { p0: draft.name }),
     points: draft.points.map((point) => ({ ...point })),
   }
 }
@@ -186,9 +207,9 @@ export function responseSpectrumSummary(spectrum, usageCount = 0) {
   const unit = spectrum?.unit === 'm' ? 'm' : 'm/s²'
   const damp = numberFromText(spectrum?.damping)
   return (
-    `${unit} · ${points} 点` +
+    t('workbench.auto.a44a23939a', { p0: unit, p1: points }) +
     (damp === undefined ? '' : ` · ζ=${String(damp)}`) +
-    (usageCount > 0 ? ` · 被 ${usageCount} 个工况引用` : '')
+    (usageCount > 0 ? t('workbench.auto.6bbff89e66', { p0: usageCount }) : '')
   )
 }
 
@@ -644,7 +665,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
 
   let snapshot = null
   let currentId = null
-  let draft = blankResponseSpectrumDraft()
+  let draft = newResponseSpectrumDraft()
   let dirty = false
   let saving = false
   let closed = false
@@ -664,8 +685,11 @@ export function openResponseSpectrumDialog(api, options = {}) {
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
+      const existingNames = Array.isArray(snapshot?.responseSpectra)
+        ? snapshot.responseSpectra.map((item) => item?.name)
+        : []
       currentId = null
-      draft = blankResponseSpectrumDraft()
+      draft = newResponseSpectrumDraft({ existingNames })
       dirty = false
       renderForm()
       renderList()
@@ -978,7 +1002,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
       selectSpectrum(spectra[0].id)
     } else {
       currentId = null
-      draft = blankResponseSpectrumDraft()
+      draft = newResponseSpectrumDraft()
       dirty = false
       renderForm()
     }
@@ -1054,7 +1078,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
     }
     dirty = false
     currentId = null
-    draft = blankResponseSpectrumDraft()
+    draft = newResponseSpectrumDraft()
     await reload(undefined)
     frame.footerError.textContent = ''
     api.setStatus?.(t('workbench.response-spectrum.deleted', { name }))

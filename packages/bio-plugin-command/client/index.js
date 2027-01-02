@@ -24,6 +24,8 @@
  *    下方说明行。侧栏宽度写回宿主的 `setTabWidth`，与 P328 的调宽持久化一致。
  */
 
+import { t } from './i18n.js'
+
 /** 插件 id，与 profile 清单、命令 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-command'
 
@@ -219,8 +221,8 @@ export const COMMAND_DOCK_STYLES = `
 `
 
 const DEFAULT_CHIPS = Object.freeze([
-  { label: '完成', action: 'finish' },
-  { label: '取消', action: 'cancel' },
+  { labelKey: 'command.chip.finish', action: 'finish' },
+  { labelKey: 'command.chip.cancel', action: 'cancel' },
 ])
 
 const DEFAULT_ROLES = Object.freeze({
@@ -285,7 +287,7 @@ function createCommandTab(service, provider, api) {
   return {
     id: typeof tab.id === 'string' && tab.id !== '' ? tab.id : COMMAND_DOCK_TAB_ID,
     key: typeof tab.key === 'string' && tab.key !== '' ? tab.key : COMMAND_DOCK_TAB_KEY,
-    title: typeof tab.title === 'string' && tab.title !== '' ? tab.title : '命令',
+    title: typeof tab.title === 'string' && tab.title !== '' ? tab.title : t('command.tab.title'),
     icon: typeof tab.icon === 'string' && tab.icon !== '' ? tab.icon : '>_',
     order: typeof tab.order === 'number' ? tab.order : 90,
     focusOnTyping: tab.focusOnTyping !== false,
@@ -294,7 +296,7 @@ function createCommandTab(service, provider, api) {
       const CommandDock = api?.ui?.CommandDock
       if (typeof CommandDock !== 'function') {
         // 旧宿主没有统一命令坞壳：明确说明，不画一个不能用的输入框。
-        container.textContent = '当前宿主没有 CommandDock 壳（api.ui.CommandDock），命令坞不可用。'
+        container.textContent = t('command.host.no-shell')
         return () => {}
       }
       const ownerDocument =
@@ -311,7 +313,12 @@ function createCommandTab(service, provider, api) {
       /** 默认 chips（2D 的「完成 / 取消」）映射到服务动作。 */
       const defaultChipActions = () =>
         chips.map((chip) => ({
-          label: typeof chip.label === 'string' ? chip.label : String(chip.action ?? ''),
+          label:
+            typeof chip.label === 'string'
+              ? chip.label
+              : typeof chip.labelKey === 'string'
+                ? t(chip.labelKey)
+                : String(chip.action ?? ''),
           ...(typeof chip.action === 'string' ? { action: chip.action } : {}),
           onClick: (action) => {
             const value = typeof action === 'string' ? action : chip.action
@@ -344,7 +351,7 @@ function createCommandTab(service, provider, api) {
         splitElement = ownerDocument.createElement('div')
         splitElement.className = readClassName(classNames, 'split') || 'bio-cmd-dock-vsplit'
         splitElement.setAttribute('data-role', readRole(roles, 'split', 'command-vsplit'))
-        splitElement.title = '拖动调整命令提示栏宽度'
+        splitElement.title = t('command.split.resize-title')
 
         sideElement = ownerDocument.createElement('aside')
         sideElement.className = readClassName(classNames, 'side') || 'bio-cmd-dock-side'
@@ -355,7 +362,7 @@ function createCommandTab(service, provider, api) {
           dock.sidePanel !== null && typeof dock.sidePanel === 'object' &&
           typeof dock.sidePanel.title === 'string' && dock.sidePanel.title !== ''
             ? dock.sidePanel.title
-            : '提示 / 选项'
+            : t('command.side.title')
         chipHost = ownerDocument.createElement('div')
         chipHost.className = readClassName(classNames, 'chips') || 'bio-cmd-dock-chips'
         sideElement.append(sideTitle, chipHost)
@@ -402,8 +409,8 @@ function createCommandTab(service, provider, api) {
       }
 
       const props = {
-        ariaLabel: typeof dock.ariaLabel === 'string' ? dock.ariaLabel : '命令输入',
-        label: typeof dock.label === 'string' ? dock.label : '命令:',
+        ariaLabel: typeof dock.ariaLabel === 'string' ? dock.ariaLabel : t('command.input.aria'),
+        label: typeof dock.label === 'string' ? dock.label : t('command.input.label'),
         // P346：公共键位文案由命令服务统一提供（2D/3D 同一份），provider
         // 只在 dock.hint 里追加自己的差异；显式空串表示“输入行不显示说明”。
         hint:
@@ -411,7 +418,7 @@ function createCommandTab(service, provider, api) {
             ? dock.hint
             : typeof service.keymap === 'function'
               ? service.keymap()
-              : 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
+              : t('command.input.hint'),
         placeholder: typeof dock.placeholder === 'string' ? dock.placeholder : '',
         submitOnSpace: true,
         className: typeof dock.className === 'string' ? dock.className : '',
@@ -565,7 +572,7 @@ function createCommandTab(service, provider, api) {
           'data-role',
           readRole(roles, 'completion', 'command-completion'),
         )
-        handle.completionElement.setAttribute('aria-label', '命令候选')
+        handle.completionElement.setAttribute('aria-label', t('command.completion.aria'))
         if (dock.showBadge === true) {
           badgeElement = ownerDocument.createElement('span')
           badgeElement.className = `${readClassName(classNames, 'badge') || 'bio-cmd-dock-badge'} is-idle`

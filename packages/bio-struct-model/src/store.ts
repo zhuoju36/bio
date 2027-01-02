@@ -4722,7 +4722,6 @@ const MEMBER_V8_KEYS: ReadonlySet<string> = new Set(
     interiorJoints: true,
     surface: true,
     sectionId: true,
-    stiffness: true,
     linkPropertyId: true,
     linkAxes: true,
     linkGround: true,
@@ -8316,7 +8315,7 @@ export class StructModelStore {
       const family = sectionFamilyOfMemberKind(kind)
       if (family === undefined) {
         throw new Error(
-          `构件（${kind}）不引用截面：link 的刚度只由 6 个对角刚度分量决定，请删除 sectionId。`,
+          `构件（${kind}）不引用截面：link 的属性由 linkPropertyId 引用的连接属性决定，请删除 sectionId。`,
         )
       }
       if (this.sectionById(family, definition.sectionId) === undefined) {
@@ -8329,41 +8328,26 @@ export class StructModelStore {
     }
     if (kind === 'link') {
       const linkPropertyId: unknown = definition['linkPropertyId']
-      const stiffness: unknown = definition['stiffness']
-      if (linkPropertyId !== undefined) {
-        // v10 规范方式：引用 linkProperties。此时旧 stiffness 是兼容简写，
-        // 以 linkPropertyId 为准被忽略（有 warning 由校验器 / 派生给出）。
-        if (typeof linkPropertyId !== 'string' || linkPropertyId.length === 0) {
-          throw new Error(
-            `linkPropertyId=${describeValue(linkPropertyId)} 必须是非空字符串（linkProperties[].id）。`,
-          )
-        }
-        if (this.getLinkProperty(linkPropertyId) === undefined) {
-          const available = (this.#doc.linkProperties ?? []).map((property) => property.id)
-          throw new Error(
-            `link 构件引用了不存在的 Link 属性 ${JSON.stringify(linkPropertyId)}；` +
-              `可用属性：${available.join(' / ') || '（空）'}。` +
-              '请先创建该属性，或改引用到已有属性。',
-          )
-        }
-      } else {
-        if (!isSixVector(stiffness)) {
-          throw new Error(
-            `link 构件必须给 6 个有限非负刚度 stiffness（N/m、N·m/rad）或引用 linkPropertyId，` +
-              `实际 ${describeValue(stiffness)}；v10 的 Link 既可以是属性引用，也可以是 stiffness 简写。`,
-          )
-        }
-        if (stiffness.some((value) => value < 0)) {
-          throw new Error(
-            `link 刚度 ${describeValue(stiffness)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
-          )
-        }
-        if (stiffness.every((value) => value === 0)) {
-          throw new Error(
-            'link 的六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 对刚度矩阵没有任何贡献。' +
-              '请至少给一个非零刚度，或不要新建这条连接。',
-          );
-        }
+      const rawDefinition = definition as unknown as Record<string, unknown>
+      if (rawDefinition['stiffness'] !== undefined) {
+        throw new Error(
+          `link 构件带了内联 stiffness=${describeValue(rawDefinition['stiffness'])}：` +
+            '当前 v10 的连接必须引用 linkProperties，内联六刚度简写已移除。',
+        )
+      }
+      if (typeof linkPropertyId !== 'string' || linkPropertyId.length === 0) {
+        throw new Error(
+          `link 构件缺少 linkPropertyId（实际 ${describeValue(linkPropertyId)}）：` +
+            '必须是非空字符串（linkProperties[].id）。',
+        )
+      }
+      if (this.getLinkProperty(linkPropertyId) === undefined) {
+        const available = (this.#doc.linkProperties ?? []).map((property) => property.id)
+        throw new Error(
+          `link 构件引用了不存在的 Link 属性 ${JSON.stringify(linkPropertyId)}；` +
+            `可用属性：${available.join(' / ') || '（空）'}。` +
+            '请先创建该属性，或改引用到已有属性。',
+        )
       }
     }
   }
@@ -9610,7 +9594,7 @@ export class StructModelStore {
           references
             .map((member) => `构件 ${member.id}${member.name === undefined ? '' : `（${member.name}）`}`)
             .join('、') +
-          '。请先把这些构件改到别的属性（或改用 stiffness 简写 / 删除构件），再删除该属性。',
+          '。请先把这些构件改到别的属性（或删除构件），再删除该属性。',
       )
     }
     this.#runCommand(

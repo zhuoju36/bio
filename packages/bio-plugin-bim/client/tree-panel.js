@@ -24,6 +24,7 @@
  * 只读：没有新建/删除/拖拽/重命名，也没有右键菜单——这是查看器的边界。
  */
 
+import { t } from './i18n.js'
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
 import {
   disciplineIcon,
@@ -60,7 +61,7 @@ export const TREE_SELECTORS = Object.freeze({
 export function createModelTreePanel(store, api) {
   return {
     id: TREE_PANEL_ID,
-    title: 'BIM 模型树',
+    title: t("bim.bim-model-tree"),
     slot: 'left',
     order: 20,
     icon: 'B',
@@ -72,7 +73,7 @@ export function createModelTreePanel(store, api) {
       const head = createEl(doc, 'div', 'bio-bim-head')
 
       const titleRow = createEl(doc, 'div', 'bio-bim-title-row')
-      const title = createEl(doc, 'span', 'bio-bim-title', 'BIM 模型树')
+      const title = createEl(doc, 'span', 'bio-bim-title', t("bim.bim-model-tree"))
       const badge = createEl(doc, 'span', 'bio-bim-badge', '')
       titleRow.append(title, badge)
       head.append(titleRow)
@@ -80,8 +81,8 @@ export function createModelTreePanel(store, api) {
       const searchRow = createEl(doc, 'div', 'bio-bim-search-row')
       const searchInput = createEl(doc, 'input', 'bio-bim-input')
       searchInput.dataset.bimSearch = ''
-      searchInput.placeholder = '搜索链接 / 构件名称 / GUID'
-      searchInput.title = '按链接显示名、构件名称或 GUID 过滤模型树'
+      searchInput.placeholder = t("bim.search-links-element-names-guid")
+      searchInput.title = t("bim.filter-the-model-tree-by-link-display-name")
       searchRow.append(searchInput)
       head.append(searchRow)
 
@@ -222,20 +223,20 @@ export function createModelTreePanel(store, api) {
       function setEmptyState(state) {
         let text = ''
         if (state.status === 'opening') {
-          text = '正在打开项目…'
+          text = t("bim.opening-project")
         } else if (state.links.length === 0) {
-          text = '项目里还没有 IFC 链接。用功能区「开始 → 导入 IFC」按路径导入，或打开一个项目。'
+          text = t("bim.there-are-no-ifc-links-in-the-project-yet-use")
         } else if (currentRows.length > 0) {
           // 有行就不该再挂"没有空间结构"的说明：默认折叠后首屏只有链接 +
           // 楼层行，误报空树会让用户以为文件坏了。
           text = ''
         } else if (state.query.trim() !== '') {
-          text = `没有名称或 GUID 匹配「${state.query.trim()}」的链接或构件。`
+          text = t("bim.no-links-or-elements-match-name-or-guid-0", { 0: state.query.trim() })
         } else if (state.links.some((link) => link.status === 'error')) {
           const failed = state.links.find((link) => link.status === 'error')
-          text = `链接「${failed.displayName}」载入失败：${failed.error?.message ?? '未知原因'}`
+          text = t("bim.link-0-failed-to-load-1", { 0: failed.displayName, 1: failed.error?.message ?? t('bim.unknown-reason') })
         } else {
-          text = '这些链接没有可显示的空间结构。'
+          text = t("bim.these-links-have-no-spatial-structure-to-display")
         }
         if (text === '') {
           if (emptyEl !== null) {
@@ -284,9 +285,9 @@ export function createModelTreePanel(store, api) {
         if (doc.activeElement !== searchInput && searchInput.value !== state.query) {
           searchInput.value = state.query
         }
-        if (state.status === 'opening') badge.textContent = '打开中…'
+        if (state.status === 'opening') badge.textContent = t("bim.opening")
         else if (state.links.length === 0) badge.textContent = ''
-        else badge.textContent = `${state.links.length} 个链接`
+        else badge.textContent = t("bim.0-links", { 0: state.links.length })
 
         rowsFor(state)
         const linkSignature = state.links.map((link) => `${link.id}:${link.status}`).join('|')
@@ -304,7 +305,7 @@ export function createModelTreePanel(store, api) {
           status.className = 'bio-bim-status bio-bim-error'
           status.textContent = state.error.message
         } else if (state.status === 'opening') {
-          status.textContent = '正在打开项目…'
+          status.textContent = t("bim.opening-project")
         } else {
           status.textContent = projectSummaryText(state.links, state.visibleCount)
           const hint = createEl(
@@ -370,7 +371,7 @@ function createRow(doc, row, store, selectedKeys) {
     path.title = row.path
     const eye = createEl(doc, 'button', 'bio-bim-eye', row.visible === false ? '○' : '●')
     eye.type = 'button'
-    eye.title = row.visible === false ? '在视口中显示这个链接' : '在视口中隐藏这个链接'
+    eye.title = row.visible === false ? t("bim.show-this-link-in-the-viewport") : t("bim.hide-this-link-in-the-viewport")
     eye.setAttribute('aria-pressed', row.visible === false ? 'false' : 'true')
     eye.addEventListener('click', (event) => {
       event?.stopPropagation?.()
@@ -396,7 +397,7 @@ function createRow(doc, row, store, selectedKeys) {
   if (row.kind === 'storey') {
     const eye = createEl(doc, 'button', 'bio-bim-eye', row.hidden ? '○' : '●')
     eye.type = 'button'
-    eye.title = row.hidden ? '在视口中显示此楼层' : '在视口中隐藏此楼层'
+    eye.title = row.hidden ? t("bim.show-this-storey-in-the-viewport") : t("bim.hide-this-storey-in-the-viewport")
     eye.setAttribute('aria-pressed', row.hidden ? 'true' : 'false')
     eye.addEventListener('click', (event) => {
       event?.stopPropagation?.()
@@ -410,14 +411,14 @@ function createRow(doc, row, store, selectedKeys) {
 
   const kindText = row.kind === 'element'
     ? row.type === undefined
-      ? '构件'
+      ? t("bim.elements")
       : typeLabel(row.type)
     : undefined
   if (kindText !== undefined) {
     element.append(createEl(doc, 'span', 'bio-bim-row-kind', kindText))
   }
   if (row.kind === 'storey') {
-    element.append(createEl(doc, 'span', 'bio-bim-badge', `${row.count ?? 0} 构件`))
+    element.append(createEl(doc, 'span', 'bio-bim-badge', t("bim.0-elements", { 0: row.count ?? 0 })))
   }
 
   element.addEventListener('click', (event) => {

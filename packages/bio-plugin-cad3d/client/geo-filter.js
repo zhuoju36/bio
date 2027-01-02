@@ -26,6 +26,7 @@ import {
   isArchDocument,
 } from './geo-model.js'
 import { curvePrimitive } from './geo-curve-primitive.js'
+import { t } from './i18n.js'
 
 /** 「生成曲面」过滤桶覆盖的五种曲面（`planar-surface` 单独一项）。 */
 const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'planar-surface')
@@ -36,29 +37,29 @@ const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'pla
  * `kinds` 是该类型覆盖的文档 `kind` 列表；`filterTypeOf` 反查用同一份数据。
  */
 export const GEO_FILTER_TYPES = Object.freeze([
-  { key: 'point', label: '点', kinds: Object.freeze(['point']) },
+  { key: 'point', get label() { return t('cad3d.command.geo.point.title') }, kinds: Object.freeze(['point']) },
   // R4：v6 文档的曲线 kind 就是几何类型；`primitiveKinds` 继续兼容 v5 遗留的
   // `nurbs-curve + primitive`。整圆在 typed 侧是扫角 2π 的 `arc`，由
   // `filterTypeOfObject` 拆到「圆」桶。
-  { key: 'line', label: '直线', kinds: Object.freeze(['line']), primitiveKinds: Object.freeze(['line']) },
-  { key: 'polyline', label: '多段线', kinds: Object.freeze(['polyline']), primitiveKinds: Object.freeze(['polyline']) },
-  { key: 'circle', label: '圆', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['circle']) },
-  { key: 'arc', label: '弧', kinds: Object.freeze(['arc']), primitiveKinds: Object.freeze(['arc']) },
-  { key: 'ellipse', label: '椭圆', kinds: Object.freeze(['ellipse']), primitiveKinds: Object.freeze(['ellipse']) },
-  { key: 'polycurve', label: '复合曲线', kinds: Object.freeze(['polycurve']) },
-  { key: 'spline', label: '样条', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['spline']) },
-  { key: 'nurbs-curve', label: 'NURBS 曲线', kinds: Object.freeze(['nurbs-curve']) },
-  { key: 'trimmed-curve', label: '修剪曲线', kinds: Object.freeze(['trimmed-curve']) },
-  { key: 'offset-curve', label: '偏移曲线', kinds: Object.freeze(['offset-curve']) },
-  { key: 'annotation', label: '注释', kinds: Object.freeze([...GEO_ANNOTATION_KINDS]) },
-  { key: 'planar-surface', label: '矩形面', kinds: Object.freeze(['planar-surface']) },
-  { key: 'generated-surface', label: '生成曲面', kinds: Object.freeze(GENERATED_SURFACE_KINDS) },
+  { key: 'line', get label() { return t('cad3d.panel.line') }, kinds: Object.freeze(['line']), primitiveKinds: Object.freeze(['line']) },
+  { key: 'polyline', get label() { return t('cad3d.panel.polyline') }, kinds: Object.freeze(['polyline']), primitiveKinds: Object.freeze(['polyline']) },
+  { key: 'circle', get label() { return t('cad3d.panel.circle') }, kinds: Object.freeze([]), primitiveKinds: Object.freeze(['circle']) },
+  { key: 'arc', get label() { return t('cad3d.panel.arc') }, kinds: Object.freeze(['arc']), primitiveKinds: Object.freeze(['arc']) },
+  { key: 'ellipse', get label() { return t('cad3d.panel.ellipse') }, kinds: Object.freeze(['ellipse']), primitiveKinds: Object.freeze(['ellipse']) },
+  { key: 'polycurve', get label() { return t('cad3d.model.polycurve') }, kinds: Object.freeze(['polycurve']) },
+  { key: 'spline', get label() { return t('cad3d.panel.spline') }, kinds: Object.freeze([]), primitiveKinds: Object.freeze(['spline']) },
+  { key: 'nurbs-curve', get label() { return t('cad3d.model.nurbs-curve') }, kinds: Object.freeze(['nurbs-curve']) },
+  { key: 'trimmed-curve', get label() { return t('cad3d.dialog.trim-curve') }, kinds: Object.freeze(['trimmed-curve']) },
+  { key: 'offset-curve', get label() { return t('cad3d.dialog.offset-curve') }, kinds: Object.freeze(['offset-curve']) },
+  { key: 'annotation', get label() { return t('cad3d.ribbon.tab.annotate') }, kinds: Object.freeze([...GEO_ANNOTATION_KINDS]) },
+  { key: 'planar-surface', get label() { return t('cad3d.command.geo.surface.title') }, kinds: Object.freeze(['planar-surface']) },
+  { key: 'generated-surface', get label() { return t('cad3d.model.generated-surface') }, kinds: Object.freeze(GENERATED_SURFACE_KINDS) },
   // M1-B2：中性 B-Rep 单独成桶（不是“多重曲面”，几何真值是 geom-core 结构）。
-  { key: 'brep', label: '中性 B-Rep', kinds: Object.freeze(['brep']) },
-  { key: 'mesh', label: '网格', kinds: Object.freeze(['mesh']) },
+  { key: 'brep', get label() { return t('cad3d.model.neutral-b-rep') }, kinds: Object.freeze(['brep']) },
+  { key: 'mesh', get label() { return t('cad3d.ribbon.tab.mesh') }, kinds: Object.freeze(['mesh']) },
   // P241：块定义与实例同属一个过滤桶；定义不可见但可在左栏选中，
   // 是否可选仍由可见/锁定决定。
-  { key: 'block', label: '块', kinds: Object.freeze(['block-definition', 'block-instance']) },
+  { key: 'block', get label() { return t('cad3d.ribbon.group.block') }, kinds: Object.freeze(['block-definition', 'block-instance']) },
 ])
 
 /** 全部类型 key（默认值 = 这一份）。 */
@@ -192,7 +193,7 @@ export function filterIds(document, ids, filters) {
 /** 图层过滤器显示名：全部 → 「全部」；具体层 → 层名（层已删时退回 id）。 */
 export function filterLayerLabel(document, filters) {
   const normalized = normalizeSelectionFilters(filters)
-  if (normalized.layerId === null) return '全部'
+  if (normalized.layerId === null) return t('cad3d.dialog.all')
   const layer = findLayer(document, normalized.layerId)
   return typeof layer?.name === 'string' && layer.name !== '' ? layer.name : normalized.layerId
 }
@@ -207,8 +208,8 @@ export function formatFilterState(document, filters) {
   const normalized = normalizeSelectionFilters(filters)
   const total = GEO_FILTER_TYPE_KEYS.length
   const typeText =
-    normalized.types.length === total ? '全部' : `${normalized.types.length}/${total}`
-  return `过滤器：类型 ${typeText} · 图层 ${filterLayerLabel(document, normalized)}`
+    normalized.types.length === total ? t('cad3d.dialog.all') : `${normalized.types.length}/${total}`
+  return t('cad3d.model.filter-types-p0-layer-p1', { p0: typeText, p1: filterLayerLabel(document, normalized) })
 }
 
 /** 状态栏 title：逐项列出启用的类型与图层（悬停可读全文）。 */
@@ -216,9 +217,9 @@ export function formatFilterDetail(document, filters) {
   const normalized = normalizeSelectionFilters(filters)
   const enabled =
     normalized.types.length === GEO_FILTER_TYPE_KEYS.length
-      ? `全部 ${GEO_FILTER_TYPE_KEYS.length} 类`
+      ? t('cad3d.model.all-p0-types', { p0: GEO_FILTER_TYPE_KEYS.length })
       : normalized.types.map((key) => filterTypeLabel(key)).join('、')
-  return `选择过滤器：类型 ${enabled}；图层 ${filterLayerLabel(document, normalized)}`
+  return t('cad3d.model.selection-filter-types-p0-layer-p1', { p0: enabled, p1: filterLayerLabel(document, normalized) })
 }
 
 /**

@@ -94,7 +94,6 @@ export const AI_PROJECT_OPERATION_TOOLS: readonly string[] = Object.freeze([
   'struct.save',
   'struct.export_model',
   'struct.export_results',
-  'struct.export_material_takeoff',
   'struct.export_quantity_takeoff',
   'cad.file_save',
   'cad.export_dxf',

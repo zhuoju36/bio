@@ -12,6 +12,7 @@
  * 功能区按钮卡在"验算中"。
  */
 
+import { t } from './i18n.js'
 import { el, openDialog } from './ui.js'
 
 /**
@@ -29,27 +30,27 @@ import { el, openDialog } from './ui.js'
 export function createRunProgressDialog(api, options = {}) {
   const started = Date.now()
   let closed = false
-  const title = el('div', { class: 'bio-aluminum-progress-title', text: options.title ?? '正在验算…' })
-  const stage = el('div', { class: 'bio-aluminum-progress-stage', text: '阶段：等待服务端返回（该接口不提供阶段事件）' })
+  const title = el('div', { class: 'bio-aluminum-progress-title', text: options.title ?? t('aluminum.ui.running-design-check') })
+  const stage = el('div', { class: 'bio-aluminum-progress-stage', text: t('aluminum.ui.stage-waiting-for-the-server-response-this-endpoint-provides-no-stage') })
   const memberLine = el('div', {
     class: 'bio-aluminum-progress-stage',
     text:
       typeof options.memberCount === 'number' && Number.isFinite(options.memberCount)
-        ? `构件 ${options.memberCount} 根（进度未知）`
-        : '构件数：读取中…',
+        ? t('aluminum.ui.count-members-progress-unknown', { count: options.memberCount })
+        : t('aluminum.ui.members-loading'),
   })
-  const elapsed = el('div', { class: 'bio-aluminum-progress-elapsed', text: '已用时间 0.0 s' })
+  const elapsed = el('div', { class: 'bio-aluminum-progress-elapsed', text: t('aluminum.ui.elapsed-0-0-s') })
   const bar = el('div', { class: 'bio-aluminum-progress-bar' })
   const content = el('div', { class: 'bio-aluminum-progress' }, [
     title,
-    el('div', { class: 'bio-aluminum-progress-track', role: 'progressbar', 'aria-label': '验算进度（不确定）' }, [bar]),
+    el('div', { class: 'bio-aluminum-progress-track', role: 'progressbar', 'aria-label': t('aluminum.ui.design-check-progress-indeterminate') }, [bar]),
     stage,
     memberLine,
     elapsed,
   ])
   const timer = setInterval(() => {
     if (closed) return
-    elapsed.textContent = `已用时间 ${((Date.now() - started) / 1000).toFixed(1)} s`
+    elapsed.textContent = t('aluminum.ui.elapsed-seconds-s', { seconds: ((Date.now() - started) / 1000).toFixed(1) })
   }, 200)
   if (typeof timer.unref === 'function') timer.unref()
   const clear = () => {
@@ -60,7 +61,7 @@ export function createRunProgressDialog(api, options = {}) {
   }
   const dialog = openDialog(api, {
     id: `bio-aluminum.run-progress.${started}`,
-    title: '运行验算',
+    title: t('aluminum.ui.run-design-check'),
     content,
     size: 'standard',
     modal: true,
@@ -76,12 +77,12 @@ export function createRunProgressDialog(api, options = {}) {
   }
   return {
     setStage(text) {
-      if (!closed && typeof text === 'string' && text !== '') stage.textContent = `阶段：${text}`
+      if (!closed && typeof text === 'string' && text !== '') stage.textContent = t('aluminum.ui.stage-stage', { stage: text })
     },
     setMemberCount(count) {
       if (closed) return
       memberLine.textContent =
-        typeof count === 'number' && Number.isFinite(count) ? `构件 ${count} 根（进度未知）` : '构件数：未知'
+        typeof count === 'number' && Number.isFinite(count) ? t('aluminum.ui.count-members-progress-unknown', { count: count }) : t('aluminum.ui.members-unknown')
     },
     elapsedMs: () => Date.now() - started,
     success(message) {

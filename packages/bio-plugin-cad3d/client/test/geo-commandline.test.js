@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import {
   COMMANDLINE_ALIASES,
   COMMANDLINE_COMPLETION_LIMIT,
-  COMMANDLINE_REPEAT_EMPTY_HINT,
+  commandLineRepeatEmptyHint,
   commandCandidates,
   createCommandHistory,
   createCompletionState,
@@ -373,7 +373,7 @@ test('重复上一命令状态：只记成功文本、空输入解析、失败�
   assert.equal(repeat.last(), null)
   assert.equal(repeat.hasLast(), false)
   assert.equal(repeat.resolve(''), null)
-  assert.match(COMMANDLINE_REPEAT_EMPTY_HINT, /没有可重复的命令/)
+  assert.match(commandLineRepeatEmptyHint(), /没有可重复的命令/)
 
   assert.equal(repeat.mark('   '), null, '空白不记录')
   assert.equal(repeat.hasLast(), false)

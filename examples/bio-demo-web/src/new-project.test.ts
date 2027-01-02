@@ -15,6 +15,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import {
   NEW_PROJECT_ENDPOINTS,
   breadcrumbsOf,
@@ -118,6 +120,36 @@ test('名称校验：空 / 超长 / 非法字符 / 隐藏名 / node_modules 都�
     assert.match(result.message, pattern)
   }
   assert.equal(validateProjectName(null).ok, false)
+})
+
+test('新建项目文案：英文 locale 下校验/加载错误用英文，切回中文恢复', async () => {
+  setLocale('en-US')
+  try {
+    const missing = validateProjectName('')
+    assert.equal(missing.ok, false)
+    if (!missing.ok) assert.match(missing.message, /Project name is required/u)
+    const illegal = validateProjectName('a/b')
+    assert.equal(illegal.ok, false)
+    if (!illegal.ok) assert.match(illegal.message, /must not contain/u)
+    const routed = routedFetch({
+      [NEW_PROJECT_ENDPOINTS.files]: () => jsonResponse({ ok: false }),
+    })
+    const listed = await fetchProjectDirectories({
+      fetchImpl: routed.fetch,
+      rootId: '',
+      path: '',
+    })
+    assert.equal(listed.ok, false)
+    if (!listed.ok) {
+      assert.match(listed.message, /Reading the folder failed/u)
+      assert.match(listed.message, /response is not \{ ok: true, entries \}/u)
+    }
+  } finally {
+    setLocale('zh-CN')
+  }
+  const missingZh = validateProjectName('')
+  assert.equal(missingZh.ok, false)
+  if (!missingZh.ok) assert.match(missingZh.message, /项目名不能为空/u)
 })
 
 /* ───────────────────────────── 目录列表 ───────────────────────────── */

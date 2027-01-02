@@ -34,6 +34,7 @@ import {
   controlPointSelectionKey,
   normalizeControlPointSelectionSet,
 } from './geo-controlpoint-edit.js'
+import { t } from './i18n.js'
 
 /** `/api/geo/*` 端点（与 docs/p169-geo-foundation.md §4、P171 图层路由一致）。 */
 export const GEO_ENDPOINTS = Object.freeze({
@@ -109,16 +110,16 @@ function bytesToBase64(bytes) {
 export function fileSourcePayloadOf(input) {
   if (typeof input === 'string') {
     if (input === '') {
-      return { ok: false, message: '导入需要文件字节（base64）。' }
+      return { ok: false, message: t('cad3d.session.import-requires-file-bytes-base64') }
     }
     return { ok: true, payload: { bytesBase64: input } }
   }
   if (!isRecord(input)) {
-    return { ok: false, message: '导入需要文件来源（base64 或 {kind:"path"|"upload"}）。' }
+    return { ok: false, message: t('cad3d.session.import-requires-a-file-source-base64-or-kind') }
   }
   if (input.kind === 'path') {
     if (typeof input.path !== 'string' || input.path.trim() === '') {
-      return { ok: false, message: '路径来源缺少 path（需要绝对路径）。' }
+      return { ok: false, message: t('cad3d.session.the-path-source-is-missing-path-an-absolute') }
     }
     const source = { kind: 'path', path: input.path.trim() }
     if (typeof input.name === 'string' && input.name.trim() !== '') {
@@ -132,7 +133,7 @@ export function fileSourcePayloadOf(input) {
       bytesBase64 = bytesToBase64(input.bytes)
     }
     if (bytesBase64 === '') {
-      return { ok: false, message: '上传来源缺少文件字节（bytes / bytesBase64）。' }
+      return { ok: false, message: t('cad3d.session.the-upload-source-is-missing-file-bytes-bytes') }
     }
     const name =
       typeof input.name === 'string' && input.name.trim() !== ''
@@ -143,7 +144,7 @@ export function fileSourcePayloadOf(input) {
   if (typeof input.bytesBase64 === 'string' && input.bytesBase64 !== '') {
     return { ok: true, payload: { bytesBase64: input.bytesBase64 } }
   }
-  return { ok: false, message: '导入需要文件字节（base64）。' }
+  return { ok: false, message: t('cad3d.session.import-requires-file-bytes-base64') }
 }
 
 function isRecord(value) {
@@ -463,7 +464,7 @@ export function createGeoSession(options = {}) {
 
   function fail(message, code = 'geo-request-failed', extra = {}) {
     const text =
-      typeof message === 'string' && message.trim() !== '' ? message.trim() : '几何操作失败。'
+      typeof message === 'string' && message.trim() !== '' ? message.trim() : t('cad3d.session.geometry-operation-failed')
     state.lastError = text
     return { ok: false, code, message: text, ...extra }
   }
@@ -482,10 +483,10 @@ export function createGeoSession(options = {}) {
     if (message === '') {
       message =
         status >= 500
-          ? `几何服务暂时不可用（HTTP ${status}）。`
+          ? t('cad3d.session.geometry-service-is-temporarily-unavailable', { p0: status })
           : status > 0
-            ? `几何请求失败（HTTP ${status}）。`
-            : '几何请求失败。'
+            ? t('cad3d.session.geometry-request-failed-http-p0', { p0: status })
+            : t('cad3d.session.geometry-request-failed')
     }
     const referrers =
       isRecord(error) && Array.isArray(error.referrers)
@@ -509,11 +510,11 @@ export function createGeoSession(options = {}) {
     // 服务端可能只给码不给引用者文案；客户端统一补一句，验收能直接读到 id。
     if (code === 'geo-in-use') {
       const list = formatReferrers(referrers)
-      if (list !== '' && !message.includes(list)) message = `${message}（引用者：${list}）`
+      if (list !== '' && !message.includes(list)) message = t('cad3d.session.p0-referenced-by-p1', { p0: message, p1: list })
     }
     // geo-layer-in-use 的 message 正常已含 objectIds；缺了才补，避免重复一大串 id。
     if (code === 'geo-layer-in-use' && objectIds.length > 0 && !message.includes(objectIds[0])) {
-      message = `${message}（对象：${objectIds.join(', ')}）`
+      message = t('cad3d.session.p0-objects-p1', { p0: message, p1: objectIds.join(', ') })
     }
     // P301：旧服务端（P294 之前）没有 `/api/geo/import-dxf`，会回 404
     // `geo-unknown-route`。原文“接口不存在”对用户没有可操作性，且很容易被
@@ -522,10 +523,10 @@ export function createGeoSession(options = {}) {
       status === 404 &&
       (path === GEO_ENDPOINTS.importDxf || path === GEO_ENDPOINTS.exportDxf)
     ) {
-      const action = path === GEO_ENDPOINTS.importDxf ? '导入' : '导出'
+      const action = path === GEO_ENDPOINTS.importDxf ? t('cad3d.session.import') : t('cad3d.dialog.export')
       message =
-        `DXF ${action}接口不可用：服务端没有 ${path}（可能仍在运行 P294 之前的旧版本，` +
-        '或当前 profile 没有装配该路由）。请重启演示服务后重试；重启后仍失败请检查服务端日志。'
+        t('cad3d.session.dxf-p0-endpoint-is-unavailable-the-server-has', { p0: action, p1: path }) +
+        t('cad3d.session.or-the-current-profile-does-not-mount-that')
     }
     const result = { ok: false, code, message, status, referrers }
     if (objectIds.length > 0) result.objectIds = objectIds
@@ -562,7 +563,7 @@ export function createGeoSession(options = {}) {
     try {
       response = await fetchImpl(path, init)
     } catch (error) {
-      return fail(`几何服务请求失败：${messageOf(error)}`, 'geo-network-error')
+      return fail(t('cad3d.session.geometry-service-request-failed-p0', { p0: messageOf(error) }), 'geo-network-error')
     }
     let body = null
     try {
@@ -634,7 +635,7 @@ export function createGeoSession(options = {}) {
    */
   function applyDocument(payload, selection = {}) {
     if (!isArchDocument(payload?.document)) {
-      return fail('几何服务返回的文档无法识别。', 'geo-invalid-response')
+      return fail(t('cad3d.session.the-document-returned-by-the-geometry-service'), 'geo-invalid-response')
     }
     return commitDocument(payload.document, payload, selection)
   }
@@ -744,16 +745,16 @@ export function createGeoSession(options = {}) {
    */
   function applyDelta(payload, selection = {}) {
     const invalid = (message) => fail(message, 'geo-invalid-delta')
-    if (!isRecord(payload)) return invalid('增量响应不是 JSON 对象。')
+    if (!isRecord(payload)) return invalid(t('cad3d.session.the-delta-response-is-not-a-json-object'))
     if (!Number.isInteger(payload.revision) || payload.revision < 0) {
-      return invalid('增量响应缺少合法的 revision。')
+      return invalid(t('cad3d.session.the-delta-response-is-missing-a-valid-revision'))
     }
     if (!state.loaded || !isArchDocument(state.document)) {
-      return invalid('当前没有可应用增量 patch 的几何文档。')
+      return invalid(t('cad3d.session.there-is-no-geometry-document-to-which-the'))
     }
     if (payload.revision < state.revision) {
       return fail(
-        `几何响应 revision ${payload.revision} 比当前 ${state.revision} 旧，已丢弃。`,
+        t('cad3d.session.geometry-response-revision-p0-is-older-than-the', { p0: payload.revision, p1: state.revision }),
         'geo-stale-revision',
       )
     }
@@ -762,14 +763,14 @@ export function createGeoSession(options = {}) {
       return { ok: true, ignored: true, document: state.document, history: state.history }
     }
     if (!Array.isArray(payload.changed) || !Array.isArray(payload.deleted)) {
-      return invalid('增量响应必须同时带 changed 与 deleted 数组。')
+      return invalid(t('cad3d.session.the-delta-response-must-carry-both-changed-and'))
     }
     const changed = []
     const changedIds = new Set()
     for (const raw of payload.changed) {
       const entry = readDeltaChange(raw)
-      if (entry === null) return invalid('增量响应里的 changed 项缺少 id/index/object 或字段形状不对。')
-      if (changedIds.has(entry.id)) return invalid(`增量响应里对象 ${entry.id} 重复出现。`)
+      if (entry === null) return invalid(t('cad3d.session.a-changed-item-in-the-delta-response-is-missing'))
+      if (changedIds.has(entry.id)) return invalid(t('cad3d.session.object-p0-appears-more-than-once-in-the-delta', { p0: entry.id }))
       changedIds.add(entry.id)
       changed.push(entry)
     }
@@ -777,10 +778,10 @@ export function createGeoSession(options = {}) {
     const deletedSet = new Set()
     for (const id of payload.deleted) {
       if (typeof id !== 'string' || id === '') {
-        return invalid('增量响应里的 deleted 必须是非空对象 id 数组。')
+        return invalid(t('cad3d.session.deleted-in-the-delta-response-must-be-an-array'))
       }
-      if (deletedSet.has(id)) return invalid(`增量响应里删除对象 ${id} 重复出现。`)
-      if (changedIds.has(id)) return invalid(`对象 ${id} 同时出现在 changed 与 deleted。`)
+      if (deletedSet.has(id)) return invalid(t('cad3d.session.deleted-object-p0-appears-more-than-once-in-the', { p0: id }))
+      if (changedIds.has(id)) return invalid(t('cad3d.session.object-p0-appears-in-both-changed-and-deleted', { p0: id }))
       deletedSet.add(id)
       deleted.push(id)
     }
@@ -797,27 +798,27 @@ export function createGeoSession(options = {}) {
     const objects = previousObjects.slice()
     for (const id of deleted) {
       const index = objects.findIndex((object) => object?.id === id)
-      if (index < 0) return invalid(`增量响应要删除的对象 ${id} 不在当前文档。`)
+      if (index < 0) return invalid(t('cad3d.session.the-object-p0-to-delete-is-not-in-the-current', { p0: id }))
       objects.splice(index, 1)
     }
     // 服务端保证升序；这里再排一次，客户端不依赖对端顺序（但同 index 视为非法）。
     changed.sort((a, b) => a.index - b.index)
     for (let i = 1; i < changed.length; i += 1) {
       if (changed[i - 1].index === changed[i].index) {
-        return invalid(`增量响应里多个 changed 使用同一 index ${changed[i].index}。`)
+        return invalid(t('cad3d.session.multiple-changed-items-in-the-delta-response', { p0: changed[i].index }))
       }
     }
     for (const entry of changed) {
       const existing = objects.findIndex((object) => object?.id === entry.id)
       if (existing >= 0) {
         if (entry.index >= objects.length) {
-          return invalid(`对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+          return invalid(t('cad3d.session.object-p0-index-p1-exceeds-the-document-length', { p0: entry.id, p1: entry.index }))
         }
         if (existing !== entry.index) {
           // 更新通常不改位置；真改了位置也按“先移走、再插到最终位置”处理。
           objects.splice(existing, 1)
           if (entry.index > objects.length) {
-            return invalid(`对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+            return invalid(t('cad3d.session.object-p0-index-p1-exceeds-the-document-length', { p0: entry.id, p1: entry.index }))
           }
           objects.splice(entry.index, 0, entry.object)
         } else {
@@ -825,7 +826,7 @@ export function createGeoSession(options = {}) {
         }
       } else {
         if (entry.index > objects.length) {
-          return invalid(`新对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+          return invalid(t('cad3d.session.new-object-p0-index-p1-exceeds-the-document', { p0: entry.id, p1: entry.index }))
         }
         objects.splice(entry.index, 0, entry.object)
       }
@@ -839,7 +840,7 @@ export function createGeoSession(options = {}) {
     if (currentLayerChanged) document.currentLayerId = payload.currentLayerId
     if (isRecord(payload.counters)) document.counters = payload.counters
     if (!isArchDocument(document)) {
-      return invalid('增量 patch 后的文档形状不合法。')
+      return invalid(t('cad3d.session.the-document-shape-after-applying-the-delta'))
     }
     // 增量摘要（P2）：视口只按这些 id 更新；凡是“整份重排/整层样式可能变”的
     // 情况都打 structural，由视口回退全量重建。判断必须用**patch 前**的文档：
@@ -918,7 +919,7 @@ export function createGeoSession(options = {}) {
 
   function requireDocument() {
     if (!state.loaded || !isArchDocument(state.document)) {
-      return fail('几何文档尚未加载。', 'geo-not-loaded')
+      return fail(t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet'), 'geo-not-loaded')
     }
     return null
   }
@@ -927,7 +928,7 @@ export function createGeoSession(options = {}) {
   function guardWrite() {
     const missing = requireDocument()
     if (missing !== null) return missing
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return null
   }
 
@@ -944,7 +945,7 @@ export function createGeoSession(options = {}) {
 
   /** `GET /api/geo/state`：首屏/重试读取。失败时保留上一份文档（如果有）。 */
   async function load() {
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     state.status = state.loaded ? 'ready' : 'loading'
     emit()
     return withBusy(async () => {
@@ -975,7 +976,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!isRecord(payload) || typeof payload.kind !== 'string' || payload.kind === '') {
-      return fail('创建几何对象需要 kind 参数。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.creating-a-geometry-object-requires-a-kind'), 'geo-invalid-parameter')
     }
     const normalized = resolveCurvePayload(state.document, payload)
     const before = new Set((state.document?.objects ?? []).map((object) => object?.id))
@@ -1009,11 +1010,11 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(payloads) || payloads.length === 0) {
-      return fail('批量创建需要至少一个对象规格。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.batch-creation-requires-at-least-one-object-spec'), 'geo-invalid-parameter')
     }
     for (const payload of payloads) {
       if (!isRecord(payload) || typeof payload.kind !== 'string' || payload.kind === '') {
-        return fail('批量创建的每个对象都需要 kind 参数。', 'geo-invalid-parameter')
+        return fail(t('cad3d.session.each-object-in-a-batch-creation-requires-a-kind'), 'geo-invalid-parameter')
       }
     }
     const normalized = payloads.map((payload) => resolveCurvePayload(state.document, payload))
@@ -1063,7 +1064,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!isRecord(input) || typeof input.name !== 'string' || input.name.trim() === '') {
-      return fail('新建图层需要 name 参数。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.creating-a-layer-requires-a-name-parameter'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.layers, { payload: input, delta: true })
@@ -1085,9 +1086,9 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('更新图层需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.updating-a-layer-requires-an-id'), 'geo-invalid-parameter')
     }
-    if (!isRecord(patch)) return fail('更新图层需要 patch 对象。', 'geo-invalid-parameter')
+    if (!isRecord(patch)) return fail(t('cad3d.session.updating-a-layer-requires-a-patch-object'), 'geo-invalid-parameter')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.layerUpdate, {
         payload: { id, patch },
@@ -1109,7 +1110,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('删除图层需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.deleting-a-layer-requires-an-id'), 'geo-invalid-parameter')
     }
     const payload = { id }
     if (typeof options.moveTo === 'string' && options.moveTo !== '') payload.moveTo = options.moveTo
@@ -1133,7 +1134,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('切换当前图层需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.switching-the-current-layer-requires-an-id'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.layerCurrent, {
@@ -1155,10 +1156,10 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(ids) || ids.filter((id) => typeof id === 'string' && id !== '').length === 0) {
-      return fail('移到图层需要至少一个对象 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.moving-to-a-layer-requires-at-least-one-object'), 'geo-invalid-parameter')
     }
     if (typeof layerId !== 'string' || layerId === '') {
-      return fail('移到图层需要目标图层 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.moving-to-a-layer-requires-a-target-layer-id'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.layerAssign, {
@@ -1185,9 +1186,9 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('更新几何对象需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.updating-a-geometry-object-requires-an-id'), 'geo-invalid-parameter')
     }
-    if (!isRecord(patch)) return fail('更新需要 patch 对象。', 'geo-invalid-parameter')
+    if (!isRecord(patch)) return fail(t('cad3d.session.an-update-requires-a-patch-object'), 'geo-invalid-parameter')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.update, {
         payload: { id, patch },
@@ -1213,10 +1214,10 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('重建多重曲面需要对象 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.rebuilding-a-polysurface-requires-an-object-id'), 'geo-invalid-parameter')
     }
     if (!isRecord(snapshot) || !isRecord(snapshot.brep)) {
-      return fail('重建需要内核快照（brep{codec, dataBase64}/topology/mesh）。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.rebuilding-requires-a-kernel-snapshot-brep'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.recapturePolySurface, {
@@ -1250,7 +1251,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(patches) || patches.length === 0) {
-      return fail('批量更新需要至少一条 {id, patch}。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.batch-update-requires-at-least-one-id-patch'), 'geo-invalid-parameter')
     }
     for (const entry of patches) {
       if (
@@ -1259,7 +1260,7 @@ export function createGeoSession(options = {}) {
         entry.id === '' ||
         !isRecord(entry.patch)
       ) {
-        return fail('批量更新的每条都需要 {id, patch}。', 'geo-invalid-parameter')
+        return fail(t('cad3d.session.every-batch-update-entry-requires-id-patch'), 'geo-invalid-parameter')
       }
     }
     return withBusy(async () => {
@@ -1288,10 +1289,10 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!isRecord(patch)) {
-      return fail('文档元数据补丁必须是对象 {userStrings?, userData?}。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.the-document-metadata-patch-must-be-an-object'), 'geo-invalid-parameter')
     }
     if (Object.keys(patch).length === 0) {
-      return fail('文档元数据补丁至少要给 userStrings 或 userData。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.the-document-metadata-patch-must-provide-at'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.document, { payload: patch })
@@ -1313,13 +1314,13 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(actions)) {
-      return fail('组写需要 actions 数组。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.group-writes-require-an-actions-array'), 'geo-invalid-parameter')
     }
     if (!Array.isArray(clearLegacyObjectIds)) {
-      return fail('clearLegacyObjectIds 必须是对象 id 数组。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.clearlegacyobjectids-must-be-an-array-of-object'), 'geo-invalid-parameter')
     }
     if (actions.length === 0 && clearLegacyObjectIds.length === 0) {
-      return fail('组写需要至少一个动作或旧编组清理。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.group-writes-require-at-least-one-action-or'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.groups, {
@@ -1345,7 +1346,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(actions) || actions.length === 0) {
-      return fail('选择集写需要至少一个动作。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.selection-set-writes-require-at-least-one-action'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.selectionSets, {
@@ -1374,16 +1375,16 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('删除几何对象需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.deleting-a-geometry-object-requires-an-id'), 'geo-invalid-parameter')
     }
     const payload = { id }
     if (options.force === true) payload.force = true
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.delete, { payload, delta: true })
       if (!result.ok) {
-        if (result.code === 'geo-in-use' && result.referrers.length > 0 && !result.message.includes('引用者')) {
+        if (result.code === 'geo-in-use' && result.referrers.length > 0 && !result.message.includes(t('cad3d.session.referenced-by'))) {
           const list = formatReferrers(result.referrers)
-          if (list !== '') result.message = `${result.message}（引用者：${list}）`
+          if (list !== '') result.message = t('cad3d.session.p0-referenced-by-p1', { p0: result.message, p1: list })
         }
         return result
       }
@@ -1429,7 +1430,7 @@ export function createGeoSession(options = {}) {
   async function save() {
     const missing = requireDocument()
     if (missing !== null) return missing
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.save)
       if (!result.ok) return result
@@ -1450,16 +1451,16 @@ export function createGeoSession(options = {}) {
     const missing = requireDocument()
     if (missing !== null) return missing
     if (typeof name !== 'string' || name.trim() === '') {
-      return fail('另存为需要文件名。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.save-as-requires-a-file-name'), 'geo-invalid-parameter')
     }
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.saveAs, { payload: { name: name.trim() } })
       if (!result.ok) return result
       const path = typeof result.payload.path === 'string' ? result.payload.path : ''
       const savedAt = typeof result.payload.savedAt === 'string' ? result.payload.savedAt : ''
       if (path === '') {
-        return fail('服务端没有返回保存路径，无法确认已写入。', 'geo-save-failed')
+        return fail(t('cad3d.session.the-server-did-not-return-a-saved-path-the'), 'geo-save-failed')
       }
       state.lastError = null
       return { ok: true, path, savedAt, document: state.document, history: state.history }
@@ -1468,7 +1469,7 @@ export function createGeoSession(options = {}) {
 
   /** `POST /api/geo/open`：读文件并清历史；失败保留当前文档。 */
   async function open() {
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.open)
       if (!result.ok) return result
@@ -1478,7 +1479,7 @@ export function createGeoSession(options = {}) {
 
   /** `POST /api/geo/new`：空文档、清历史；成功后清空选择。 */
   async function newDocument() {
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.new)
       if (!result.ok) return result
@@ -1497,10 +1498,10 @@ export function createGeoSession(options = {}) {
    *   旧调用传 base64 字符串；M0 起可传统一来源（路径交给服务端读）。
    */
   async function import3dm(input) {
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     const body = fileSourcePayloadOf(input)
     if (body.ok !== true) {
-      return fail(`导入 3dm ${body.message}`, 'geo-invalid-parameter')
+      return fail(t('cad3d.session.import-3dm-p0', { p0: body.message }), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.import3dm, {
@@ -1532,7 +1533,7 @@ export function createGeoSession(options = {}) {
   async function export3dm(sink) {
     const missing = requireDocument()
     if (missing !== null) return missing
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     const target =
       sink !== null &&
       typeof sink === 'object' &&
@@ -1567,7 +1568,7 @@ export function createGeoSession(options = {}) {
       const bytesBase64 =
         typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
       if (bytesBase64 === '') {
-        return fail('3dm 导出响应缺少文件字节。', 'geo-invalid-response')
+        return fail(t('cad3d.session.the-3dm-export-response-is-missing-file-bytes'), 'geo-invalid-response')
       }
       return {
         ok: true,
@@ -1591,10 +1592,10 @@ export function createGeoSession(options = {}) {
    *   旧调用传 base64 字符串；M0 起可传统一来源（路径交给服务端读）。
    */
   async function importDxf(input) {
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     const body = fileSourcePayloadOf(input)
     if (body.ok !== true) {
-      return fail(`导入 DXF ${body.message}`, 'geo-invalid-parameter')
+      return fail(t('cad3d.session.import-dxf-p0', { p0: body.message }), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.importDxf, {
@@ -1641,7 +1642,7 @@ export function createGeoSession(options = {}) {
   async function exportDxf(sink) {
     const missing = requireDocument()
     if (missing !== null) return missing
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     const target =
       sink !== null &&
       typeof sink === 'object' &&
@@ -1679,7 +1680,7 @@ export function createGeoSession(options = {}) {
       const bytesBase64 =
         typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
       if (bytesBase64 === '') {
-        return fail('DXF 导出响应缺少文件字节。', 'geo-invalid-response')
+        return fail(t('cad3d.session.the-dxf-export-response-is-missing-file-bytes'), 'geo-invalid-response')
       }
       return {
         ok: true,
@@ -1707,7 +1708,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('炸开块实例需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.exploding-a-block-instance-requires-an-id'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.blockExplode, {
@@ -1744,7 +1745,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof id !== 'string' || id === '') {
-      return fail('打开块定义需要 id。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.opening-a-block-definition-requires-an-id'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.blockEditOpen, {
@@ -1771,8 +1772,8 @@ export function createGeoSession(options = {}) {
    * 本方法保持编辑态并把原文透出。
    */
   async function saveBlockEdit(name) {
-    if (state.blockEdit === null) return fail('当前不在块编辑模式。', 'geo-block-edit-inactive')
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.blockEdit === null) return fail(t('cad3d.session.not-currently-in-block-edit-mode'), 'geo-block-edit-inactive')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     const payload = {}
     if (typeof name === 'string' && name.trim() !== '') payload.name = name.trim()
     return withBusy(async () => {
@@ -1794,8 +1795,8 @@ export function createGeoSession(options = {}) {
 
   /** 取消块编辑：`POST /api/geo/block/edit/cancel`，丢弃临时文档，不产生 undo。 */
   async function cancelBlockEdit() {
-    if (state.blockEdit === null) return fail('当前不在块编辑模式。', 'geo-block-edit-inactive')
-    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (state.blockEdit === null) return fail(t('cad3d.session.not-currently-in-block-edit-mode'), 'geo-block-edit-inactive')
+    if (state.busy) return fail(t('cad3d.session.another-geometry-operation-is-running-please'), 'geo-busy')
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.blockEditCancel, { delta: true })
       if (!result.ok) return result
@@ -1818,7 +1819,7 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (!Array.isArray(actions) || actions.length === 0) {
-      return fail('脚本至少需要一个动作。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.a-script-requires-at-least-one-action'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.script, {
@@ -1860,7 +1861,7 @@ export function createGeoSession(options = {}) {
    * 事实来源（客户端不维护第二份工具清单）。
    */
   async function aiTools() {
-    if (!state.loaded) return fail('几何文档尚未加载。', 'geo-not-loaded')
+    if (!state.loaded) return fail(t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet'), 'geo-not-loaded')
     const result = await requestJson(GEO_ENDPOINTS.aiTools, { method: 'GET' })
     if (!result.ok) return result
     const tools = Array.isArray(result.payload.tools)
@@ -1892,10 +1893,10 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     if (typeof tool !== 'string' || tool === '') {
-      return fail('AI 调用需要工具名。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.an-ai-call-requires-a-tool-name'), 'geo-invalid-parameter')
     }
     if (!isRecord(args)) {
-      return fail('AI 调用的 args 必须是 JSON 对象。', 'geo-invalid-parameter')
+      return fail(t('cad3d.session.ai-call-args-must-be-a-json-object'), 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.aiCall, {

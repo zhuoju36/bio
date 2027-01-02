@@ -30,6 +30,7 @@
  *     "检查过，没超"。
  */
 
+import { t } from './i18n.js'
 import {
   BOUNDARY_TOLERANCE,
   pointInPolygon2d,
@@ -108,11 +109,11 @@ export function bodyBoundsOfPositions(positions) {
 export function evaluateEnvelope(options) {
   const snapshot = options?.snapshot
   if (!isRecord(snapshot)) {
-    return { ok: false, reason: '场景网格快照缺失（视口还没交付网格或未附着），无法判定超界' }
+    return { ok: false, reason: t('site.scene-mesh-snapshot-missing-viewport-has-not') }
   }
   const maxHeight = options.maxHeight
   if (!isFiniteNumber(maxHeight) || !(maxHeight > 0)) {
-    return { ok: false, reason: 'maxHeight 必须是有限正数（mm）' }
+    return { ok: false, reason: t('site.maxheight-must-be-a-finite-positive-number-mm') }
   }
   const maxSamples = Number.isInteger(options.maxSamples) && options.maxSamples > 0
     ? options.maxSamples
@@ -191,9 +192,9 @@ export function evaluateEnvelope(options) {
   }
 
   const notes = []
-  if (!horizontalChecked) notes.push('没有可用的退界控制线多边形：本次只检查高度')
-  if (skippedBodyCount > 0) notes.push(`${skippedBodyCount} 个 body 没有可用顶点，已跳过`)
-  if (truncated) notes.push(`顶点按每 ${maxSamples} 点上限抽稀检查（不是全量顶点）`)
+  if (!horizontalChecked) notes.push(t('site.no-usable-setback-control-line-polygon-this'))
+  if (skippedBodyCount > 0) notes.push(t('site.0-bodies-had-no-usable-vertices-and-were-skipped', { 0: skippedBodyCount }))
+  if (truncated) notes.push(t('site.vertices-were-sampled-with-a-0-point-cap-not', { 0: maxSamples }))
 
   return {
     ok: true,
@@ -266,11 +267,11 @@ function pointInTriangle(point, a, b, c, tolerance) {
  */
 export function triangulateSimplePolygon2d(points, tolerance = 1e-9) {
   if (!Array.isArray(points) || points.length < 3) {
-    return { ok: false, reason: '三角化至少需要 3 个顶点' }
+    return { ok: false, reason: t('site.triangulation-needs-at-least-3-vertices') }
   }
-  if (!points.every(isPoint2d)) return { ok: false, reason: '三角化的顶点必须是有限坐标 [x, y]' }
+  if (!points.every(isPoint2d)) return { ok: false, reason: t('site.triangulation-vertices-must-be-finite') }
   const area = signedArea2d(points)
-  if (!(Math.abs(area) > 0)) return { ok: false, reason: '多边形面积为零，无法三角化' }
+  if (!(Math.abs(area) > 0)) return { ok: false, reason: t('site.the-polygon-has-zero-area-and-cannot-be') }
 
   // 统一成 CCW 索引序：ear clipping 的凸性/空耳判定按 CCW 推导。
   const order = [...points.keys()]
@@ -309,7 +310,7 @@ export function triangulateSimplePolygon2d(points, tolerance = 1e-9) {
       break
     }
     if (!earFound) {
-      return { ok: false, reason: '多边形存在无法裁剪的尖角或自交，无法三角化' }
+      return { ok: false, reason: t('site.the-polygon-has-untrimmable-sharp-corners-or') }
     }
   }
   triangles.push([remaining[0], remaining[1], remaining[2]])
@@ -329,20 +330,20 @@ export function triangulateSimplePolygon2d(points, tolerance = 1e-9) {
  */
 export function buildEnvelopePrism(polygon, options) {
   if (!Array.isArray(polygon) || polygon.length < 3) {
-    return { ok: false, reason: '包络棱柱至少需要 3 个水平顶点（红线多边形）' }
+    return { ok: false, reason: t('site.the-envelope-prism-needs-at-least-3-horizontal') }
   }
-  if (!polygon.every(isPoint2d)) return { ok: false, reason: '包络棱柱的水平顶点必须是有限坐标 [x, y]' }
+  if (!polygon.every(isPoint2d)) return { ok: false, reason: t('site.envelope-prism-horizontal-vertices-must-be') }
   const height = options?.height
   if (!isFiniteNumber(height) || !(height > 0)) {
-    return { ok: false, reason: '包络高度 height 必须是有限正数（mm）' }
+    return { ok: false, reason: t('site.the-envelope-height-must-be-a-finite-positive') }
   }
   const baseZ = isFiniteNumber(options?.baseZ) ? options.baseZ : 0
   const tolerance = isFiniteNumber(options?.tolerance) ? options.tolerance : 1e-9
 
   let ring = removeCollinearVertices(polygon, tolerance)
-  if (ring.length < 3) return { ok: false, reason: '去掉共线点后红线不足 3 个顶点，无法挤出包络' }
+  if (ring.length < 3) return { ok: false, reason: t('site.the-boundary-has-fewer-than-3-vertices-after') }
   const area = signedArea2d(ring)
-  if (!(Math.abs(area) > 0)) return { ok: false, reason: '红线面积为零，无法挤出包络' }
+  if (!(Math.abs(area) > 0)) return { ok: false, reason: t('site.the-boundary-has-zero-area-and-cannot-be') }
   // 统一成 CCW：侧壁绕向按"外法向朝外"推导，方向不同会让背面剔除/法向反掉。
   if (area < 0) ring = ring.reverse()
 

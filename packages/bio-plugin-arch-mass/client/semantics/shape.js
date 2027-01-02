@@ -38,6 +38,7 @@
  *   真机体块应保持单个闭合实体。
  */
 
+import { t } from '../i18n.js'
 import { readMeshData } from './slice.js'
 
 /** 1 m² = 1e6 mm²。 */
@@ -174,7 +175,7 @@ export function meshVolume(mesh) {
   if (triangleCount < 4) {
     return {
       ok: false,
-      reason: `网格只有 ${triangleCount} 个三角形，不构成闭合体块（体形系数不可用）`,
+      reason: t('archmass.the-mesh-has-only-0-triangles-and-does-not-form', { 0: triangleCount }),
       closed: false,
       openEdgeCount: 0,
       nonManifoldEdgeCount: 0,
@@ -184,15 +185,15 @@ export function meshVolume(mesh) {
   const defects = edgeDefects(positions, indices)
   if (defects.open > 0 || defects.nonManifold > 0) {
     const parts = []
-    if (defects.open > 0) parts.push(`${defects.open} 条边只被 1 个三角形共享（开放边界）`)
+    if (defects.open > 0) parts.push(t('archmass.0-edges-are-shared-by-only-1-triangle-open', { 0: defects.open }))
     if (defects.nonManifold > 0) {
-      parts.push(`${defects.nonManifold} 条边被 >2 个三角形共享或方向不一致（非流形边）`)
+      parts.push(t('archmass.0-edges-are-shared-by-more-than-2-triangles-or', { 0: defects.nonManifold }))
     }
     return {
       ok: false,
       reason:
-        `网格未闭合：${parts.join('，')}；` +
-        '体形系数只对闭合、外向绕序的体块有意义（不猜、不返回负数）',
+        t('archmass.the-mesh-is-not-closed-0', { 0: parts.join('，') }) +
+        t('archmass.the-shape-coefficient-is-meaningful-only-for'),
       closed: false,
       openEdgeCount: defects.open,
       nonManifoldEdgeCount: defects.nonManifold,
@@ -220,8 +221,8 @@ export function meshVolume(mesh) {
     return {
       ok: false,
       reason:
-        `网格体积为 ${formatNumber(volumeMm3)} mm³（≤ 0）：` +
-        '三角形绕序整体反向或体块退化为零体积；体形系数不可用（不返回负数）',
+        t('archmass.mesh-volume-is-0-mm-0', { 0: formatNumber(volumeMm3) }) +
+        t('archmass.triangle-winding-is-globally-reversed-or-the'),
       closed: false,
       openEdgeCount: 0,
       nonManifoldEdgeCount: 0,
@@ -251,7 +252,7 @@ export function shapeCoefficient(mesh) {
   const volume = meshVolume(mesh)
   if (volume.ok !== true) return { ok: false, reason: volume.reason }
   if (!(volume.volumeM3 > 0)) {
-    return { ok: false, reason: '体积为 0：体形系数不可用（不猜）' }
+    return { ok: false, reason: t('archmass.volume-is-0-shape-coefficient-unavailable-no') }
   }
   return {
     ok: true,

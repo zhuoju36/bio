@@ -44,6 +44,7 @@
  * viewport → command-provider → viewport 的环。
  */
 
+import { t } from './i18n.js'
 import {
   AXIS_COMMAND_ALIASES,
   AXIS_COMMAND_IDS,
@@ -68,18 +69,18 @@ import {
 export const STRUCT_COMMAND_PROVIDER_ID = 'struct'
 
 const STRUCT_COMMAND_DOCK_DEFAULT_OPTIONS = Object.freeze([
-  { label: '? 帮助', value: '?', run: 'help', title: '列出结构命令与快捷键' },
-  { label: 'AX', value: 'AX', title: '直线轴线（AX / axis）' },
-  { label: 'AXP', value: 'AXP', title: '多段轴线（AXP）' },
-  { label: 'AXA', value: 'AXA', title: '圆弧轴线 / 三点弧（AXA）' },
-  { label: 'AXD', value: 'AXD', title: '删除轴线（AXD）' },
-  { label: 'AXLS', value: 'AXLS', title: '列出轴线（AXLS）' },
-  { label: 'AXIMP', value: 'AXIMP', title: '导入轴网（AXIMP）' },
-  { label: 'REFIMP', value: 'REFIMP', title: '导入参照（REFIMP）' },
-  { label: 'REFMGR', value: 'REFMGR', title: '参照管理（REFMGR）' },
-  { label: 'AXMOVE', value: 'AXMOVE', title: '平移选中轴线（AXMOVE）' },
-  { label: 'AXROTATE', value: 'AXROTATE', title: '旋转选中轴线（AXROTATE）' },
-  { label: 'AXMIRROR', value: 'AXMIRROR', title: '镜像选中轴线（AXMIRROR）' },
+  { get label() { return t('struct.auto.9fbaafae23') }, value: '?', run: 'help', get title() { return t('struct.auto.fab3d32b72') } },
+  { label: 'AX', value: 'AX', get title() { return t('struct.auto.bc71286141') } },
+  { label: 'AXP', value: 'AXP', get title() { return t('struct.auto.138c892c51') } },
+  { label: 'AXA', value: 'AXA', get title() { return t('struct.auto.d724a5f805') } },
+  { label: 'AXD', value: 'AXD', get title() { return t('struct.auto.35d00fa342') } },
+  { label: 'AXLS', value: 'AXLS', get title() { return t('struct.auto.0f690ddbf9') } },
+  { label: 'AXIMP', value: 'AXIMP', get title() { return t('struct.auto.4f5a93c037') } },
+  { label: 'REFIMP', value: 'REFIMP', get title() { return t('struct.auto.48bb16c1d0') } },
+  { label: 'REFMGR', value: 'REFMGR', get title() { return t('struct.auto.ac09d02628') } },
+  { label: 'AXMOVE', value: 'AXMOVE', get title() { return t('struct.auto.54293ebc5a') } },
+  { label: 'AXROTATE', value: 'AXROTATE', get title() { return t('struct.auto.e6dc33fedc') } },
+  { label: 'AXMIRROR', value: 'AXMIRROR', get title() { return t('struct.auto.edc7f44b2a') } },
 ])
 
 /** 命令文本历史的 context（与 2D 的 `cad2d`、3D 的 `cad3d` 隔离）。 */
@@ -160,175 +161,175 @@ export const STRUCT_COMMAND_DOCK_TAB_KEY = 'command'
 const COMMANDS = Object.freeze([
   {
     id: AXIS_COMMAND_IDS.line,
-    title: '直线轴线',
+    get title() { return t('struct.auto.eafcf7a0b6') },
     aliases: AXIS_COMMAND_ALIASES.AX,
     group: 'struct.axis',
     order: 10,
-    description: '两点直线轴线',
+    get description() { return t('struct.auto.0c1a96c690') },
     keywords: ['axis', 'line', '轴线', '直线'],
     meta: {
       kind: 'axis',
       curve: 'line',
-      steps: ['指定起点', '指定终点'],
-      options: ['放弃'],
+      get steps() { return [t('struct.auto.7bcf27df5a'), t('struct.auto.38626092d2')] },
+      get options() { return [t('struct.auto.e4fb40b855')] },
     },
   },
   {
     id: AXIS_COMMAND_IDS.polyline,
-    title: '多段轴线',
+    get title() { return t('struct.auto.ff106f38c4') },
     aliases: AXIS_COMMAND_ALIASES.AXP,
     group: 'struct.axis',
     order: 20,
-    description: '连续点轴线，可闭合',
+    get description() { return t('struct.auto.250c01b84f') },
     keywords: ['polyline', '轴线', '多段线'],
     meta: {
       kind: 'axis',
       curve: 'polyline',
-      steps: ['指定起点', '连续指定下一点', 'Enter 完成 / 输入 闭合'],
-      options: ['闭合', '放弃上一点'],
+      get steps() { return [t('struct.auto.7bcf27df5a'), t('struct.auto.1b9783cfd8'), t('struct.auto.8aafe92927')] },
+      get options() { return [t('struct.auto.4dbce602db'), t('struct.auto.3338854d50')] },
     },
   },
   {
     id: AXIS_COMMAND_IDS.arc,
-    title: '圆弧轴线',
+    get title() { return t('struct.auto.e26f9cc7b6') },
     aliases: AXIS_COMMAND_ALIASES.AXA,
     group: 'struct.axis',
     order: 30,
-    description: '圆心/半径/起止角四步圆弧，或输入 3P 用三点弧',
+    get description() { return t('struct.auto.c602ff79b4') },
     keywords: ['arc', '3p', '三点弧', '轴线', '圆弧'],
     meta: {
       kind: 'axis',
       curve: 'arc',
-      steps: ['指定圆心', '指定半径', '指定起始角', '指定终止角'],
-      options: ['三点弧（3P）', '放弃'],
+      get steps() { return [t('struct.auto.588f96f406'), t('struct.auto.9f729504c9'), t('struct.auto.b2fd233fb6'), t('struct.auto.01e26a8671')] },
+      get options() { return [t('struct.auto.61cf43dea5'), t('struct.auto.e4fb40b855')] },
       variants: [
-        { id: 'center-radius', label: '圆心/半径/起止角', steps: ['指定圆心', '指定半径', '指定起始角', '指定终止角'] },
-        { id: 'three-point', label: '三点弧', keys: ['3p', '三点弧'], steps: ['指定起点', '指定弧上一点', '指定终点'] },
+        { id: 'center-radius', get label() { return t('struct.auto.5a74f28320') }, get steps() { return [t('struct.auto.588f96f406'), t('struct.auto.9f729504c9'), t('struct.auto.b2fd233fb6'), t('struct.auto.01e26a8671')] } },
+        { id: 'three-point', get label() { return t('struct.auto.b1c18be031') }, keys: ['3p', '三点弧'], get steps() { return [t('struct.auto.7bcf27df5a'), t('struct.auto.1a0d270974'), t('struct.auto.38626092d2')] } },
       ],
     },
   },
   {
     id: AXIS_COMMAND_IDS.delete,
-    title: '删除轴线',
+    get title() { return t('struct.auto.cb0bc09391') },
     aliases: AXIS_COMMAND_ALIASES.AXD,
     group: 'struct.axis',
     order: 40,
-    description: '删除当前选中的轴线（或全部）',
+    get description() { return t('struct.auto.e003c1f12a') },
     keywords: ['delete', '轴线', '删除'],
     meta: {
       kind: 'axis',
       curve: null,
-      steps: ['选择轴线', '确认删除'],
-      options: ['全部'],
+      get steps() { return [t('struct.auto.408b764017'), t('struct.auto.6ae3a39d9b')] },
+      get options() { return [t('struct.auto.989d2d557f')] },
     },
   },
   {
     id: AXIS_COMMAND_IDS.list,
-    title: '列出轴线',
+    get title() { return t('struct.auto.030fcfd010') },
     aliases: AXIS_COMMAND_ALIASES.AXLS,
     group: 'struct.axis',
     order: 50,
-    description: '列出轴线 id/名称/曲线种类/可见',
+    get description() { return t('struct.auto.5f6653c036') },
     keywords: ['list', '轴线', '列表'],
     meta: {
       kind: 'axis',
       curve: null,
-      steps: ['列出轴线'],
+      get steps() { return [t('struct.auto.030fcfd010')] },
       options: [],
     },
   },
   {
     id: AXES_IMPORT_COMMAND_ID,
-    title: '导入轴网',
+    get title() { return t('struct.auto.43fcba14da') },
     aliases: AXES_IMPORT_ALIASES,
     group: 'struct.axis',
     order: 60,
-    description: '从 DXF / DWG 图纸导入轴线（图层/类型过滤 + 预览）',
+    get description() { return t('struct.auto.c42d39a6be') },
     keywords: ['import', 'dxf', 'dwg', '轴线', '导入', '轴网'],
     meta: {
       // 不是绘制命令：`kind` 与轴线的 `curve` 区分开，帮助里能看出"打开窗口"。
       kind: 'axes-import',
       curve: null,
-      steps: ['选择 DXF / DWG 文件', '勾选图层与类型', '确认导入（一条 undo）'],
+      get steps() { return [t('struct.auto.d772f4d278'), t('struct.auto.cdffb280ea'), t('struct.auto.f1f28bb22a')] },
       options: [],
     },
   },
   {
     id: AXIS_TRANSFORM_COMMAND_IDS.move,
-    title: '移动轴线',
+    get title() { return t('struct.auto.f50c0739bb') },
     aliases: AXIS_TRANSFORM_ALIASES.AXMOVE,
     group: 'struct.axis',
     order: 70,
-    description: '平移选中的轴线：基点 → 第二点（一次批量写入 = 一条 undo）',
+    get description() { return t('struct.auto.79116dc69e') },
     keywords: ['move', 'translate', '轴线', '移动', '平移'],
     meta: {
       kind: 'axes-transform',
       transform: 'move',
       curve: null,
-      steps: ['先选择轴线', '指定基点', '指定第二点'],
-      options: ['放弃上一点'],
+      get steps() { return [t('struct.auto.3802c36c3b'), t('struct.auto.4a9ba7d943'), t('struct.auto.da93ba768e')] },
+      get options() { return [t('struct.auto.3338854d50')] },
       requiresSelection: true,
     },
   },
   {
     id: AXIS_TRANSFORM_COMMAND_IDS.rotate,
-    title: '旋转轴线',
+    get title() { return t('struct.auto.50adaeeeb8') },
     aliases: AXIS_TRANSFORM_ALIASES.AXROTATE,
     group: 'struct.axis',
     order: 80,
-    description: '绕基点的世界 Z 轴逆时针旋转选中轴线：基点 → 角度（度）',
+    get description() { return t('struct.auto.af38ce4cc3') },
     keywords: ['rotate', '轴线', '旋转'],
     meta: {
       kind: 'axes-transform',
       transform: 'rotate',
       curve: null,
-      steps: ['先选择轴线', '指定基点', '指定角度（度，逆时针）'],
-      options: ['放弃上一点'],
+      get steps() { return [t('struct.auto.3802c36c3b'), t('struct.auto.4a9ba7d943'), t('struct.auto.c12bda065a')] },
+      get options() { return [t('struct.auto.3338854d50')] },
       requiresSelection: true,
     },
   },
   {
     id: AXIS_TRANSFORM_COMMAND_IDS.mirror,
-    title: '镜像轴线',
+    get title() { return t('struct.auto.83b7d0f961') },
     aliases: AXIS_TRANSFORM_ALIASES.AXMIRROR,
     group: 'struct.axis',
     order: 90,
-    description: '沿世界 XY 平面内的一条直线镜像选中轴线：第一点 → 第二点',
+    get description() { return t('struct.auto.b10a16c85d') },
     keywords: ['mirror', '轴线', '镜像'],
     meta: {
       kind: 'axes-transform',
       transform: 'mirror',
       curve: null,
-      steps: ['先选择轴线', '指定镜像线第一点', '指定镜像线第二点'],
-      options: ['放弃上一点'],
+      get steps() { return [t('struct.auto.3802c36c3b'), t('struct.auto.d3e78c17f4'), t('struct.auto.a2a7aafbf0')] },
+      get options() { return [t('struct.auto.3338854d50')] },
       requiresSelection: true,
     },
   },
   {
     id: REFERENCE_IMPORT_COMMAND_ID,
-    title: '导入参照',
+    get title() { return t('struct.auto.1a47ed7a57') },
     aliases: REFERENCE_IMPORT_ALIASES,
     group: 'struct.reference',
     order: 100,
-    description: '把 DXF / DWG 作为只读参照叠加到三维视口（链接外部文件 / 复制到项目）',
+    get description() { return t('struct.auto.656a5b4f17') },
     keywords: ['reference', 'ref', 'dxf', 'dwg', '参照', '导入'],
     meta: {
       kind: 'reference-import',
-      steps: ['打开导入参照窗口'],
+      get steps() { return [t('struct.auto.94dd9b5eaf')] },
       options: [],
     },
   },
   {
     id: REFERENCE_MANAGER_COMMAND_ID,
-    title: '参照管理',
+    get title() { return t('struct.auto.aaeb13f6df') },
     aliases: REFERENCE_MANAGER_ALIASES,
     group: 'struct.reference',
     order: 110,
-    description: '列出参照：显示 / 隐藏、改颜色、删除、查看缺失文件',
+    get description() { return t('struct.auto.9a336b2c73') },
     keywords: ['reference', 'ref', 'manage', '参照', '管理'],
     meta: {
       kind: 'reference-manager',
-      steps: ['打开参照管理窗口'],
+      get steps() { return [t('struct.auto.d2f626363c')] },
       options: [],
     },
   },
@@ -468,8 +469,8 @@ export function createStructCommandProvider(options = {}) {
   const buildIdleDockPrompt = () => ({
     text:
       keymapText !== ''
-        ? `${keymapText} · 坐标 x,y / @dx,dy / 距离<角度`
-        : '输入命令，或点击右侧选项 · Enter 完成 · Esc 取消',
+        ? t('struct.auto.0b5cf944dc', { p0: keymapText })
+        : t('struct.auto.0d01acb878'),
     active: true,
     chips: STRUCT_COMMAND_DOCK_DEFAULT_OPTIONS.map((opt) => ({
       label: opt.label,
@@ -495,7 +496,7 @@ export function createStructCommandProvider(options = {}) {
     active: true,
     chips: [
       {
-        label: '完成',
+        label: t('struct.auto.6a18de057c'),
         action: 'finish',
         className: 'bio-cmd-dock-chip',
         onClick: () => {
@@ -503,7 +504,7 @@ export function createStructCommandProvider(options = {}) {
         },
       },
       {
-        label: '取消',
+        label: t('struct.auto.d1374e017e'),
         action: 'cancel',
         className: 'bio-cmd-dock-chip',
         onClick: () => {
@@ -557,7 +558,7 @@ export function createStructCommandProvider(options = {}) {
   }
 
   const fail = (message) => {
-    const text = typeof message === 'string' && message.trim() !== '' ? message.trim() : '命令失败'
+    const text = typeof message === 'string' && message.trim() !== '' ? message.trim() : t('struct.auto.128ff03b30')
     announce(text, 'error')
     return { ok: false, message: text }
   }
@@ -566,7 +567,7 @@ export function createStructCommandProvider(options = {}) {
 
   async function requestJson(url, init = {}, impl = fetchImpl) {
     if (impl === null) {
-      return { ok: false, status: 0, json: null, text: '当前环境没有 fetch' }
+      return { ok: false, status: 0, json: null, text: t('struct.auto.981d1556a3') }
     }
     try {
       const response = await impl(url, {
@@ -614,14 +615,14 @@ export function createStructCommandProvider(options = {}) {
 
   async function postAxis(curve, fetchImplOverride = null) {
     const impl = fetchImplOverride ?? fetchImpl
-    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    if (impl === null) return { ok: false, message: t('struct.auto.981d1556a3') }
     const result = await requestJson(
       '/api/struct/axes',
       { method: 'POST', body: JSON.stringify({ axes: [{ curve }] }) },
       impl,
     )
     if (!result.ok || result.json?.ok !== true) {
-      return { ok: false, message: errorTextOf(result, '创建轴线失败') }
+      return { ok: false, message: errorTextOf(result, t('struct.auto.79b86eb4e1')) }
     }
     const id = Array.isArray(result.json.createdIds) ? result.json.createdIds[0] : undefined
     return { ok: true, id: Number.isInteger(id) ? id : undefined, curve }
@@ -629,10 +630,10 @@ export function createStructCommandProvider(options = {}) {
 
   async function getAxes(fetchImplOverride = null) {
     const impl = fetchImplOverride ?? fetchImpl
-    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    if (impl === null) return { ok: false, message: t('struct.auto.981d1556a3') }
     const result = await requestJson('/api/struct/axes', { method: 'GET' }, impl)
     if (!result.ok || result.json?.ok !== true) {
-      return { ok: false, message: errorTextOf(result, '读取轴线列表失败') }
+      return { ok: false, message: errorTextOf(result, t('struct.auto.3e46ef8215')) }
     }
     return {
       ok: true,
@@ -643,11 +644,11 @@ export function createStructCommandProvider(options = {}) {
 
   async function removeAxis(id, fetchImplOverride = null) {
     const impl = fetchImplOverride ?? fetchImpl
-    if (!Number.isInteger(id) || id <= 0) return { ok: false, message: '轴线 id 不合法' }
-    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    if (!Number.isInteger(id) || id <= 0) return { ok: false, message: t('struct.auto.acc2aba207') }
+    if (impl === null) return { ok: false, message: t('struct.auto.981d1556a3') }
     const result = await requestJson(`/api/struct/axes/${id}`, { method: 'DELETE' }, impl)
     if (!result.ok || result.json?.ok !== true) {
-      return { ok: false, message: errorTextOf(result, `删除轴线 #${id} 失败`) }
+      return { ok: false, message: errorTextOf(result, t('struct.auto.137d3e1375', { p0: id })) }
     }
     return { ok: true, removedId: id }
   }
@@ -661,15 +662,15 @@ export function createStructCommandProvider(options = {}) {
   async function removeAxes(ids, fetchImplOverride = null) {
     const impl = fetchImplOverride ?? fetchImpl
     const list = Array.isArray(ids) ? ids.filter((id) => Number.isInteger(id) && id > 0) : []
-    if (list.length === 0) return { ok: false, message: '没有可删除的轴线 id' }
-    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    if (list.length === 0) return { ok: false, message: t('struct.auto.78ed8c3f3b') }
+    if (impl === null) return { ok: false, message: t('struct.auto.981d1556a3') }
     const result = await requestJson(
       '/api/struct/axes',
       { method: 'DELETE', body: JSON.stringify({ ids: list }) },
       impl,
     )
     if (!result.ok || result.json?.ok !== true) {
-      return { ok: false, message: errorTextOf(result, `批量删除 ${list.length} 条轴线失败`) }
+      return { ok: false, message: errorTextOf(result, t('struct.auto.330a33ccee', { p0: list.length })) }
     }
     return {
       ok: true,
@@ -686,15 +687,15 @@ export function createStructCommandProvider(options = {}) {
   async function patchAxesRequest(updates, fetchImplOverride = null) {
     const impl = fetchImplOverride ?? fetchImpl
     const list = Array.isArray(updates) ? updates : []
-    if (list.length === 0) return { ok: false, message: '没有要修改的轴线' }
-    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    if (list.length === 0) return { ok: false, message: t('struct.auto.f7e7026096') }
+    if (impl === null) return { ok: false, message: t('struct.auto.981d1556a3') }
     const result = await requestJson(
       '/api/struct/axes',
       { method: 'PATCH', body: JSON.stringify({ updates: list }) },
       impl,
     )
     if (!result.ok || result.json?.ok !== true) {
-      return { ok: false, message: errorTextOf(result, `批量修改 ${list.length} 条轴线失败`) }
+      return { ok: false, message: errorTextOf(result, t('struct.auto.58300410f1', { p0: list.length })) }
     }
     return {
       ok: true,
@@ -707,7 +708,7 @@ export function createStructCommandProvider(options = {}) {
     try {
       await refresh()
     } catch (error) {
-      notify(`轴线已写入，但刷新文档快照失败：${error instanceof Error ? error.message : String(error)}`, 'warn')
+      notify(t('struct.auto.82b4d536cb', { p0: error instanceof Error ? error.message : String(error) }), 'warn')
     }
   }
 
@@ -729,12 +730,12 @@ export function createStructCommandProvider(options = {}) {
       if (result !== null && result.ok === true) {
         await refreshAfterWrite()
         const id = Number.isInteger(result.id) ? ` #${result.id}` : ''
-        announce(`已创建轴线${id}`)
+        announce(t('struct.auto.06862422d7', { p0: id }))
       } else {
         announce(
           result !== null && typeof result.message === 'string' && result.message !== ''
             ? result.message
-            : '创建轴线失败',
+            : t('struct.auto.79b86eb4e1'),
           'error',
         )
       }
@@ -742,7 +743,7 @@ export function createStructCommandProvider(options = {}) {
     },
     onCancel: () => {
       settleDraw({ ok: true, cancelled: true })
-      announce('已取消轴线命令')
+      announce(t('struct.auto.6d66ed0afd'))
     },
     onClose: (reason) => {
       settleDraw({ ok: reason === 'committed', cancelled: reason !== 'committed' })
@@ -772,7 +773,7 @@ export function createStructCommandProvider(options = {}) {
   function startAxisCommand(commandId) {
     const target = viewport()
     if (target === null || typeof target.beginAxisCommand !== 'function') {
-      return fail('结构视口尚未就绪：请先打开一个工作区')
+      return fail(t('struct.auto.ed774904a9'))
     }
     const session = { commandId, settled: false, resolve: () => {} }
     const done = new Promise((resolve) => {
@@ -784,18 +785,18 @@ export function createStructCommandProvider(options = {}) {
       started = target.beginAxisCommand(commandId, callbacks())
     } catch (error) {
       activeDraw = null
-      return fail(`无法开始轴线命令：${error instanceof Error ? error.message : String(error)}`)
+      return fail(t('struct.auto.c7a407bcb9', { p0: error instanceof Error ? error.message : String(error) }))
     }
     if (started === null || typeof started !== 'object' || started.started !== true) {
       activeDraw = null
       return fail(
         started !== null && typeof started.message === 'string'
           ? started.message
-          : '无法开始轴线命令',
+          : t('struct.auto.f5076563b7'),
       )
     }
     lastCommandId = commandId
-    append('info', `命令 ${commandId}：${String(started.message ?? '')}`)
+    append('info', t('struct.auto.3f4333d335', { p0: commandId, p1: String(started.message ?? '') }))
     return {
       ok: true,
       executed: true,
@@ -808,56 +809,56 @@ export function createStructCommandProvider(options = {}) {
   /** 绘制态下的文本输入：选项关键字优先，其次坐标。 */
   function feedAxisDraw(text) {
     const target = viewport()
-    if (target === null) return fail('结构视口尚未就绪')
+    if (target === null) return fail(t('struct.auto.8fd0ce248e'))
     const raw = typeof text === 'string' ? text : ''
     const trimmed = raw.trim()
     const state = axisState()
-    if (state === null) return fail('轴线绘制状态已丢失；请重新输入 AX')
+    if (state === null) return fail(t('struct.auto.e3a661c076'))
 
     if (trimmed === '') {
-      return applyAxisEvent(target.axisDrawFinish?.(), '完成')
+      return applyAxisEvent(target.axisDrawFinish?.(), t('struct.auto.6a18de057c'))
     }
     const keyword = parseAxisKeyword(trimmed)
     if (keyword === 'cancel') {
       target.axisDrawCancel?.()
-      return { ok: true, executed: true, message: '已取消轴线命令' }
+      return { ok: true, executed: true, message: t('struct.auto.6d66ed0afd') }
     }
     if (keyword === 'undo') {
-      return applyAxisEvent(target.axisDrawUndoPoint?.(), '放弃上一点')
+      return applyAxisEvent(target.axisDrawUndoPoint?.(), t('struct.auto.3338854d50'))
     }
     if (keyword === 'close') {
       if (state.mode !== 'axis-polyline') {
-        return fail('只有多段线可以闭合；直线 / 圆弧请按 Enter 完成')
+        return fail(t('struct.auto.bd54196c65'))
       }
-      return applyAxisEvent(target.axisDrawClose?.(), '闭合')
+      return applyAxisEvent(target.axisDrawClose?.(), t('struct.auto.4dbce602db'))
     }
     if (keyword === 'finish') {
-      return applyAxisEvent(target.axisDrawFinish?.(), '完成')
+      return applyAxisEvent(target.axisDrawFinish?.(), t('struct.auto.6a18de057c'))
     }
     if (keyword === 'all') {
-      return fail('「全部」只用于 AXD；当前正在绘制轴线')
+      return fail(t('struct.auto.d0453344bb'))
     }
     if (keyword === 'three-point') {
       if (state.mode !== 'axis-arc') {
-        return fail('「三点弧」只用于 AXA 圆弧命令；当前是其它轴线命令')
+        return fail(t('struct.auto.b06205f11f'))
       }
       if (typeof target.axisDrawSetVariant !== 'function') {
-        return fail('视口没有三点弧切换入口（版本不匹配）')
+        return fail(t('struct.auto.44357a19b5'))
       }
       const switched = target.axisDrawSetVariant('three-point')
       if (switched !== null && typeof switched === 'object' && switched.ok === false) {
-        return fail(switched.message ?? '切换三点弧失败')
+        return fail(switched.message ?? t('struct.auto.9c35768e1e'))
       }
-      announce('已切换为三点弧：依次指定起点、弧上一点、终点')
+      announce(t('struct.auto.cf9bf94173'))
       return { ok: true, executed: true, data: { variant: 'three-point' } }
     }
 
     const parsed = parseAxisAlignment(trimmed, inputContext())
     if (parsed.ok !== true) return fail(parsed.reason)
     if (typeof target.axisDrawAddPoint !== 'function') {
-      return fail('视口没有轴线落点入口（版本不匹配）')
+      return fail(t('struct.auto.1e12eeabca'))
     }
-    return applyAxisEvent(target.axisDrawAddPoint(parsed.point), '落点')
+    return applyAxisEvent(target.axisDrawAddPoint(parsed.point), t('struct.auto.f837204b97'))
   }
 
   function applyAxisEvent(result, label) {
@@ -865,7 +866,7 @@ export function createStructCommandProvider(options = {}) {
       return { ok: true, executed: true }
     }
     if (result.ok === false) {
-      return fail(result.message ?? `${label}失败`)
+      return fail(result.message ?? t('struct.auto.f33edabc3c', { p0: label }))
     }
     return { ok: true, executed: true }
   }
@@ -881,7 +882,7 @@ export function createStructCommandProvider(options = {}) {
   function startAxesImport() {
     if (openImportDialog === null) {
       return fail(
-        '导入轴网不可用：当前宿主没有注入对话框能力（需要 api.openDialogShell / api.openDialog）',
+        t('struct.auto.f35d12dcf8'),
       )
     }
     let dialog = null
@@ -889,18 +890,18 @@ export function createStructCommandProvider(options = {}) {
       dialog = openImportDialog()
     } catch (error) {
       return fail(
-        `导入轴网窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+        t('struct.auto.17ce941862', { p0: error instanceof Error ? error.message : String(error) }),
       )
     }
     if (dialog === null || dialog === undefined) {
-      return fail('导入轴网窗口打不开：当前宿主没有对话框能力')
+      return fail(t('struct.auto.4595545507'))
     }
     lastCommandId = AXES_IMPORT_COMMAND_ID
-    append('info', '已打开导入轴网窗口')
+    append('info', t('struct.auto.ed545e45c1'))
     return {
       ok: true,
       executed: true,
-      output: '已打开导入轴网窗口',
+      output: t('struct.auto.ed545e45c1'),
       data: { commandId: AXES_IMPORT_COMMAND_ID },
     }
   }
@@ -913,29 +914,29 @@ export function createStructCommandProvider(options = {}) {
    */
   function startReferenceDialog(kind) {
     const isImport = kind === 'import'
-    const label = isImport ? '导入参照' : '参照管理'
+    const label = isImport ? t('struct.auto.1a47ed7a57') : t('struct.auto.aaeb13f6df')
     const commandId = isImport ? REFERENCE_IMPORT_COMMAND_ID : REFERENCE_MANAGER_COMMAND_ID
     const opener = isImport ? openReferenceImport : openReferenceManager
     if (opener === null) {
       return fail(
-        `${label}不可用：当前宿主没有注入对话框能力（需要 api.openDialogShell / api.openDialog）`,
+        t('struct.auto.3477af891d', { p0: label }),
       )
     }
     let dialog = null
     try {
       dialog = opener()
     } catch (error) {
-      return fail(`${label}窗口打不开：${error instanceof Error ? error.message : String(error)}`)
+      return fail(t('struct.auto.83b334f3cf', { p0: label, p1: error instanceof Error ? error.message : String(error) }))
     }
     if (dialog === null || dialog === undefined) {
-      return fail(`${label}窗口打不开：当前宿主没有对话框能力`)
+      return fail(t('struct.auto.bbaf58be88', { p0: label }))
     }
     lastCommandId = commandId
-    append('info', `已打开${label}窗口`)
+    append('info', t('struct.auto.07de865011', { p0: label }))
     return {
       ok: true,
       executed: true,
-      output: `已打开${label}窗口`,
+      output: t('struct.auto.07de865011', { p0: label }),
       data: { commandId },
     }
   }
@@ -947,26 +948,26 @@ export function createStructCommandProvider(options = {}) {
     const count = pendingAxd.ids.length
     const message =
       count > 0
-        ? `将删除 ${count} 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消`
-        : '没有选中轴线；输入 全部 删除全部，Esc 取消'
+        ? t('struct.auto.d02d8e82d0', { p0: count })
+        : t('struct.auto.c4213174b4')
     const prompt = promptOf()
     lastPromptText = message
     try {
       prompt?.command?.(message, {
         options: [
           {
-            label: '确认删除',
+            label: t('struct.auto.6ae3a39d9b'),
             onSelect: () => {
               void confirmAxd()
             },
           },
           {
-            label: '全部',
+            label: t('struct.auto.989d2d557f'),
             onSelect: () => {
               void deleteAllAxes()
             },
           },
-          { label: '取消', onSelect: cancelAxd },
+          { label: t('struct.auto.d1374e017e'), onSelect: cancelAxd },
         ],
         cancel: cancelAxd,
       })
@@ -996,8 +997,8 @@ export function createStructCommandProvider(options = {}) {
     if (pendingAxd === null) return { ok: true }
     pendingAxd = null
     idlePrompt()
-    append('result', '已取消删除轴线')
-    return { ok: true, message: '已取消删除轴线' }
+    append('result', t('struct.auto.6d568d0e23'))
+    return { ok: true, message: t('struct.auto.6d568d0e23') }
   }
 
   /**
@@ -1010,7 +1011,7 @@ export function createStructCommandProvider(options = {}) {
    */
   async function deleteSelectedAxes(ids) {
     const list = Array.isArray(ids) ? ids.filter((id) => Number.isInteger(id) && id > 0) : []
-    if (list.length === 0) return fail('没有可删除的轴线（先点选/框选，或输入 全部）')
+    if (list.length === 0) return fail(t('struct.auto.8e296ae555'))
     const unique = [...new Set(list)]
     const result =
       unique.length === 1
@@ -1021,15 +1022,15 @@ export function createStructCommandProvider(options = {}) {
         result !== null && typeof result.message === 'string' && result.message !== ''
           ? result.message
           : unique.length === 1
-            ? `删除轴线 #${unique[0]} 失败`
-            : `删除 ${unique.length} 条轴线失败`
+            ? t('struct.auto.137d3e1375', { p0: unique[0] })
+            : t('struct.auto.a8e946c10b', { p0: unique.length })
       return fail(message)
     }
     pendingAxd = null
     await refreshAfterWrite()
     idlePrompt()
     const message =
-      unique.length === 1 ? `已删除轴线 #${unique[0]}` : `已删除 ${unique.length} 条轴线`
+      unique.length === 1 ? t('struct.auto.1c87d36e2f', { p0: unique[0] }) : t('struct.auto.eefee863dc', { p0: unique.length })
     announce(message)
     return {
       ok: true,
@@ -1050,7 +1051,7 @@ export function createStructCommandProvider(options = {}) {
       return fail(
         listed !== null && typeof listed.message === 'string'
           ? listed.message
-          : '读取轴线列表失败',
+          : t('struct.auto.3e46ef8215'),
       )
     }
     const ids = (Array.isArray(listed.axes) ? listed.axes : [])
@@ -1067,10 +1068,10 @@ export function createStructCommandProvider(options = {}) {
     if (keyword === 'all') {
       return deleteAllAxes()
     }
-    if (trimmed === '确认' || trimmed === '确认删除' || trimmed === 'yes' || trimmed === 'y') {
+    if (trimmed === t('struct.auto.d70f8b4b5c') || trimmed === t('struct.auto.6ae3a39d9b') || trimmed === 'yes' || trimmed === 'y') {
       return confirmAxd()
     }
-    return fail('AXD 只接受 Enter 确认 / 全部 / 取消')
+    return fail(t('struct.auto.5aca247336'))
   }
 
   /* ─────────────────────── 变换（AXMOVE / AXROTATE / AXMIRROR） ─────────────────────── */
@@ -1105,34 +1106,34 @@ export function createStructCommandProvider(options = {}) {
     if (commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate) {
       message =
         points.length === 0
-          ? `AXROTATE 旋转轴线：指定基点（${count} 条轴线）`
-          : 'AXROTATE 旋转轴线：指定角度（度，绕基点逆时针；也可点方向输入 x,y）'
+          ? t('struct.auto.a0a7d30509', { p0: count })
+          : t('struct.auto.78d9a181a5')
     } else if (commandId === AXIS_TRANSFORM_COMMAND_IDS.mirror) {
       message =
         points.length === 0
-          ? `AXMIRROR 镜像轴线：指定镜像线第一点（${count} 条轴线）`
-          : 'AXMIRROR 镜像轴线：指定镜像线第二点（世界 XY 平面，Z 保持）'
+          ? t('struct.auto.f948c00809', { p0: count })
+          : t('struct.auto.aa2ab37aa9')
     } else {
       message =
         points.length === 0
-          ? `AXMOVE 移动轴线：指定基点（${count} 条轴线）`
-          : 'AXMOVE 移动轴线：指定第二点（位移 = 第二点 - 基点）'
+          ? t('struct.auto.92b7d39755', { p0: count })
+          : t('struct.auto.6232081e79')
     }
     const prompt = promptOf()
     lastPromptText = message
     const options = []
     if (points.length > 0) {
       options.push({
-        label: '放弃上一点',
+        label: t('struct.auto.3338854d50'),
         onSelect: () => {
           undoTransformPoint()
         },
       })
     }
-    options.push({ label: '取消', onSelect: cancelTransform })
+    options.push({ label: t('struct.auto.d1374e017e'), onSelect: cancelTransform })
     try {
       prompt?.command?.(message, {
-        hint: '坐标 x,y / @dx,dy / 距离<角度 · 移动鼠标后再输入纯数字 = 沿光标方向的距离 · Esc 取消',
+        hint: t('struct.auto.bbbec95122'),
         options,
         cancel: cancelTransform,
       })
@@ -1146,12 +1147,12 @@ export function createStructCommandProvider(options = {}) {
     if (pendingTransform === null) return { ok: true }
     pendingTransform = null
     idlePrompt()
-    append('result', '已取消轴线变换')
-    return { ok: true, message: '已取消轴线变换' }
+    append('result', t('struct.auto.f4119ce8b9'))
+    return { ok: true, message: t('struct.auto.f4119ce8b9') }
   }
 
   function undoTransformPoint() {
-    if (pendingTransform === null) return { ok: false, message: '当前不在轴线变换命令中' }
+    if (pendingTransform === null) return { ok: false, message: t('struct.auto.ea08285ddb') }
     pendingTransform.points = pendingTransform.points.slice(0, -1)
     showTransformPrompt()
     return { ok: true, executed: true, data: { remaining: pendingTransform.points.length } }
@@ -1193,14 +1194,14 @@ export function createStructCommandProvider(options = {}) {
           ? 'AXMIRROR'
           : 'AXMOVE'
     if (ids.length === 0) {
-      return fail(`先选择轴线：点选或框选至少一条轴线，再输入 ${label}`)
+      return fail(t('struct.auto.14ba19593f', { p0: label }))
     }
     const listed = await listAxes()
     if (listed === null || listed.ok !== true) {
       return fail(
         listed !== null && typeof listed.message === 'string' && listed.message !== ''
           ? listed.message
-          : '读取轴线列表失败',
+          : t('struct.auto.3e46ef8215'),
       )
     }
     const axes = new Map()
@@ -1212,7 +1213,7 @@ export function createStructCommandProvider(options = {}) {
     const missing = ids.filter((id) => !axes.has(id))
     if (missing.length > 0) {
       return fail(
-        `选中的轴线 ${missing.map((id) => `#${id}`).join('、')} 已不存在；请重新选择后再输入 ${label}`,
+        t('struct.auto.33c6211a56', { p0: missing.map((id) => `#${id}`).join('、'), p1: label }),
       )
     }
     pendingTransform = {
@@ -1235,17 +1236,17 @@ export function createStructCommandProvider(options = {}) {
   /** 应用一次变换：逐条算新曲线 → **一次**批量 PATCH → 刷新快照。 */
   async function applyTransform(resultOf, options = {}) {
     const session = pendingTransform
-    if (session === null) return fail('当前不在轴线变换命令中')
+    if (session === null) return fail(t('struct.auto.ea08285ddb'))
     const updates = []
     const names = []
     for (const id of session.ids) {
       const axis = session.axes.get(id)
       if (axis === undefined) {
-        return fail(`选中轴线 #${id} 已不存在；请重新选择`)
+        return fail(t('struct.auto.f27d9bec90', { p0: id }))
       }
       const transformed = resultOf(axis.curve)
       if (transformed.error !== undefined) {
-        return fail(`轴线 #${id} 变换失败：${transformed.error}（未写入任何轴线）`)
+        return fail(t('struct.auto.fd256af352', { p0: id, p1: transformed.error }))
       }
       updates.push({ id, patch: { curve: transformed.curve } })
       names.push(id)
@@ -1255,15 +1256,15 @@ export function createStructCommandProvider(options = {}) {
       return fail(
         written !== null && typeof written.message === 'string' && written.message !== ''
           ? written.message
-          : '批量修改轴线失败',
+          : t('struct.auto.58cd9af34c'),
       )
     }
     pendingTransform = null
     await refreshAfterWrite()
     idlePrompt()
     const verb =
-      session.kind === 'rotate' ? '已旋转' : session.kind === 'mirror' ? '已镜像' : '已移动'
-    const message = `${verb} ${names.length} 条轴线`
+      session.kind === 'rotate' ? t('struct.auto.f9c33b9d4d') : session.kind === 'mirror' ? t('struct.auto.6be2860b96') : t('struct.auto.dc147faa56')
+    const message = t('struct.auto.ce26e456ba', { p0: verb, p1: names.length })
     announce(message)
     return {
       ok: true,
@@ -1280,15 +1281,15 @@ export function createStructCommandProvider(options = {}) {
   /** 变换会话的文本输入（坐标 / 角度 / 关键字）。 */
   function feedTransform(text) {
     const session = pendingTransform
-    if (session === null) return fail('当前不在轴线变换命令中')
+    if (session === null) return fail(t('struct.auto.ea08285ddb'))
     const trimmed = typeof text === 'string' ? text.trim() : ''
     if (trimmed === '') {
       return fail(
         session.points.length === 0
-          ? '请先指定基点（坐标 x,y / @dx,dy / 距离<角度）'
+          ? t('struct.auto.5e5e1e97e4')
           : session.commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate
-            ? '请输入旋转角度（度），例如 90'
-            : '请指定下一点（坐标 x,y / @dx,dy / 距离<角度）',
+            ? t('struct.auto.eeecc5ec74')
+            : t('struct.auto.65836bc7db'),
       )
     }
     const keyword = parseAxisKeyword(trimmed)
@@ -1302,11 +1303,11 @@ export function createStructCommandProvider(options = {}) {
       PLAIN_NUMBER.test(trimmed)
     ) {
       const degrees = Number(trimmed)
-      if (!Number.isFinite(degrees)) return fail('旋转角度必须是有限数（度）')
+      if (!Number.isFinite(degrees)) return fail(t('struct.auto.901c061977'))
       const pivot = session.points[0]
       const angleRad = (degrees * Math.PI) / 180
       if (isZeroRotation(angleRad)) {
-        return fail('旋转角度不能为 0° 或 360° 的整数倍；几何没有变化，请换一个角度')
+        return fail(t('struct.auto.dce457cf1e'))
       }
       return applyTransform((curve) => rotateCurve(curve, pivot, angleRad), { angleRad })
     }
@@ -1325,23 +1326,23 @@ export function createStructCommandProvider(options = {}) {
     if (session.commandId === AXIS_TRANSFORM_COMMAND_IDS.move) {
       const delta = [second[0] - base[0], second[1] - base[1], second[2] - base[2]]
       if (!(Math.hypot(delta[0], delta[1], delta[2]) > 1e-9)) {
-        return fail('第二点与基点重合：位移为 0，请点另一个位置')
+        return fail(t('struct.auto.9d0ebd7207'))
       }
       return applyTransform((curve) => translateCurve(curve, delta))
     }
     if (session.commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate) {
       if (axisDistance(base, second) <= 1e-9) {
-        return fail('方向点不能与基点重合；请输入角度（度）或另一个方向位置')
+        return fail(t('struct.auto.6dbfb940a8'))
       }
       const angleRad = Math.atan2(second[1] - base[1], second[0] - base[0])
       if (isZeroRotation(angleRad)) {
-        return fail('方向点与基点在同一 +X 方向（0°）；几何没有变化，请换一个方向')
+        return fail(t('struct.auto.6093e1f1aa'))
       }
       return applyTransform((curve) => rotateCurve(curve, base, angleRad), { angleRad })
     }
     // AXMIRROR
     if (axisDistance(base, second) <= 1e-9) {
-      return fail('镜像线第一点与第二点重合；请点两个不同的点')
+      return fail(t('struct.auto.54a7ad9fed'))
     }
     return applyTransform((curve) => mirrorCurve(curve, base, second))
   }
@@ -1353,26 +1354,26 @@ export function createStructCommandProvider(options = {}) {
     const name =
       axis !== null && typeof axis === 'object' && typeof axis.name === 'string' && axis.name.trim() !== ''
         ? axis.name.trim()
-        : '（未命名）'
+        : t('struct.auto.ece5c213e3')
     const kind =
       axis !== null && typeof axis === 'object' && axis.curve !== null && typeof axis.curve === 'object'
         ? String(axis.curve.kind ?? '?')
         : '?'
-    const visible = axis !== null && typeof axis === 'object' && axis.visible === false ? '隐藏' : '可见'
+    const visible = axis !== null && typeof axis === 'object' && axis.visible === false ? t('struct.auto.acf3d6d624') : t('struct.auto.3bdf49bb6f')
     return `#${id} ${name} ${kind} ${visible}`
   }
 
   async function listAxisCommand() {
     const listed = await listAxes()
     if (listed === null || listed.ok !== true) {
-      return fail(listed !== null && typeof listed.message === 'string' ? listed.message : '读取轴线列表失败')
+      return fail(listed !== null && typeof listed.message === 'string' ? listed.message : t('struct.auto.3e46ef8215'))
     }
     const axes = Array.isArray(listed.axes) ? listed.axes : []
-    const header = `轴线 ${axes.length} 条（nextAxisId=${String(listed.nextAxisId ?? '?')}）`
+    const header = t('struct.auto.d44ec31e4f', { p0: axes.length, p1: String(listed.nextAxisId ?? '?') })
     const lines = [header, ...axes.map((axis) => formatAxisLine(axis))]
     const output = lines.join('\n')
     append('result', output)
-    announce(`共 ${axes.length} 条轴线（详见命令历史）`)
+    announce(t('struct.auto.7a3ae36f23', { p0: axes.length }))
     lastCommandId = 'AXLS'
     return { ok: true, executed: true, output, data: { count: axes.length, axes } }
   }
@@ -1391,12 +1392,12 @@ export function createStructCommandProvider(options = {}) {
       if (!matches) continue
       lines.push(
         `${command.id}${aliases === '' ? '' : `（${aliases}）`}  ${command.title}` +
-          (steps === '' ? '' : `\n  步骤：${steps}`) +
-          (options === '' ? '' : `\n  选项：${options}`),
+          (steps === '' ? '' : t('struct.auto.7af6a89174', { p0: steps })) +
+          (options === '' ? '' : t('struct.auto.164688c313', { p0: options })),
       )
     }
-    if (lines.length === 0) return `没有匹配的命令「${query}」。输入 ? 查看全部命令。`
-    return `${lines.join('\n')}\n\n键位：进入命令后按 Enter 完成、Esc 取消；坐标为 x,y / @dx,dy / 距离<角度。`
+    if (lines.length === 0) return t('struct.auto.7e5e2ca2e3', { p0: query })
+    return t('struct.auto.745c9f79de', { p0: lines.join('\n') })
   }
 
   function showHelp(query) {
@@ -1406,12 +1407,12 @@ export function createStructCommandProvider(options = {}) {
         output = helpOf(typeof query === 'string' ? query : '')
       } catch (error) {
         output = null
-        notify(`读取命令帮助失败：${error instanceof Error ? error.message : String(error)}`, 'warn')
+        notify(t('struct.auto.d1bdb19135', { p0: error instanceof Error ? error.message : String(error) }), 'warn')
       }
     }
     if (typeof output !== 'string' || output.trim() === '') output = fallbackHelp(query)
     append('info', output)
-    announce('帮助已输出到命令历史（?命令 查看单条）')
+    announce(t('struct.auto.daeb1b65e8'))
     return { ok: true, executed: false, output }
   }
 
@@ -1444,13 +1445,13 @@ export function createStructCommandProvider(options = {}) {
     if (commandId === 'AXLS') return listAxisCommand()
     if (resolveTransformCommandId(commandId) !== null) return startTransform(commandId)
     if (axisDrawModeOf(commandId) === null) {
-      return fail(`未知命令：${commandId}。输入 ? 查看帮助`)
+      return fail(t('struct.auto.b2b16053a2', { p0: commandId }))
     }
     return startAxisCommand(commandId)
   }
 
   async function execute(request) {
-    if (disposed) return fail('结构命令 provider 已卸载')
+    if (disposed) return fail(t('struct.auto.fe6951d717'))
     const raw = typeof request?.text === 'string' ? request.text : ''
     const text = raw.trim()
     append('echo', raw)
@@ -1461,14 +1462,14 @@ export function createStructCommandProvider(options = {}) {
     if (text === '') {
       if (lastCommandId === null) {
         return fail(
-          '输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP / REFIMP / REFMGR / AXMOVE / AXROTATE / AXMIRROR，或输入 ? 查看帮助',
+          t('struct.auto.dbc4f9c5ab'),
         )
       }
       return startCommand(lastCommandId)
     }
     const commandId = commandIdOf(request)
     if (commandId === null) {
-      return fail(`未知命令：${text.split(/\s+/u)[0] ?? text}。输入 ? 查看帮助`)
+      return fail(t('struct.auto.b2b16053a2', { p0: text.split(/\s+/u)[0] ?? text }))
     }
     return startCommand(commandId)
   }
@@ -1479,14 +1480,14 @@ export function createStructCommandProvider(options = {}) {
     if (activeDraw !== null) {
       const target = viewport()
       if (target !== null && typeof target.axisDrawCancel === 'function') target.axisDrawCancel()
-      return { ok: true, message: '已取消轴线命令' }
+      return { ok: true, message: t('struct.auto.6d66ed0afd') }
     }
     return { ok: true }
   }
 
   const provider = {
     id: STRUCT_COMMAND_PROVIDER_ID,
-    label: '结构',
+    label: t('struct.auto.7ce9707403'),
     historyContext: STRUCT_COMMAND_HISTORY_CONTEXT,
 
     commands: () => COMMANDS,
@@ -1544,7 +1545,7 @@ export function createStructCommandProvider(options = {}) {
       const { entries, query, keymap, format } = context
       if (!Array.isArray(entries) || entries.length === 0) return null
       if (format === null || typeof format !== 'object') return null
-      const footer = `键位：${keymap} · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消`
+      const footer = t('struct.auto.41f3ad0982', { p0: keymap })
       if (query === '') {
         return format.list(entries, { footer })
       }
@@ -1554,7 +1555,7 @@ export function createStructCommandProvider(options = {}) {
       }
       const matches = format.search(entries, query)
       if (!Array.isArray(matches) || matches.length === 0) {
-        return `没有匹配的命令「${query}」。输入 ? 查看全部命令。`
+        return t('struct.auto.7e5e2ca2e3', { p0: query })
       }
       return format.list(matches, { groups: false, footer })
     },
@@ -1563,17 +1564,17 @@ export function createStructCommandProvider(options = {}) {
       tab: {
         id: STRUCT_COMMAND_DOCK_TAB_ID,
         key: STRUCT_COMMAND_DOCK_TAB_KEY,
-        title: '命令',
+        title: t('struct.auto.eb0cb942f4'),
         icon: '>',
         // AI 助手为 order 5，结果/问题/消息为 30/40/50；10 让「命令」排在 AI 之后第 2 位。
         order: 10,
         focusOnTyping: true,
       },
       layout: 'split',
-      ariaLabel: '命令行',
+      ariaLabel: t('struct.auto.38927df401'),
       label: '>',
       hint: '',
-      placeholder: '输入结构命令，如 AX / AXP / AXA / AXMOVE（? 帮助）',
+      placeholder: t('struct.auto.7b3b6a97e0'),
       completionOnInput: true,
       pick: 'execute',
       chipDataRole: 'command-chip',
@@ -1604,17 +1605,17 @@ export function createStructCommandProvider(options = {}) {
         hint: 'command-input-hint',
         badge: 'command-badge',
       },
-      sidePanel: { title: '提示 / 选项' },
+      sidePanel: { title: t('struct.auto.6c6e0020e0') },
       chips: [
-        { label: '完成', action: 'finish', className: 'bio-cmd-dock-chip' },
-        { label: '取消', action: 'cancel', className: 'bio-cmd-dock-chip' },
+        { label: t('struct.auto.6a18de057c'), action: 'finish', className: 'bio-cmd-dock-chip' },
+        { label: t('struct.auto.d1374e017e'), action: 'cancel', className: 'bio-cmd-dock-chip' },
       ],
       subscribe(nextSink) {
         sink = nextSink
         try {
           nextSink?.append?.(
             'hint',
-            '结构命令栏已就绪：输入 ? 查看命令，或点击右侧快捷命令；Enter 执行，Esc 取消。',
+            t('struct.auto.14c5675e8c'),
           )
         } catch {
           // 忽略挂载前测试替身缺失

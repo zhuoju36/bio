@@ -53,6 +53,7 @@
  *   提示行说明原因，**不静默丢**。
  */
 
+import { t } from './i18n.js'
 import { MISSING_TEXT, formatFar, formatPercent } from './metrics/index.js'
 import { createMetricsLive } from './metrics-live.js'
 import { METRICS_PANEL_ID, createMetricsDashboardPanel } from './metrics-dashboard.js'
@@ -104,19 +105,19 @@ export { METRICS_PANEL_ID, METRICS_STYLE_ID }
 /** 「指标」页签描述；`order: 93` 是 ADR-0067 §4 的产品位次。 */
 export const METRICS_TAB = Object.freeze({
   id: 'metrics',
-  title: () => '指标',
+  title: () => t('metrics.metrics'),
   order: 93,
   empty: {
-    title: () => '暂无可用指标命令',
-    hint: () => '当前宿主没有功能区命令 API；指标看板仍可打开。',
+    title: () => t('metrics.no-metrics-commands-available'),
+    hint: () => t('metrics.this-host-has-no-ribbon-command-api-the-metrics'),
   },
 })
 
 /** 功能区分组（稳定 id；标题是函数，便于将来接 i18n）。 */
 export const METRICS_GROUPS = Object.freeze({
-  dashboard: Object.freeze({ id: 'metrics-dashboard', label: () => '看板' }),
-  compute: Object.freeze({ id: 'metrics-compute', label: () => '核算' }),
-  output: Object.freeze({ id: 'metrics-output', label: () => '比选与导出' }),
+  dashboard: Object.freeze({ id: 'metrics-dashboard', label: () => t('metrics.dashboard') }),
+  compute: Object.freeze({ id: 'metrics-compute', label: () => t('metrics.calculate') }),
+  output: Object.freeze({ id: 'metrics-output', label: () => t('metrics.compare-and-export') }),
 })
 
 /** 命令 id（验收/测试按它取按钮）。 */
@@ -167,12 +168,12 @@ const plugin = {
 
     if (viewport === null) {
       notify(
-        '宿主没有 api.viewport：指标看板会显示「视口未就绪」，无法从网格核算面积与 FAR。',
+        t('metrics.the-host-has-no-api-viewport-the-metrics'),
         'warn',
       )
     } else if (typeof viewport.sceneMesh !== 'function') {
       notify(
-        'api.viewport 没有 sceneMesh()：指标看板会显示「视口未就绪」，无法从网格核算面积与 FAR。',
+        t('metrics.api-viewport-has-no-scenemesh-the-metrics'),
         'warn',
       )
     }
@@ -184,8 +185,8 @@ const plugin = {
       // 没有场地服务不是错误（可以只看建筑指标），但净用地/FAR 会一直是 unbound，
       // 说清楚是"没有服务"而不是"红线没绑"。
       notify(
-        '宿主没有 api.services.subscribe（旧宿主）：收不到 site.context.v1，' +
-          '净用地与 FAR 会显示「未绑定用地红线」。',
+        t('metrics.the-host-has-no-api-services-subscribe-old-host') +
+          t('metrics.so-net-site-area-and-far-show-no-site-boundary'),
         'warn',
       )
     }
@@ -197,7 +198,7 @@ const plugin = {
       if (result === null) {
         return {
           ok: false,
-          reason: `没有可导出的指标结果：${state.reason ?? '指标还没有算过'}`,
+          reason: t('metrics.no-metrics-result-to-export-0', { 0: state.reason ?? t('metrics.metrics-have-not-been-calculated-yet') }),
         }
       }
       // 导出内容与屏幕同一份 result（不重算）；把快照清单一起写进报表。
@@ -232,21 +233,21 @@ const plugin = {
         ),
       )
     } else {
-      notify('宿主没有 api.registerPanel（旧宿主）：「指标看板」面板未注册。', 'warn')
+      notify(t('metrics.the-host-has-no-api-registerpanel-old-host-the'), 'warn')
     }
 
     /** 打开看板（命令共用入口）。 */
     const openDashboard = () => {
       const shell = api.shell
       if (shell === null || typeof shell !== 'object' || typeof shell.openPanel !== 'function') {
-        notify('宿主没有 api.shell.openPanel（旧宿主）：无法打开「指标看板」面板。', 'warn')
+        notify(t('metrics.the-host-has-no-api-shell-openpanel-old-host'), 'warn')
         return
       }
       try {
         shell.openPanel(METRICS_PANEL_ID)
       } catch (error) {
         notify(
-          `打开指标看板失败：${error instanceof Error ? error.message : String(error)}`,
+          t('metrics.failed-to-open-the-metrics-dashboard-0', { 0: error instanceof Error ? error.message : String(error) }),
           'warn',
         )
       }
@@ -257,7 +258,7 @@ const plugin = {
       disposers.push(api.registerRibbonTab(METRICS_TAB))
     } else {
       notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「指标」页签未注册；指标看板面板仍可用。',
+        t('metrics.the-host-has-no-api-registerribbontab-old-host'),
         'warn',
       )
     }
@@ -268,8 +269,8 @@ const plugin = {
         tab: METRICS_TAB.id,
         group: METRICS_GROUPS.dashboard.id,
         groupLabel: METRICS_GROUPS.dashboard.label,
-        title: () => '指标看板',
-        hint: '打开实时指标看板：总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度 / 快照比选',
+        title: () => t('metrics.metrics-dashboard'),
+        hint: t('metrics.open-the-live-metrics-dashboard-total-counted'),
         icon: ICON_DASHBOARD,
         order: 10,
         size: 'small',
@@ -281,8 +282,8 @@ const plugin = {
         group: METRICS_GROUPS.compute.id,
         groupLabel: METRICS_GROUPS.compute.label,
         // M1 §4：命令标题带 KPI 摘要，状态变化时 refreshRibbon() 重算标题。
-        title: () => `立即重算（${kpiSummary(live.getState())}）`,
-        hint: '按当前网格与场地上下文立即重算一次（自动重算另有 300 ms 节流）',
+        title: () => t('metrics.recalculate-now-0', { 0: kpiSummary(live.getState()) }),
+        hint: t('metrics.recalculate-once-from-the-current-mesh-and-site'),
         icon: ICON_RECOMPUTE,
         order: 20,
         size: 'small',
@@ -290,15 +291,15 @@ const plugin = {
           const state = live.recompute()
           const result = state.result
           if (result === null) {
-            notify(`重算完成：${state.reason ?? '没有可核算的结果'}`, 'warn')
+            notify(t('metrics.recalculation-finished-0', { 0: state.reason ?? t('metrics.no-result-to-compute') }), 'warn')
           } else {
-            const far = result.site.far === null ? '未绑定用地' : formatFar(result.site.far)
+            const far = result.site.far === null ? t('metrics.no-site-boundary-bound') : formatFar(result.site.far)
             const density =
-              result.site.density === null ? '未绑定用地' : formatPercent(result.site.density)
+              result.site.density === null ? t('metrics.no-site-boundary-bound') : formatPercent(result.site.density)
             notify(
-              `重算完成：建筑 ${result.totals.buildingCount} 栋，总建面 ${result.totals.grossArea.toFixed(
+              t('metrics.recalculated-0-buildings-total-floor-area-1-m', { 0: result.totals.buildingCount, 1: result.totals.grossArea.toFixed(
                 1,
-              )} m²，计容 ${result.totals.countedArea.toFixed(1)} m²，FAR ${far}，密度 ${density}。`,
+              ), 2: result.totals.countedArea.toFixed(1), 3: far, 4: density }),
               'info',
             )
           }
@@ -310,8 +311,8 @@ const plugin = {
         tab: METRICS_TAB.id,
         group: METRICS_GROUPS.output.id,
         groupLabel: METRICS_GROUPS.output.label,
-        title: () => '导出指标表',
-        hint: '导出经济技术指标表（默认 Markdown，文件名带城市与日期）；CSV / HTML 在「指标看板 → 导出」里选格式',
+        title: () => t('metrics.export-metrics-table'),
+        hint: t('metrics.export-the-economic-technical-metrics-table'),
         icon: ICON_EXPORT,
         order: 30,
         size: 'small',
@@ -319,12 +320,12 @@ const plugin = {
           const outcome = exportReport('markdown')
           if (outcome.ok !== true) {
             // 没有 DOM/Blob（Node/旧宿主）时也说清楚"为什么没有文件"，不假装成功。
-            notify(`导出指标表失败：${outcome.reason}`, 'warn')
+            notify(t('metrics.failed-to-export-the-metrics-table-0', { 0: outcome.reason }), 'warn')
             return
           }
           notify(
-            `已导出 ${outcome.fileName}（Markdown，${outcome.bytes} 字节）；` +
-              'CSV / HTML 在「指标看板 → 导出」里选格式。',
+            t('metrics.exported-0-markdown-1-bytes', { 0: outcome.fileName, 1: outcome.bytes }) +
+              t('metrics.choose-csv-html-under-metrics-dashboard-export'),
             'info',
           )
         },
@@ -335,7 +336,7 @@ const plugin = {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
     } else {
       notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：三条指标命令未注册；面板仍可用。',
+        t('metrics.the-host-has-no-api-registerribboncommand-old'),
         'warn',
       )
     }
@@ -350,7 +351,7 @@ const plugin = {
       for (const tool of tools) disposers.push(api.tools.register(tool))
     } else {
       notify(
-        '宿主没有 api.tools（旧宿主）：metrics.* AI 工具未注册；面板、命令与快照不受影响。',
+        t('metrics.the-host-has-no-api-tools-old-host-metrics-ai'),
         'warn',
       )
     }

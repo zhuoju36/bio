@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 二维制图的**选择服务生产者**（`bio.selection.v1`）。
  *
@@ -25,7 +26,7 @@ const ID_LIMIT = 500
 const ITEM_LIMIT = 50
 
 /** 无选择时的固定文案（契约原文）。 */
-const EMPTY_SUMMARY = '未选中任何对象'
+const EMPTY_SUMMARY = t("cad.selection.no-object-selected")
 
 /**
  * 图元种类 → 中文。
@@ -35,18 +36,18 @@ const EMPTY_SUMMARY = '未选中任何对象'
  * 或外部 DXF 可能保存该 kind，保留映射避免退化成英文原文。
  */
 const KIND_LABELS = Object.freeze({
-  line: '直线',
-  circle: '圆',
-  arc: '圆弧',
-  polyline: '多段线',
-  point: '点',
-  text: '文字',
-  mtext: '多行文字',
-  insert: '块插入',
-  dimension: '标注',
-  viewport: '视口',
-  rectangle: '矩形',
-  other: '其它',
+  line: t("cad.selection.line"),
+  circle: t("cad.commands.circle"),
+  arc: t("cad.commands.arc"),
+  polyline: t("cad.commands.polyline"),
+  point: t("cad.commands.point"),
+  text: t("cad.commands.text"),
+  mtext: t("cad.properties.multiline-text"),
+  insert: t("cad.properties.block-insert"),
+  dimension: t("cad.commands.dimension"),
+  viewport: t("cad.commands.viewport"),
+  rectangle: t("cad.commands.rectangle"),
+  other: t("cad.properties.other"),
 })
 
 /**
@@ -140,15 +141,15 @@ function readBody(getEditor) {
   const count = ids.length
   if (count === 0) return { ...emptyBody(), count }
 
-  const shown = labels.slice(0, 3).join('、')
-  const suffix = count > 3 ? `等 ${count} 个` : ''
+  const shown = labels.slice(0, 3).join(t('cad.list.separator'))
+  const suffix = count > 3 ? t("cad.selection.p0-more", { p0: String(count) }) : ''
   return {
     domain: SELECTION_DOMAIN,
     count,
     ids,
     items,
     faces: [],
-    summary: `已选中 ${count} 个图元：${shown}${suffix}`,
+    summary: t("cad.selection.p0-entities-selected-p1p2", { p0: String(count), p1: String(shown), p2: String(suffix) }),
     ...(selected.length > ID_LIMIT ? { truncated: true } : {}),
   }
 }
@@ -225,7 +226,7 @@ export function createSelectionService(options = {}) {
   /** 订阅选择变化；返回退订（幂等）。 */
   function subscribe(listener) {
     if (typeof listener !== 'function') {
-      throw new TypeError('bio.selection.v1 subscribe(listener) 需要函数')
+      throw new TypeError(t("cad.selection.bio-selection-v1-subscribe-listener-requires-fun"))
     }
     listeners.add(listener)
     return () => {

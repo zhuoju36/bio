@@ -12786,6 +12786,9 @@ function validateProjectDocumentV8Core(
     const rawLinkPropertyId: unknown = member['linkPropertyId']
     const rawLinkAxes: unknown = member['linkAxes']
     const rawLinkGround: unknown = member['linkGround']
+    // `stiffness` 已从 DocumentMemberV8 契约移除；校验器仍要从外部 JSON 读取它，
+    // 以便对旧文档明确报错，而不是落入"未知字段"或静默忽略。
+    const rawStiffness: unknown = (member as unknown as Record<string, unknown>)['stiffness']
     if (kind !== 'link') {
       if (rawLinkPropertyId !== undefined) {
         add(
@@ -12809,6 +12812,15 @@ function validateProjectDocumentV8Core(
         add(
           'member-link-ground-not-applicable',
           `${label} 带了 linkGround=${describeValue(rawLinkGround)}，但只有 link 构件有落地（j 端接地）语义。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      if (rawStiffness !== undefined) {
+        add(
+          'member-link-stiffness-not-applicable',
+          `${label} 带了 stiffness，但当前 v10 只有 link 可以引用 Link 属性，` +
+            '连接不能再内联六刚度；请改用 linkPropertyId 引用 linkProperties。',
           'error',
           typeof id === 'number' ? id : undefined,
         )
@@ -12859,6 +12871,14 @@ function validateProjectDocumentV8Core(
             typeof id === 'number' ? id : undefined,
           )
         }
+      } else {
+        add(
+          'member-link-property-required',
+          `${label} 缺少 linkPropertyId：v10 的 link 必须引用 linkProperties 中的连接属性，` +
+            '不再接受内联六刚度 stiffness。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
       }
       checkLinkLocalAxes(
         rawLinkAxes,
@@ -12866,14 +12886,12 @@ function validateProjectDocumentV8Core(
         typeof id === 'number' ? id : undefined,
         add,
       )
-      // 契约 §1 第 4 条：linkPropertyId 与旧 stiffness 并存时以 linkPropertyId 为准，
-      // 忽略 stiffness 并给 warning（不升 error，保持旧构造 / 测试可迁移）。
-      if (rawLinkPropertyId !== undefined && member['stiffness'] !== undefined) {
+      if (rawStiffness !== undefined) {
         add(
-          'member-link-property-stiffness-ignored',
-          `${label} 同时给了 linkPropertyId 与 stiffness：以 linkPropertyId 为准，` +
-            'stiffness 将被忽略（规范写盘只保留 linkPropertyId + linkProperties）。',
-          'warning',
+          'member-link-stiffness-not-applicable',
+          `${label} 带了内联六刚度 stiffness：v10 的 link 必须引用 linkProperties，` +
+            '成员级 stiffness 已移除；请删除该字段，把六分量写入一条线性连接属性并通过 linkPropertyId 引用。',
+          'error',
           typeof id === 'number' ? id : undefined,
         )
       }
@@ -12983,41 +13001,6 @@ function validateProjectDocumentV8Core(
             'error',
             typeof id === 'number' ? id : undefined,
           )
-        }
-      }
-      if (kind === 'link') {
-        const hasLinkPropertyId = member['linkPropertyId'] !== undefined
-        const stiffness: unknown = member['stiffness']
-        if (!hasLinkPropertyId) {
-          if (!isSpringVector(stiffness)) {
-            add(
-              'member-stiffness-invalid',
-              `${label} 既没有 linkPropertyId，也没有合法的 6 分量刚度 stiffness（N/m、N·m/rad）；` +
-                'v10 的 link 必须有 linkPropertyId（引用 linkProperties）' +
-                '或 6 个有限非负对角刚度的兼容简写，否则它既不是弹簧也不是构件。',
-              'error',
-              typeof id === 'number' ? id : undefined,
-            )
-          } else {
-            const values = stiffness as readonly number[]
-            if (values.some((component) => component < 0)) {
-              add(
-                'member-stiffness-negative',
-                `${label} 的 stiffness 含负分量（${values.join(', ')}）：负刚度会让结构自激失稳，` +
-                  '不能当作"很软的弹簧"放过。请改成非负刚度。',
-                'error',
-                typeof id === 'number' ? id : undefined,
-              )
-            } else if (values.every((component) => component === 0)) {
-              add(
-                'member-stiffness-all-zero',
-                `${label} 的 stiffness 六个分量全为 0：等于建了一条什么都不连接的 Link。` +
-                  '请至少给一个方向非零刚度，或改用 linkPropertyId 引用 Link 属性。',
-                'error',
-                typeof id === 'number' ? id : undefined,
-              )
-            }
-          }
         }
       }
     }

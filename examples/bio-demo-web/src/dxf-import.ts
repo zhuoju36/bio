@@ -35,6 +35,7 @@
 import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import {
+  LINK_DOFS,
   allocateEntityId,
   FORMAT_VERSION,
   nodeKey,
@@ -44,9 +45,9 @@ import type {
   DocumentIssue,
   DocumentRegistries,
   Joint,
+  LinkPropertyDef,
   Point3,
   ProjectDocumentV8,
-  SixDof,
 } from '@building-in-one/bio-struct-analysis'
 import { DxfRulesError, planDxfImport } from '@building-in-one/bio-struct-from-draft'
 import type { DxfImportPlan, DxfImportRules } from '@building-in-one/bio-struct-from-draft'
@@ -473,7 +474,7 @@ export function jointStatsOfPlan(
   document: ProjectDocumentV8,
 ): DxfJointStats {
   const existing = new Set(document.joints.map((joint) => nodeKey(joint.coords)))
-  const specs = plannedSpecs(plan)
+  const specs = plannedSpecs(plan, plannedLinkProperties(plan, document).idByLinkIndex)
   const seen = new Set<string>()
   let created = 0
   let total = 0
@@ -534,8 +535,72 @@ interface PlannedMemberV7 {
   readonly points: readonly Point3[]
 }
 
+/** DXF 导入时为计划内 Link 物化的 linear 属性（v10 文档的 Link 只认 linkPropertyId）。 */
+interface PlannedLinkProperties {
+  readonly properties: readonly LinkPropertyDef[]
+  /** 与 `plan.links` 同序的 linkPropertyId。 */
+  readonly idByLinkIndex: readonly string[]
+}
+
+/**
+ * 把 DXF 规则的六刚度转换成 v10 的 Link 属性引用。
+ *
+ * DXF 图层规则的 `stiffness` 是外部导入配置，不是 v10 文档里的 Link 内联字段；
+ * 当前 v10 的 Link 必须通过 `linkPropertyId` 引用 `linkProperties`。所以在写入
+ * 前按「图层 + 刚度向量」去重，物化一条 linear 属性（六个方向写有效刚度），
+ * 同一批 Link 共用它。这样 DXF 弹簧图层导入后仍是确定的本构，候选校验和
+ * 撤销事务也只需要处理真正的 v10 文档形状。
+ */
+function plannedLinkProperties(plan: DxfImportPlan, document: ProjectDocumentV8): PlannedLinkProperties {
+  const existing: readonly LinkPropertyDef[] = Array.isArray(document.linkProperties)
+    ? document.linkProperties
+    : []
+  const usedIds = new Set(existing.map((property) => property.id))
+  const usedNames = new Set(existing.map((property) => property.name))
+  let nextNumber = 1
+  for (const property of existing) {
+    const match = /^linkprop-(\d+)$/u.exec(property.id)
+    if (match === null) continue
+    const value = Number(match[1])
+    if (Number.isSafeInteger(value)) nextNumber = Math.max(nextNumber, value + 1)
+  }
+  const byLayerStiffness = new Map<string, string>()
+  const properties: LinkPropertyDef[] = []
+  const idByLinkIndex: string[] = []
+  for (const link of plan.links) {
+    const key = JSON.stringify([link.layer, link.stiffness])
+    let propertyId = byLayerStiffness.get(key)
+    if (propertyId === undefined) {
+      do {
+        propertyId = `linkprop-${String(nextNumber)}`
+        nextNumber += 1
+      } while (usedIds.has(propertyId))
+      usedIds.add(propertyId)
+      const baseName = `DXF ${link.layer} 连接`
+      let name = baseName
+      let suffix = 2
+      while (usedNames.has(name)) {
+        name = `${baseName} ${String(suffix)}`
+        suffix += 1
+      }
+      usedNames.add(name)
+      const directions: LinkPropertyDef['directions'] = {}
+      for (const [index, dof] of LINK_DOFS.entries()) {
+        directions[dof] = { effectiveStiffness: link.stiffness[index] ?? 0 }
+      }
+      properties.push({ id: propertyId, name, type: 'linear', directions })
+      byLayerStiffness.set(key, propertyId)
+    }
+    idByLinkIndex.push(propertyId)
+  }
+  return { properties, idByLinkIndex }
+}
+
 /** 把导入计划拆成 v7 成员规格（几何仍是坐标；joint 是持久身份，写入时才定）。 */
-function plannedSpecs(plan: DxfImportPlan): {
+function plannedSpecs(
+  plan: DxfImportPlan,
+  linkPropertyIds: readonly string[],
+): {
   readonly frames: readonly PlannedMemberV7[]
   readonly faces: readonly PlannedMemberV7[]
   readonly links: readonly PlannedMemberV7[]
@@ -567,21 +632,20 @@ function plannedSpecs(plan: DxfImportPlan): {
         points: corners,
       }
     }),
-    links: plan.links.map((link) => ({
-      base: {
-        kind: 'link' as const,
-        name: link.name,
-        stiffness: [
-          link.stiffness[0],
-          link.stiffness[1],
-          link.stiffness[2],
-          link.stiffness[3],
-          link.stiffness[4],
-          link.stiffness[5],
-        ] as SixDof,
-      },
-      points: [asPoint(link.positions[0]), asPoint(link.positions[1])],
-    })),
+    links: plan.links.map((link, index) => {
+      const linkPropertyId = linkPropertyIds[index]
+      if (linkPropertyId === undefined) {
+        throw new Error('DXF 导入的内部错误：计划内的 Link 没有对应的 Link 属性；请报告。')
+      }
+      return {
+        base: {
+          kind: 'link' as const,
+          name: link.name,
+          linkPropertyId,
+        },
+        points: [asPoint(link.positions[0]), asPoint(link.positions[1])],
+      }
+    }),
   }
 }
 
@@ -629,6 +693,7 @@ function definitionsV7(
 function candidateDocument(
   document: ProjectDocumentV8,
   plan: DxfImportPlan,
+  linkProperties: PlannedLinkProperties,
 ):
   | {
       readonly ok: true
@@ -642,7 +707,7 @@ function candidateDocument(
   const linkIds: number[] = []
   const faceIds: number[] = []
   try {
-    const specs = plannedSpecs(plan)
+    const specs = plannedSpecs(plan, linkProperties.idByLinkIndex)
     const resolver = jointResolverV7(document)
     let cursor: Pick<ProjectDocumentV8, 'nextId'> = { nextId: document.nextId }
     const members = [...document.members]
@@ -672,6 +737,14 @@ function candidateDocument(
         nextJointId: resolver.nextJointId(),
         joints: resolver.joints,
         members,
+        ...(linkProperties.properties.length === 0
+          ? {}
+          : {
+              linkProperties: [
+                ...(Array.isArray(document.linkProperties) ? document.linkProperties : []),
+                ...linkProperties.properties,
+              ],
+            }),
       },
       memberIds,
       linkIds,
@@ -845,7 +918,8 @@ export async function dxfImportRequest(
     )
   }
 
-  const candidate = candidateDocument(fresh, plan)
+  const linkProperties = plannedLinkProperties(plan, fresh)
+  const candidate = candidateDocument(fresh, plan, linkProperties)
   if (!candidate.ok) {
     return failureResponse(422, 'dxf-id-allocation-failed', candidate.message, 'document')
   }
@@ -881,7 +955,7 @@ export async function dxfImportRequest(
   // 面也是构件（`kind: 'surface'`）、连接是 `kind: 'link'` 的构件：
   // "面 + 框架 + 连接"仍是一次事务、一步撤销。几何先按坐标建点（snap 复用），
   // 再一次性写入 v7 构件定义。
-  const specs = plannedSpecs(plan)
+  const specs = plannedSpecs(plan, linkProperties.idByLinkIndex)
   const allPoints: Point3[] = []
   const pointKeys = new Set<string>()
   for (const spec of [...specs.frames, ...specs.faces, ...specs.links]) {
@@ -902,6 +976,11 @@ export async function dxfImportRequest(
       store.transaction(
         `导入 DXF（${plan.frames.length} 构件 / ${plan.links.length} 连接 / ${plan.faces.length} 面）`,
         (tx) => {
+          // Link 属性与 Link 构件必须在同一条事务里：导入是一步撤销，
+          // 且 Link 写入时属性引用必须已经存在。
+          for (const property of linkProperties.properties) {
+            tx.addLinkProperty(property)
+          }
           const created = tx.addJoints(allPoints)
           const byKey = new Map(
             created.map((joint) => [nodeKey(joint.coords), joint.id] as const),

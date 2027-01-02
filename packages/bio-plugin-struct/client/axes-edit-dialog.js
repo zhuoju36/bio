@@ -1054,7 +1054,7 @@ export function openAxesEditDialog(api, options = {}) {
       }
       if (Array.isArray(segment.domain)) {
         parts.push(
-          `域 [${formatNumber(segment.domain[0])}, ${formatNumber(segment.domain[1])}]`,
+          t('struct.auto.2cb8624cb8', { p0: formatNumber(segment.domain[0]), p1: formatNumber(segment.domain[1]) }),
         )
       }
       const summary = element(doc, 'span', 'bio-axes-edit-segment-label', parts.join(' · '))
@@ -1350,7 +1350,7 @@ export function openAxesEditDialog(api, options = {}) {
   const save = async () => {
     if (state.busy) return
     if (isLocked()) {
-      const message = t('struct.viewport.locked') ?? '模型已锁定：请先解锁后再修改。'
+      const message = t('struct.viewport.locked') ?? t('struct.auto.b4fd352191')
       setStatus(message, 'warn')
       setError(message)
       return
@@ -1428,7 +1428,7 @@ export function openAxesEditDialog(api, options = {}) {
   const remove = async () => {
     if (state.busy) return
     if (isLocked()) {
-      const message = t('struct.viewport.locked') ?? '模型已锁定：请先解锁后再修改。'
+      const message = t('struct.viewport.locked') ?? t('struct.auto.b4fd352191')
       setStatus(message, 'warn')
       setError(message)
       return

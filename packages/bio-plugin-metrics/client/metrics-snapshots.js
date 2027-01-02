@@ -33,6 +33,7 @@
  * storage 即可跑同一份实现。
  */
 
+import { t } from './i18n.js'
 /** 默认存储键（带版本号：将来结构变了可以并存而不是读坏旧值）。 */
 export const SNAPSHOT_STORAGE_KEY = 'bio.metrics.snapshots.v1'
 
@@ -89,12 +90,12 @@ function resolveStorage(options) {
       }
       return {
         storage: null,
-        reason: '注入的 storage 不是 Storage 形状（需要 getItem / setItem 两个方法）。',
+        reason: t('metrics.the-injected-storage-is-not-storage-shaped'),
       }
     }
     return {
       storage: null,
-      reason: `注入的 storage 不是对象（实际 ${typeof storage}）。`,
+      reason: t('metrics.the-injected-storage-is-not-an-object-got-0', { 0: typeof storage }),
     }
   }
   const storage = defaultStorage()
@@ -102,8 +103,8 @@ function resolveStorage(options) {
   return {
     storage: null,
     reason:
-      '当前环境没有可用的 localStorage：指标快照只存在浏览器本地，' +
-      '不会写进文档；没有 storage 时不假装保存成功。',
+      t('metrics.localstorage-is-unavailable-in-this-environment') +
+      t('metrics.never-in-the-document-without-storage-saving'),
   }
 }
 
@@ -157,7 +158,7 @@ export function snapshotFromResult(result, options = {}) {
         },
       },
       byUseType: byUseType.filter(isRecord).map((group) => ({
-        useType: typeof group.useType === 'string' ? group.useType : '未分类',
+        useType: typeof group.useType === 'string' ? group.useType : t('metrics.uncategorized'),
         grossArea: finiteOrNull(group.grossArea),
         countedArea: finiteOrNull(group.countedArea),
         share: finiteOrNull(group.share),
@@ -218,7 +219,7 @@ export function snapshotLabel(snapshot) {
   if (isRecord(snapshot) && typeof snapshot.label === 'string' && snapshot.label.trim() !== '') {
     return snapshot.label.trim()
   }
-  return '（未命名）'
+  return t('metrics.unnamed')
 }
 
 /**
@@ -270,7 +271,7 @@ export function createSnapshotStore(options = {}) {
     try {
       raw = storage.getItem(key)
     } catch (error) {
-      loadError = `读取快照存储失败：${messageOf(error)}`
+      loadError = t('metrics.failed-to-read-snapshot-storage-0', { 0: messageOf(error) })
       return { ...empty, loadError }
     }
     if (raw === null || raw === undefined || raw === '') {
@@ -278,7 +279,7 @@ export function createSnapshotStore(options = {}) {
       return empty
     }
     if (typeof raw !== 'string') {
-      loadError = `快照存储内容不是字符串（实际 ${typeof raw}），已按空清单处理。`
+      loadError = t('metrics.snapshot-storage-content-is-not-a-string-got-0', { 0: typeof raw })
       return { ...empty, loadError }
     }
     let parsed
@@ -286,12 +287,12 @@ export function createSnapshotStore(options = {}) {
       parsed = JSON.parse(raw)
     } catch (error) {
       loadError =
-        `快照存储内容不是合法 JSON（${messageOf(error)}）：已恢复为空清单，` +
-        '原数据无法恢复（不会被当成保存成功）。'
+        t('metrics.snapshot-storage-content-is-not-valid-json-0', { 0: messageOf(error) }) +
+        t('metrics.the-original-data-cannot-be-recovered-this-is')
       return { ...empty, loadError }
     }
     if (!Array.isArray(parsed)) {
-      loadError = '快照存储内容不是数组：已恢复为空清单，原数据无法恢复。'
+      loadError = t('metrics.snapshot-storage-content-is-not-an-array-reset')
       return { ...empty, loadError }
     }
 
@@ -301,9 +302,9 @@ export function createSnapshotStore(options = {}) {
     const snapshots = sorted.slice(0, MAX_SNAPSHOT_COUNT)
     const trimmed = sorted.length - snapshots.length
     const notes = []
-    if (invalidCount > 0) notes.push(`${invalidCount} 条结构非法被丢弃`)
-    if (trimmed > 0) notes.push(`${trimmed} 条超出上限 ${MAX_SNAPSHOT_COUNT} 被丢弃`)
-    loadError = notes.length === 0 ? null : `快照存储里有${notes.join('、')}：原数据不完整。`
+    if (invalidCount > 0) notes.push(t('metrics.0-entries-with-invalid-structure-were-dropped', { 0: invalidCount }))
+    if (trimmed > 0) notes.push(t('metrics.0-entries-above-the-limit-of-1-were-dropped', { 0: trimmed, 1: MAX_SNAPSHOT_COUNT }))
+    loadError = notes.length === 0 ? null : t('metrics.snapshot-storage-contains-0-the-original-data', { 0: notes.join('、') })
     return { snapshots, dropped: invalidCount + trimmed, loadError }
   }
 
@@ -316,7 +317,7 @@ export function createSnapshotStore(options = {}) {
     } catch (error) {
       return {
         ok: false,
-        reason: `写入快照存储失败（可能额度已满或被浏览器禁用）：${messageOf(error)}`,
+        reason: t('metrics.failed-to-write-snapshot-storage-quota-may-be', { 0: messageOf(error) }),
       }
     }
   }
@@ -327,7 +328,7 @@ export function createSnapshotStore(options = {}) {
       const trimmed = label.trim().slice(0, SNAPSHOT_LABEL_MAX_LENGTH)
       if (trimmed !== '') return trimmed
     }
-    return `方案 ${list.length + 1}`
+    return t('metrics.option-0', { 0: list.length + 1 })
   }
 
   function list() {
@@ -362,8 +363,8 @@ export function createSnapshotStore(options = {}) {
       return {
         ok: false,
         reason:
-          '没有可保存的指标结果：result 必须是引擎的 {ok:true, totals, site, byUseType} 结果' +
-          '（快照只存数字，不存网格/几何）。',
+          t('metrics.no-metrics-result-to-save-result-must-be-the') +
+          t('metrics.snapshots-store-numbers-only-not-meshes-geometry'),
       }
     }
     const evicted = base.length >= MAX_SNAPSHOT_COUNT ? (base[base.length - 1]?.id ?? null) : null

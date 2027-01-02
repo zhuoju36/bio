@@ -80,6 +80,7 @@
  * 会失去意义。当前选择、悬停等会话状态同样不置脏。
  */
 
+import { t } from './i18n.js'
 import { createBimClashClient, createBimProjectClient, createIfcClient } from './bim-api.js'
 import { createBimStore } from './bim-store.js'
 import { normalizeTriangleBudget } from './performance-policy.js'
@@ -108,7 +109,7 @@ export const BIM_PROJECT_KIND = 'bim-project'
 export const BIM_PROJECT_VERSION = 1
 
 /** 未命名项目的显示名。 */
-export const DEFAULT_PROJECT_NAME = '未命名项目'
+export const DEFAULT_PROJECT_NAME = t("bim.untitled-project")
 
 /** 链接专业枚举（与宿主 `IFC_LINK_DISCIPLINES` 一致）。 */
 export const BIM_DISCIPLINES = Object.freeze(['arch', 'struct', 'mep', 'site', 'other'])
@@ -241,7 +242,7 @@ function readVector3(value) {
 function readClash(value, index, problems = null) {
   const at = `view.clashes[${index}]`
   if (!isPlainObject(value)) {
-    if (problems !== null) problem(problems, at, '碰撞结果必须是 JSON 对象。')
+    if (problems !== null) problem(problems, at, t("bim.a-clash-result-must-be-a-json-object"))
     return null
   }
   const readId = (key) => {
@@ -259,7 +260,7 @@ function readClash(value, index, problems = null) {
     kind === null || point === null
   ) {
     if (problems !== null) {
-      problem(problems, at, '碰撞结果需要 linkA/linkB/elementA/elementB/kind（hard/clearance）/point。')
+      problem(problems, at, t("bim.a-clash-result-requires-linka-linkb-elementa"))
     }
     return null
   }
@@ -325,13 +326,13 @@ function normalizeClashStats(raw) {
 function readLink(value, index, problems) {
   const at = `links[${index}]`
   if (!isPlainObject(value)) {
-    problem(problems, at, '链接必须是 JSON 对象。')
+    problem(problems, at, t("bim.a-link-must-be-a-json-object"))
     return null
   }
   const readString = (key, required = true) => {
     const raw = value[key]
     if (typeof raw !== 'string' || raw.trim() === '') {
-      if (required) problem(problems, `${at}.${key}`, `${key} 必须是非空字符串。`)
+      if (required) problem(problems, `${at}.${key}`, t("bim.0-must-be-a-non-empty-string", { 0: key }))
       return undefined
     }
     return raw.trim()
@@ -341,13 +342,13 @@ function readLink(value, index, problems) {
   const displayName = readString('displayName')
   const discipline = typeof value.discipline === 'string' ? value.discipline.trim() : ''
   if (discipline !== '' && !BIM_DISCIPLINES.includes(discipline)) {
-    problem(problems, `${at}.discipline`, `专业只能是 ${BIM_DISCIPLINES.join(' / ')}（实际 ${discipline}）。`)
+    problem(problems, `${at}.discipline`, t("bim.the-discipline-must-be-one-of-0-got-1", { 0: BIM_DISCIPLINES.join(' / '), 1: discipline }))
   }
   const optionalNumber = (key) => {
     if (value[key] === undefined) return undefined
     const number = Number(value[key])
     if (!Number.isFinite(number) || number < 0) {
-      problem(problems, `${at}.${key}`, `${key} 必须是非负数。`)
+      problem(problems, `${at}.${key}`, t("bim.0-must-be-a-non-negative-number", { 0: key }))
       return undefined
     }
     return number
@@ -357,7 +358,7 @@ function readLink(value, index, problems) {
   let sha256
   if (value.sha256 !== undefined) {
     if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.sha256)) {
-      problem(problems, `${at}.sha256`, 'sha256 必须是 64 位十六进制字符串。')
+      problem(problems, `${at}.sha256`, t("bim.sha256-must-be-a-64-character-hexadecimal-string"))
     } else {
       sha256 = value.sha256.toLowerCase()
     }
@@ -388,17 +389,17 @@ function readLink(value, index, problems) {
 function readView(raw, problems) {
   if (raw === undefined || raw === null) return emptyProjectView()
   if (!isPlainObject(raw)) {
-    problem(problems, 'view', 'view 必须是 JSON 对象。')
+    problem(problems, 'view', t("bim.view-must-be-a-json-object"))
     return emptyProjectView()
   }
   const hiddenLinks = []
   if (raw.hiddenLinks !== undefined) {
     if (!Array.isArray(raw.hiddenLinks)) {
-      problem(problems, 'view.hiddenLinks', 'hiddenLinks 必须是数组。')
+      problem(problems, 'view.hiddenLinks', t("bim.hiddenlinks-must-be-an-array"))
     } else {
       for (const id of raw.hiddenLinks) {
         if (typeof id === 'string' && id !== '') hiddenLinks.push(id)
-        else problem(problems, 'view.hiddenLinks', '链接 id 必须是字符串。')
+        else problem(problems, 'view.hiddenLinks', t("bim.a-link-id-must-be-a-string"))
       }
     }
   }
@@ -406,7 +407,7 @@ function readView(raw, problems) {
   const hiddenElements = []
   if (raw.hiddenElements !== undefined) {
     if (!Array.isArray(raw.hiddenElements)) {
-      problem(problems, 'view.hiddenElements', 'hiddenElements 必须是数组。')
+      problem(problems, 'view.hiddenElements', t("bim.hiddenelements-must-be-an-array"))
     } else {
       raw.hiddenElements.forEach((item, index) => {
         if (
@@ -421,7 +422,7 @@ function readView(raw, problems) {
           problem(
             problems,
             `view.hiddenElements[${index}]`,
-            '隐藏项需要非空的 linkId / elementId。',
+            t("bim.a-hidden-item-needs-non-empty-linkid-elementid"),
           )
         }
       })
@@ -440,18 +441,18 @@ function readView(raw, problems) {
     ) {
       isolatedElement = { linkId: item.linkId, elementId: item.elementId }
     } else {
-      problem(problems, 'view.isolatedElement', '隔离项需要非空的 linkId / elementId。')
+      problem(problems, 'view.isolatedElement', t("bim.an-isolated-item-needs-non-empty-linkid"))
     }
   }
 
   const storeyFilters = {}
   if (raw.storeyFilters !== undefined) {
     if (!isPlainObject(raw.storeyFilters)) {
-      problem(problems, 'view.storeyFilters', 'storeyFilters 必须是对象（linkId → 过滤）。')
+      problem(problems, 'view.storeyFilters', t("bim.storeyfilters-must-be-an-object-linkid-filter"))
     } else {
       for (const [linkId, filter] of Object.entries(raw.storeyFilters)) {
         if (!isPlainObject(filter)) {
-          problem(problems, `view.storeyFilters.${linkId}`, '楼层过滤必须是 JSON 对象。')
+          problem(problems, `view.storeyFilters.${linkId}`, t("bim.a-storey-filter-must-be-a-json-object"))
           continue
         }
         const hiddenStoreys = []
@@ -460,12 +461,12 @@ function readView(raw, problems) {
             problem(
               problems,
               `view.storeyFilters.${linkId}.hiddenStoreys`,
-              'hiddenStoreys 必须是数组。',
+              t("bim.hiddenstoreys-must-be-an-array"),
             )
           } else {
             for (const id of filter.hiddenStoreys) {
               if (typeof id === 'string' && id !== '') hiddenStoreys.push(id)
-              else problem(problems, `view.storeyFilters.${linkId}.hiddenStoreys`, '楼层 id 必须是字符串。')
+              else problem(problems, `view.storeyFilters.${linkId}.hiddenStoreys`, t("bim.a-storey-id-must-be-a-string"))
             }
           }
         }
@@ -495,7 +496,7 @@ function readView(raw, problems) {
     const position = readVector3(raw.camera?.position)
     const target = readVector3(raw.camera?.target)
     if (position === null || target === null) {
-      problem(problems, 'view.camera', 'camera 需要 position / target 各 3 个有限数。')
+      problem(problems, 'view.camera', t("bim.camera-needs-position-and-target-each-three"))
     } else {
       camera = { position, target }
     }
@@ -506,11 +507,11 @@ function readView(raw, problems) {
   const linkTransforms = {}
   if (raw.linkTransforms !== undefined) {
     if (!isPlainObject(raw.linkTransforms)) {
-      problem(problems, 'view.linkTransforms', 'linkTransforms 必须是对象（linkId → 变换）。')
+      problem(problems, 'view.linkTransforms', t("bim.linktransforms-must-be-an-object-linkid"))
     } else {
       for (const [linkId, value] of Object.entries(raw.linkTransforms)) {
         if (typeof linkId !== 'string' || linkId === '') {
-          problem(problems, 'view.linkTransforms', '链接 id 必须是非空字符串。')
+          problem(problems, 'view.linkTransforms', t("bim.a-link-id-must-be-a-non-empty-string"))
           continue
         }
         const parsed = normalizeLinkTransform(value)
@@ -529,7 +530,7 @@ function readView(raw, problems) {
   const clashes = []
   if (raw.clashes !== undefined) {
     if (!Array.isArray(raw.clashes)) {
-      problem(problems, 'view.clashes', 'clashes 必须是数组。')
+      problem(problems, 'view.clashes', t("bim.clashes-must-be-an-array"))
     } else {
       raw.clashes.forEach((item, index) => {
         const clash = readClash(item, index)
@@ -562,22 +563,22 @@ function readView(raw, problems) {
 export function normalizeProjectDoc(value) {
   const problems = []
   if (!isPlainObject(value)) {
-    return { ok: false, problems: [{ path: '', message: '项目文档必须是 JSON 对象。' }] }
+    return { ok: false, problems: [{ path: '', message: t("bim.a-project-file-must-be-a-json-object") }] }
   }
   if (value.kind !== BIM_PROJECT_KIND) {
-    problems.push({ path: 'kind', message: `kind 必须是 "${BIM_PROJECT_KIND}"。` })
+    problems.push({ path: 'kind', message: t("bim.kind-must-be-0", { 0: BIM_PROJECT_KIND }) })
   }
   if (value.version !== BIM_PROJECT_VERSION) {
-    problems.push({ path: 'version', message: `version 必须是 ${BIM_PROJECT_VERSION}。` })
+    problems.push({ path: 'version', message: t("bim.version-must-be-0", { 0: BIM_PROJECT_VERSION }) })
   }
   let name = DEFAULT_PROJECT_NAME
   if (value.name !== undefined) {
-    if (typeof value.name !== 'string') problem(problems, 'name', 'name 必须是字符串。')
+    if (typeof value.name !== 'string') problem(problems, 'name', t("bim.name-must-be-a-string"))
     else if (value.name.trim() !== '') name = value.name.trim()
   }
   const links = []
   if (!Array.isArray(value.links)) {
-    problem(problems, 'links', 'links 必须是数组。')
+    problem(problems, 'links', t("bim.links-must-be-an-array"))
   } else {
     value.links.forEach((item, index) => {
       const link = readLink(item, index, problems)
@@ -586,7 +587,7 @@ export function normalizeProjectDoc(value) {
     const seenPaths = new Set()
     for (const link of links) {
       if (seenPaths.has(link.path)) {
-        problem(problems, 'links', `同一路径不能重复：${link.path}`)
+        problem(problems, 'links', t("bim.duplicate-path-not-allowed-0", { 0: link.path }))
       }
       seenPaths.add(link.path)
     }
@@ -948,7 +949,7 @@ export function createProjectStore(options = {}) {
     if (view.colorByProperty !== null && view.colorByProperty !== undefined) {
       const result = await store.applyPropertyColor(view.colorByProperty)
       if (result?.ok === false && result.error?.code !== 'cancelled') {
-        notify(`恢复按属性着色失败：${result.error?.message ?? '未知原因'}。`, 'warn')
+        notify(t("bim.failed-to-restore-coloring-by-ifc-type-0", { 0: result.error?.message ?? t('bim.unknown-reason') }), 'warn')
       }
     }
   }
@@ -981,7 +982,7 @@ export function createProjectStore(options = {}) {
   async function importLink(path, meta = {}) {
     const text = typeof path === 'string' ? path.trim() : ''
     if (text === '') {
-      notify('导入 IFC 需要文件路径。', 'warn')
+      notify(t("bim.importing-an-ifc-needs-a-file-path"), 'warn')
       return { added: false, link: null }
     }
     commit({ importing: true })
@@ -1004,7 +1005,7 @@ export function createProjectStore(options = {}) {
    */
   async function importLinkSource(source, meta = {}) {
     if (source === null || typeof source !== 'object') {
-      notify('导入 IFC 需要文件。', 'warn')
+      notify(t("bim.importing-an-ifc-needs-a-file"), 'warn')
       return { added: false, link: null }
     }
     commit({ importing: true })
@@ -1018,7 +1019,7 @@ export function createProjectStore(options = {}) {
         link = record?.link ?? record
       } catch (error) {
         const info = errorOf(error)
-        notify(`导入 IFC 失败：${info.message}`, 'error')
+        notify(t("bim.ifc-import-failed-0", { 0: info.message }), 'error')
         return { added: false, link: null, error: info }
       }
       return finishImport(link, meta)
@@ -1042,7 +1043,7 @@ export function createProjectStore(options = {}) {
       }
     } catch (error) {
       const info = errorOf(error)
-      notify(`导入 IFC 失败：${info.message}`, 'error')
+      notify(t("bim.ifc-import-failed-0", { 0: info.message }), 'error')
       return { added: false, link: null, error: info }
     }
     return finishImport(link, meta)
@@ -1051,7 +1052,7 @@ export function createProjectStore(options = {}) {
   /** 导入后半段：校验记录、按本次填写的显示名/专业覆盖、挂到项目。 */
   async function finishImport(link, meta) {
     if (link === null || typeof link !== 'object' || typeof link.id !== 'string') {
-      notify('导入 IFC 失败：服务端没有返回链接记录。', 'error')
+      notify(t("bim.ifc-import-failed-the-server-returned-no-link"), 'error')
       return { added: false, link: null }
     }
     // 显示名/专业以用户这次填写的为准（宿主记录只有默认 basename）。
@@ -1065,13 +1066,13 @@ export function createProjectStore(options = {}) {
         : link.discipline
     const existing = links.get(link.id)
     if (existing !== undefined) {
-      notify(`「${existing.meta.displayName}」已经在项目里，未重复导入。`, 'info')
+      notify(t("bim.0-is-already-in-the-project-and-was-not", { 0: existing.meta.displayName }), 'info')
       return { added: false, link: existing.meta }
     }
     const entry = await attachRecord({ ...link, displayName, discipline })
     markDirty()
     commit()
-    notify(`已导入「${entry.meta.displayName}」。`, 'info')
+    notify(t("bim.imported-0", { 0: entry.meta.displayName }), 'info')
     return { added: true, link: entry.meta }
   }
 
@@ -1088,14 +1089,14 @@ export function createProjectStore(options = {}) {
       await ifcClient.removeLink(linkId)
     } catch (error) {
       const info = errorOf(error)
-      notify(`卸载「${entry.meta.displayName}」失败：${info.message}`, 'error')
+      notify(t("bim.failed-to-unload-0-1", { 0: entry.meta.displayName, 1: info.message }), 'error')
       return false
     }
     const name = entry.meta.displayName
     releaseEntry(entry)
     markDirty()
     commit()
-    notify(`已卸载「${name}」。`, 'info')
+    notify(t("bim.unloaded-0", { 0: name }), 'info')
     return true
   }
 
@@ -1183,7 +1184,7 @@ export function createProjectStore(options = {}) {
     projectError = null
     state = { ...projectInitialState(), revision: state.revision + 1 }
     commit({ projectPath: null, name: DEFAULT_PROJECT_NAME, dirty: false, query: '', importing: false })
-    notify('已新建项目。', 'info')
+    notify(t("bim.created-a-new-project"), 'info')
   }
 
   /** 路径 → 文件名（去扩展名）作为项目名。 */
@@ -1202,7 +1203,7 @@ export function createProjectStore(options = {}) {
   async function saveProject(path) {
     const target = typeof path === 'string' && path.trim() !== '' ? path.trim() : state.projectPath
     if (target === null || target === '') {
-      notify('请先用「另存为」指定项目文件路径。', 'warn')
+      notify(t("bim.use-save-as-first-to-choose-a-project-file-path"), 'warn')
       return false
     }
     try {
@@ -1214,12 +1215,12 @@ export function createProjectStore(options = {}) {
         name: state.name === DEFAULT_PROJECT_NAME ? nameFromPath(savedPath) : state.name,
         dirty: false,
       })
-      notify(`已保存项目：${savedPath}`, 'info')
+      notify(t("bim.project-saved-0", { 0: savedPath }), 'info')
       return true
     } catch (error) {
       const info = errorOf(error)
       projectError = info
-      notify(`保存项目失败：${info.message}`, 'error')
+      notify(t("bim.failed-to-save-the-project-0", { 0: info.message }), 'error')
       commit()
       return false
     }
@@ -1266,23 +1267,23 @@ export function createProjectStore(options = {}) {
             : docLink.path
         if (probe !== null && probe.status === 'missing') {
           if (reconnect === null) {
-            notify(`链接「${docLink.displayName}」的文件不存在（${docLink.path}），已跳过。`, 'warn')
+            notify(t("bim.skipped-link-0-file-not-found-1", { 0: docLink.displayName, 1: docLink.path }), 'warn')
             continue
           }
           const replacement = await reconnect({ link: docLink, probe })
           if (typeof replacement !== 'string' || replacement.trim() === '') {
-            notify(`已跳过缺失的链接「${docLink.displayName}」。`, 'warn')
+            notify(t("bim.skipped-missing-link-0", { 0: docLink.displayName }), 'warn')
             continue
           }
           pathForLink = replacement.trim()
         } else if (probe !== null && probe.status === 'changed') {
-          notify(`「${docLink.displayName}」的文件内容已变化，正在重新读取。`, 'info')
+          notify(t("bim.the-file-for-0-has-changed-reloading", { 0: docLink.displayName }), 'info')
         }
         try {
           const record = await resolveHostLink(hostLinks, pathForLink, docLink)
           await attachRecord(record, viewForLink(doc.view, docLink.id), docLink.transform ?? null)
         } catch (error) {
-          notify(`打开链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
+          notify(t("bim.failed-to-open-link-0-1", { 0: docLink.displayName, 1: errorOf(error).message }), 'error')
         }
       }
       applyProjectView(doc.view)
@@ -1298,12 +1299,12 @@ export function createProjectStore(options = {}) {
         collapsedLinks: new Set(),
       }
       commit()
-      notify(`已打开项目：${state.projectPath ?? label}`, 'info')
+      notify(t("bim.project-opened-0", { 0: state.projectPath ?? label }), 'info')
       return true
     } catch (error) {
       const info = errorOf(error)
       projectError = info
-      notify(`打开项目失败：${info.message}`, 'error')
+      notify(t("bim.failed-to-open-the-project-0", { 0: info.message }), 'error')
       commit()
       return false
     } finally {
@@ -1321,7 +1322,7 @@ export function createProjectStore(options = {}) {
   async function openProject(path, openOptions = {}) {
     const target = typeof path === 'string' ? path.trim() : ''
     if (target === '') {
-      notify('请指定项目文件路径。', 'warn')
+      notify(t("bim.specify-a-project-file-path"), 'warn')
       return false
     }
     return openProjectFlow({
@@ -1346,7 +1347,7 @@ export function createProjectStore(options = {}) {
     const name =
       typeof openOptions.name === 'string' && openOptions.name.trim() !== ''
         ? openOptions.name.trim()
-        : '上传的项目文档'
+        : t("bim.uploaded-project-file")
     return openProjectFlow({
       request: () => projectClient.openProjectSource(source),
       label: name,
@@ -1491,7 +1492,7 @@ export function createProjectStore(options = {}) {
   async function loadPropertyCatalog(linkId) {
     const entry = entryOf(linkId)
     if (entry === null) {
-      throw Object.assign(new Error(`找不到 IFC 链接「${String(linkId)}」，无法读取属性目录。`), {
+      throw Object.assign(new Error(t("bim.ifc-link-0-was-not-found-cannot-read-the", { 0: String(linkId) })), {
         code: 'ifc-link-not-found',
       })
     }
@@ -1518,15 +1519,15 @@ export function createProjectStore(options = {}) {
     if (entry === null) {
       const error = {
         code: 'ifc-link-not-found',
-        message: `找不到 IFC 链接「${String(linkId)}」，无法按属性着色。`,
+        message: t("bim.ifc-link-0-was-not-found-cannot-color-by", { 0: String(linkId) }),
       }
-      notify(`按属性着色失败：${error.message}`, 'error')
+      notify(t("bim.coloring-by-property-failed-0", { 0: error.message }), 'error')
       return { ok: false, error }
     }
     const before = getPropertyColorRule(linkId)
     const result = await entry.store.applyPropertyColor(rule)
     if (result.ok === false && result.error?.code !== 'cancelled') {
-      notify(`按属性着色失败：${result.error?.message ?? '未知原因'}`, 'error')
+      notify(t("bim.coloring-by-property-failed-0", { 0: result.error?.message ?? t('bim.unknown-reason') }), 'error')
     } else if (result.ok === true) {
       const next = result.rule ?? null
       if (
@@ -1589,7 +1590,7 @@ export function createProjectStore(options = {}) {
     const parsed = normalizeLinkTransform(raw, unitScale)
     if (!parsed.ok) {
       notify(
-        `坐标对齐参数不合法：${parsed.problems.map((item) => item.message).join('；')}`,
+        t("bim.invalid-coordinate-alignment-0", { 0: parsed.problems.map((item) => item.message).join('；') }),
         'warn',
       )
       return false
@@ -1627,7 +1628,7 @@ export function createProjectStore(options = {}) {
   function linkNotFoundError(linkId, action) {
     return {
       code: 'ifc-link-not-found',
-      message: `找不到 IFC 链接「${String(linkId)}」，无法${action}。`,
+      message: t("bim.ifc-link-0-was-not-found-cannot-1", { 0: String(linkId), 1: action }),
     }
   }
 
@@ -1640,14 +1641,14 @@ export function createProjectStore(options = {}) {
   async function readElementProperties(linkId, ref) {
     const entry = entryOf(linkId)
     if (entry === null) {
-      return { ok: false, error: linkNotFoundError(linkId, '读取构件属性') }
+      return { ok: false, error: linkNotFoundError(linkId, t("bim.read-element-properties")) }
     }
     if (typeof entry.store.readProperties !== 'function') {
       return {
         ok: false,
         error: {
           code: 'properties-unavailable',
-          message: '当前链接会话不支持只读构件属性查询。',
+          message: t("bim.the-current-link-session-does-not-support-read"),
         },
       }
     }
@@ -1678,14 +1679,14 @@ export function createProjectStore(options = {}) {
   function getElementBounds(linkId, ref) {
     const entry = entryOf(linkId)
     if (entry === null) {
-      return { ok: false, error: linkNotFoundError(linkId, '读取构件包围盒') }
+      return { ok: false, error: linkNotFoundError(linkId, t("bim.read-element-bounding-boxes")) }
     }
     if (typeof entry.store.elementBounds !== 'function') {
       return {
         ok: false,
         error: {
           code: 'geometry-unavailable',
-          message: '当前链接会话不支持只读几何包围盒查询。',
+          message: t("bim.the-current-link-session-does-not-support-read-2"),
         },
       }
     }
@@ -1697,7 +1698,7 @@ export function createProjectStore(options = {}) {
         ok: false,
         error: {
           code: 'link-transform-invalid',
-          message: '链接的坐标对齐变换无法应用到构件包围盒。',
+          message: t("bim.the-link-s-coordinate-alignment-transform"),
         },
       }
     }
@@ -1716,14 +1717,14 @@ export function createProjectStore(options = {}) {
   function getLinkBounds(linkId) {
     const entry = entryOf(linkId)
     if (entry === null) {
-      return { ok: false, error: linkNotFoundError(linkId, '读取链接包围盒') }
+      return { ok: false, error: linkNotFoundError(linkId, t("bim.read-link-bounding-boxes")) }
     }
     if (typeof entry.store.linkBounds !== 'function') {
       return {
         ok: false,
         error: {
           code: 'geometry-unavailable',
-          message: '当前链接会话不支持只读几何包围盒查询。',
+          message: t("bim.the-current-link-session-does-not-support-read-2"),
         },
       }
     }
@@ -1735,7 +1736,7 @@ export function createProjectStore(options = {}) {
         ok: false,
         error: {
           code: 'link-transform-invalid',
-          message: '链接的坐标对齐变换无法应用到链接包围盒。',
+          message: t("bim.the-link-s-coordinate-alignment-transform-2"),
         },
       }
     }
@@ -1781,7 +1782,7 @@ export function createProjectStore(options = {}) {
 
   function hideSelected() {
     if (state.selection.entries.length === 0) {
-      notify('请先在模型树或视口里选择构件，再使用「隐藏选中」。', 'warn')
+      notify(t("bim.select-elements-in-the-model-tree-or-viewport"), 'warn')
       return false
     }
     let hidden = 0
@@ -1795,7 +1796,7 @@ export function createProjectStore(options = {}) {
 
   function isolateSelected() {
     if (primaryRef === null) {
-      notify('请先选择一个构件，再使用「隔离选中」。', 'warn')
+      notify(t("bim.select-an-element-first-then-use-isolate"), 'warn')
       return false
     }
     const entry = entryOf(primaryRef.linkId)
@@ -1820,7 +1821,7 @@ export function createProjectStore(options = {}) {
   function setSection(patch) {
     const parsed = applySectionCutPatch(state.section, patch)
     if (!parsed.ok) {
-      notify(`剖切参数不合法：${parsed.problems.join('；')}`, 'warn')
+      notify(t("bim.invalid-section-cut-parameters-0", { 0: parsed.problems.join('；') }), 'warn')
       return false
     }
     if (sameSectionCut(state.section, parsed.state)) return true
@@ -1987,17 +1988,17 @@ export function createProjectStore(options = {}) {
     const linkA = typeof input.linkA === 'string' ? input.linkA.trim() : ''
     const linkB = typeof input.linkB === 'string' ? input.linkB.trim() : ''
     if (state.clashStatus === 'running') {
-      notify('碰撞计算正在进行中，请等待完成。', 'warn')
+      notify(t("bim.a-clash-check-is-already-running-wait-for-it-to"), 'warn')
       return null
     }
     if (linkA === '' || linkB === '' || linkA === linkB) {
-      notify('请选择两个不同的链接再运行碰撞检查。', 'warn')
+      notify(t("bim.choose-two-different-links-before-running-a"), 'warn')
       return null
     }
     const entryA = entryOf(linkA)
     const entryB = entryOf(linkB)
     if (entryA === null || entryB === null) {
-      notify('碰撞检查需要当前项目里的两条链接（可能已被卸载）。', 'warn')
+      notify(t("bim.a-clash-check-needs-two-current-links-one-may"), 'warn')
       return null
     }
     const clearanceValue = Number(input.clearance)
@@ -2022,18 +2023,18 @@ export function createProjectStore(options = {}) {
       if (stats !== null && stats.truncated) {
         const reasons = stats.truncationReasons.length > 0
           ? stats.truncationReasons.join('、')
-          : '预算'
-        notify(`碰撞检查完成：${clashes.length} 条，但预算用尽（${reasons}），结果不完整。`, 'warn')
+          : t("bim.budget")
+        notify(t("bim.clash-check-finished-0-items-but-the-budget-ran", { 0: clashes.length, 1: reasons }), 'warn')
       } else if (clashes.length === 0) {
-        notify('碰撞检查完成：没有发现碰撞。', 'info')
+        notify(t("bim.clash-check-finished-no-clashes-found"), 'info')
       } else {
-        notify(`碰撞检查完成：${clashes.length} 条（${stats?.elapsedMs ?? 0} ms）。`, 'info')
+        notify(t("bim.clash-check-finished-0-items-1-ms", { 0: clashes.length, 1: stats?.elapsedMs ?? 0 }), 'info')
       }
       return clashes
     } catch (error) {
       const info = errorOf(error)
       commit({ clashStatus: 'error', clashError: info })
-      notify(`碰撞检查失败：${info.message}`, 'error')
+      notify(t("bim.clash-check-failed-0", { 0: info.message }), 'error')
       return null
     }
   }
@@ -2074,7 +2075,7 @@ export function createProjectStore(options = {}) {
     if (viewport !== null && typeof viewport.fitElement === 'function') {
       return viewport.fitElement(clash.linkA, clash.elementA) !== false
     }
-    notify('视口还没有挂载，已选中碰撞的两个构件。', 'warn')
+    notify(t("bim.the-viewport-is-not-mounted-the-two-clashing"), 'warn')
     return false
   }
 
@@ -2119,7 +2120,7 @@ export function createProjectStore(options = {}) {
 
   function fitAll() {
     if (viewport === null || typeof viewport.fitAll !== 'function') {
-      notify('视口还没有挂载，暂时不能缩放到全部。', 'warn')
+      notify(t("bim.the-viewport-is-not-mounted-cannot-zoom-to-all"), 'warn')
       return false
     }
     return viewport.fitAll() !== false
@@ -2127,11 +2128,11 @@ export function createProjectStore(options = {}) {
 
   function fitSelected() {
     if (primaryRef === null) {
-      notify('请先选择一个构件，再使用「缩放到选择」。', 'warn')
+      notify(t("bim.select-an-element-first-then-use-zoom-to"), 'warn')
       return false
     }
     if (viewport === null || typeof viewport.fitElement !== 'function') {
-      notify('视口还没有挂载，暂时不能缩放到选择。', 'warn')
+      notify(t("bim.the-viewport-is-not-mounted-cannot-zoom-to-the"), 'warn')
       return false
     }
     return viewport.fitElement(primaryRef.linkId, primaryRef.elementId) !== false
@@ -2161,7 +2162,7 @@ export function createProjectStore(options = {}) {
     loadDoc: async (doc) => {
       const normalized = normalizeProjectDoc(doc)
       if (!normalized.ok) {
-        notify(`项目文档不合法：${formatDocProblems(normalized.problems)}`, 'error')
+        notify(t("bim.invalid-project-file-0", { 0: formatDocProblems(normalized.problems) }), 'error')
         return false
       }
       clearLinks()
@@ -2178,13 +2179,13 @@ export function createProjectStore(options = {}) {
           const record = await resolveHostLink(hostLinks, docLink.path, docLink)
           await attachRecord(record, viewForLink(value.view, docLink.id), docLink.transform ?? null)
         } catch (error) {
-          notify(`载入链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
+          notify(t("bim.failed-to-load-link-0-1", { 0: docLink.displayName, 1: errorOf(error).message }), 'error')
         }
       }
       applyProjectView(value.view)
       state = { ...state, name: value.name, hasOpenedProject: true, dirty: false }
       commit()
-      notify(`已载入项目「${value.name}」。`, 'info')
+      notify(t("bim.loaded-project-0", { 0: value.name }), 'info')
       return true
     },
     importLink,

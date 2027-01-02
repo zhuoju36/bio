@@ -141,10 +141,7 @@ const plugin = {
       const dispose = api.registerRibbonTab(DRAWINGS_TAB)
       if (typeof dispose === 'function') disposers.push(dispose)
     } else {
-      notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「绘图」页签未注册；结构制图命令仍可能被直接调用。',
-        'warn',
-      )
+      notify(t('drawings.warn.ribbon-tab-unavailable'), 'warn')
     }
 
     if (typeof api.registerRibbonCommand === 'function') {
@@ -153,10 +150,7 @@ const plugin = {
         if (typeof dispose === 'function') disposers.push(dispose)
       }
     } else {
-      notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：结构制图命令未注册。',
-        'warn',
-      )
+      notify(t('drawings.warn.ribbon-command-unavailable'), 'warn')
     }
 
     const win = typeof window !== 'undefined' ? window : null

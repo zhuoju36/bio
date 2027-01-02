@@ -59,6 +59,16 @@ function stagedDocument(): ProjectDocumentV8 {
       ...document.materials,
       materialOf({ id: 'mat-80', name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 }),
     ],
+    // v10：Link 必须引用 linkProperties，不能把六刚度直接写在成员上。
+    linkProperties: [
+      ...(document.linkProperties ?? []),
+      {
+        id: 'linkprop-90',
+        name: '顶层连梁弹簧属性',
+        type: 'linear' as const,
+        directions: { U1: { effectiveStiffness: 1_000_000 } },
+      },
+    ],
     // v7：Link 并入 members（kind:'link'），几何按 joint id 引用。
     members: [
       ...document.members,
@@ -75,7 +85,7 @@ function stagedDocument(): ProjectDocumentV8 {
           kind: 'link' as const,
           name: '顶层连梁弹簧',
           joints: [start.id, end.id],
-          stiffness: [1_000_000, 0, 0, 0, 0, 0] as const,
+          linkPropertyId: 'linkprop-90',
         }
       })(),
     ],

@@ -34,23 +34,14 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
     const concreteRoute = host.bio.http.match('/api/concrete/preferences')
     assert.ok(concreteRoute, 'concrete plugin should register /api/concrete on host.bio.http')
     assert.equal(host.bio.http.match('/api/ifc/status'), undefined)
-    // ADR-0086：结构材料统计是默认内置插件，路由与三类 AI 工具随 profile 装配。
-    const materialRoute = host.bio.http.match('/api/struct/material-takeoff')
-    assert.ok(materialRoute, 'material-takeoff plugin should register /api/struct/material-takeoff')
-    // 真实 profile 装配下路由能解析到 workbench 服务：无文档时是 400（不是 503 能力缺失）。
-    const materialResponse = await materialRoute.handle({
-      method: 'GET',
-      pathname: '/api/struct/material-takeoff',
-      search: new URLSearchParams(),
-      body: undefined,
-    })
-    assert.equal(materialResponse.status, 400)
+    // 材料统计已移除：旧路由与三类 AI 工具都不应再注册。
+    assert.equal(host.bio.http.match('/api/struct/material-takeoff'), undefined)
     for (const name of [
       'struct.material_takeoff',
       'struct.material_takeoff_detail',
       'struct.export_material_takeoff',
     ]) {
-      assert.ok(host.bio.tools.get(name), `默认 struct profile 应登记 AI 工具 ${name}`)
+      assert.equal(host.bio.tools.get(name), undefined, `默认 struct profile 不应登记 AI 工具 ${name}`)
     }
     // ADR-0105：工程量统计同为默认内置插件，独立 Ribbon 页签对应独立只读路由与三类工具。
     const quantityRoute = host.bio.http.match('/api/struct/quantity-takeoff')

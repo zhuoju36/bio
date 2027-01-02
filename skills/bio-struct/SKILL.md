@@ -11,7 +11,7 @@ description: Structural engineering modeling, validation, finite-element solving
 ## 1. 适用前提与命名空间
 
 - 确保目标 BiO Headless 实例已激活 `struct` profile（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。
-- 当前默认无头可用结构服务端工具共 **141** 个：`struct.*` (95)、`help.*` (2)、`steel.*` (11)、`concrete.*` (11)、`aluminum.*` (11)、`timber.*` (11)（另有 `python.*` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。
+- 当前默认无头可用结构服务端工具共 **138** 个：`struct.*` (92)、`help.*` (2)、`steel.*` (11)、`concrete.*` (11)、`aluminum.*` (11)、`timber.*` (11)（另有 `python.*` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。
 - 多高层结构 Addon（可选，另有 **4** 个工具）：默认 `struct` profile 不包含；安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后，`struct.list_storeys` / `struct.set_storey_groups` / `struct.propose_storeys` / `struct.storey_metrics` 才会出现在 `GET /api/tools`。手册见 [docs/ai-tools/multistory.md](../../docs/ai-tools/multistory.md)。
 - **精确参数与必填项永远以运行期 `GET /api/tools` 或 `GET /api/openapi.json` 为准**，本 Skill 只负责工作流、物理口径与避坑指南。
 

@@ -31,6 +31,7 @@
  *   0/1：写 0 会被下游读成"已判定为不达标"，而事实是"没有判定"。
  */
 
+import { t } from './i18n.js'
 import { CITY_PRESETS, SOLAR_DAY_PRESETS } from './viewer-state.js'
 import { SUNLIGHT_JUDGMENT_DAYS } from './standards.js'
 
@@ -73,18 +74,18 @@ function formatClock(minutes) {
 /** 城市名：优先城市预设，其次"自定义"；经纬度另列，不靠名字传达位置。 */
 function cityNameOf(state) {
   const preset = CITY_PRESETS.find((city) => city.id === state?.cityId)
-  if (preset !== undefined) return preset.name
+  if (preset !== undefined) return t(`sunlight.city.${preset.id}`)
   if (typeof state?.cityId === 'string' && state.cityId !== '' && state.cityId !== 'custom') {
     return state.cityId
   }
-  return '自定义'
+  return t('sunlight.field.custom')
 }
 
 function dayNameOf(state) {
   const preset = SOLAR_DAY_PRESETS.find(
     (candidate) => candidate.month === state?.month && candidate.day === state?.day,
   )
-  return preset === undefined ? '自定义日期' : preset.name
+  return preset === undefined ? t('sunlight.day.custom') : t(`sunlight.day.${preset.id}`)
 }
 
 /**
@@ -114,16 +115,16 @@ function windowOf(result, judgment) {
 
 /** 判定文字（无判定时返回"未判定"）。 */
 function verdictTextOf(judgment) {
-  if (judgment === null || typeof judgment !== 'object') return '未判定'
+  if (judgment === null || typeof judgment !== 'object') return t('sunlight.not-judged')
   switch (judgment.verdict) {
     case 'pass':
-      return '达标'
+      return t('sunlight.compliant')
     case 'fail':
-      return '不达标'
+      return t('sunlight.non-compliant')
     case 'insufficient-data':
-      return '数据不足（未判定）'
+      return t('sunlight.analysis.compliance-insufficient')
     default:
-      return '未判定'
+      return t('sunlight.not-judged')
   }
 }
 
@@ -137,7 +138,7 @@ function thresholdText(thresholdMinutes) {
   const finite = finiteOrNull(thresholdMinutes)
   if (finite === null) return DASH
   const hours = formatNumber(finite / 60, 1)
-  return `${hours} h（${Math.round(finite)} 分钟）`
+  return t('sunlight.threshold.label', { hours, minutes: Math.round(finite) })
 }
 
 /**
@@ -163,12 +164,12 @@ export function buildSunlightReportCsv(input) {
     minutes === undefined ||
     typeof minutes.length !== 'number'
   ) {
-    throw new TypeError('报告 CSV 需要 positions 与 minutes（逐采样点）。')
+    throw new TypeError(t('sunlight.the-report-csv-needs-positions-and-minutes-per'))
   }
   if (positions.length !== minutes.length * 3) {
     throw new RangeError(
-      `positions 长度 ${positions.length} 与 minutes 长度 ${minutes.length} 不匹配` +
-        '（应为 minutes.length × 3）。',
+      t('sunlight.positions-length-0-does-not-match-minutes', { 0: positions.length, 1: minutes.length }) +
+        t('sunlight.expected-minutes-length-3'),
     )
   }
   const judgment = input.judgment ?? null
@@ -235,19 +236,19 @@ export function buildSunlightReportMarkdown(input) {
           : new Date().toISOString()
 
   const lines = []
-  lines.push('# 日照分析报告')
+  lines.push(t('sunlight.sunlight-analysis-report'))
   lines.push('')
-  lines.push(`> ${SUNLIGHT_REPORT_DISCLAIMER}`)
+  lines.push(`> ${t('sunlight.this-report-is-a-calculation-summary-and-does')}`)
   lines.push('')
-  lines.push('## 1. 项目与场地')
+  lines.push(t('sunlight.1-project-and-site'))
   lines.push('')
-  lines.push('| 项 | 值 |')
+  lines.push(t('sunlight.item-value'))
   lines.push('| --- | --- |')
-  lines.push(`| 项目 | ${input?.projectName ?? '未命名项目'} |`)
-  lines.push(`| 城市 | ${city} |`)
-  lines.push(`| 纬度 | ${formatNumber(state.latitude, 4)}° |`)
-  lines.push(`| 经度 | ${formatNumber(state.longitude, 4)}° |`)
-  lines.push(`| 真北偏角 | ${trueNorth === null ? DASH : `${formatNumber(trueNorth, 2)}°（真北在图纸北顺时针）`} |`)
+  lines.push(t('sunlight.project-0', { 0: input?.projectName ?? t('sunlight.unnamed-project') }))
+  lines.push(t('sunlight.city-0', { 0: city }))
+  lines.push(t('sunlight.latitude-0', { 0: formatNumber(state.latitude, 4) }))
+  lines.push(t('sunlight.longitude-0', { 0: formatNumber(state.longitude, 4) }))
+  lines.push(t('sunlight.true-north-offset-0', { 0: trueNorth === null ? DASH : t('sunlight.0-clockwise-from-drawing-north', { 0: formatNumber(trueNorth, 2) }) }))
   // M2 场地联动：只有真的读了 site.context.v1 才写这一段（无 site 则报告不变）。
   const siteBasis = result.siteBasis ?? null
   if (siteBasis !== null && siteBasis.linked === true) {
@@ -257,91 +258,87 @@ export function buildSunlightReportMarkdown(input) {
         : DASH
     const marked = finiteOrNull(siteBasis.contextOccluderCount)
     lines.push(
-      `| 场地基准 | 真北 ${trueNorth === null ? DASH : `${formatNumber(trueNorth, 2)}°`}、` +
-        `高程 ${terrainText}、周边遮挡体 ${marked === null ? DASH : String(marked)} 个 |`,
+      t('sunlight.site-basis-true-north-0', { 0: trueNorth === null ? DASH : `${formatNumber(trueNorth, 2)}°` }) +
+        t('sunlight.elevation-0-surrounding-occluders-1', { 0: terrainText, 1: marked === null ? DASH : String(marked) }),
     )
   }
-  lines.push(`| 长度单位 | ${unit === null ? `${DASH}（快照未提供）` : unit} |`)
-  lines.push(`| 坐标约定 | Z 向上；遮挡体与采样点均取自三维视口只读网格快照，不做单位换算 |`)
+  lines.push(t('sunlight.length-unit-0', { 0: unit === null ? t('sunlight.0-not-provided-by-snapshot', { 0: DASH }) : unit }))
+  lines.push(t('sunlight.coordinate-convention-z-up-occluders-and-sample'))
   lines.push('')
-  lines.push('## 2. 计算条件')
+  lines.push(t('sunlight.2-calculation-conditions'))
   lines.push('')
-  lines.push('| 项 | 值 |')
+  lines.push(t('sunlight.item-value'))
   lines.push('| --- | --- |')
-  lines.push(`| 计算日 | ${dateText}（${dayNameOf(state)}） |`)
-  lines.push(`| 有效时间带 | ${window.text}（当地民用时；GB 50180 原表为当地真太阳时） |`)
-  lines.push(`| 时间窗长度 | ${window.windowMinutes === null ? DASH : `${Math.round(window.windowMinutes)} 分钟`} |`)
-  lines.push(`| 时间步长 | ${result.stepMinutes === undefined ? DASH : `${formatNumber(result.stepMinutes, 0)} 分钟`} |`)
-  lines.push(`| 时刻数 | ${result.sunDirectionCount === undefined ? DASH : String(result.sunDirectionCount)} |`)
-  lines.push(`| 采样点数 | ${String(sampleCount)} |`)
+  lines.push(t('sunlight.analysis-day-0-1', { 0: dateText, 1: dayNameOf(state) }))
+  lines.push(t('sunlight.effective-sunlight-window-0-local-civil-time', { 0: window.text }))
+  lines.push(t('sunlight.window-length-0', { 0: window.windowMinutes === null ? DASH : t('sunlight.0-min', { 0: Math.round(window.windowMinutes) }) }))
+  lines.push(t('sunlight.time-step-0', { 0: result.stepMinutes === undefined ? DASH : t('sunlight.0-min', { 0: formatNumber(result.stepMinutes, 0) }) }))
+  lines.push(t('sunlight.instants-0', { 0: result.sunDirectionCount === undefined ? DASH : String(result.sunDirectionCount) }))
+  lines.push(t('sunlight.sample-points-0', { 0: String(sampleCount) }))
   const markedOccluders = finiteOrNull(result.contextOccluderCount)
   lines.push(
-    `| 遮挡体 | ${
-      result.occluderBodyCount === undefined
+    t('sunlight.occluders-0', { 0: result.occluderBodyCount === undefined
         ? DASH
-        : `${result.occluderBodyCount} 个网格（bodyId）` +
-          (markedOccluders === null ? '' : `，其中周边标记 ${markedOccluders} 个`)
-    } |`,
+        : t('sunlight.0-meshes-bodyid', { 0: result.occluderBodyCount }) +
+          (markedOccluders === null ? '' : t('sunlight.of-which-0-are-marked-as-surrounding', { 0: markedOccluders })) }),
   )
   if (siteBasis !== null && siteBasis.linked === true) {
     lines.push(
-      `| 场地高程 | ${
-        typeof siteBasis.terrainText === 'string' ? siteBasis.terrainText : DASH
-      }${siteBasis.terrainApplied === true ? '（已加到采样点 Z；遮挡体网格不动）' : ''} |`,
+      t('sunlight.site-elevation-0-1', { 0: typeof siteBasis.terrainText === 'string' ? siteBasis.terrainText : DASH, 1: siteBasis.terrainApplied === true ? t('sunlight.added-to-sample-point-z-occluder-meshes') : '' }),
     )
   }
-  lines.push(`| 计算模式 | ${result.mode ?? DASH} |`)
+  lines.push(t('sunlight.calculation-mode-0', { 0: result.mode ?? DASH }))
   lines.push('')
-  lines.push('## 3. 结果摘要')
+  lines.push(t('sunlight.3-result-summary'))
   lines.push('')
-  lines.push('| 指标 | 值 |')
+  lines.push(t('sunlight.metric-value'))
   lines.push('| --- | --- |')
   const meanHours =
     finiteOrNull(stats.mean) === null ? DASH : formatNumber(stats.mean / 60, 1)
-  lines.push(`| 平均累计日照 | ${formatNumber(stats.mean, 1)} 分钟（${meanHours} h） |`)
-  lines.push(`| 最小累计日照 | ${formatNumber(stats.min, 1)} 分钟 |`)
-  lines.push(`| 最大累计日照 | ${formatNumber(stats.max, 1)} 分钟 |`)
+  lines.push(t('sunlight.mean-accumulated-sunlight-0-min-1-h', { 0: formatNumber(stats.mean, 1), 1: meanHours }))
+  lines.push(t('sunlight.minimum-accumulated-sunlight-0-min', { 0: formatNumber(stats.min, 1) }))
+  lines.push(t('sunlight.maximum-accumulated-sunlight-0-min', { 0: formatNumber(stats.max, 1) }))
   lines.push('')
-  lines.push('## 4. 规范判定')
+  lines.push(t('sunlight.4-code-compliance'))
   lines.push('')
-  lines.push('| 项 | 值 |')
+  lines.push(t('sunlight.item-value'))
   lines.push('| --- | --- |')
-  lines.push(`| 依据 | ${judgment?.basis === undefined || judgment?.basis === '' ? DASH : judgment.basis} |`)
-  lines.push(`| 建筑气候区划 | ${judgment?.climateZone ?? DASH} |`)
-  lines.push(`| 判定日 | ${judgment?.judgmentDay?.name ?? DASH} |`)
-  lines.push(`| 老年人居住建筑标准 | ${judgment?.isElderly === true ? '按冬至日 ≥ 2 h 判定' : '否（按住宅建筑气候区划判定）'} |`)
-  lines.push(`| 阈值 | ${thresholdText(judgment?.thresholdMinutes)} |`)
-  lines.push(`| 结论 | ${verdictTextOf(judgment)} |`)
-  lines.push(`| 达标率 | ${percentText(judgment?.complianceRate)} |`)
+  lines.push(t('sunlight.basis-0', { 0: judgment?.basis === undefined || judgment?.basis === '' ? DASH : judgment.basis }))
+  lines.push(t('sunlight.building-climate-zone-0', { 0: judgment?.climateZone ?? DASH }))
+  lines.push(t('sunlight.judgment-day-0', { 0: judgment?.judgmentDay?.name ?? DASH }))
+  lines.push(t('sunlight.elderly-residential-building-standard-0', { 0: judgment?.isElderly === true ? t('sunlight.judged-on-winter-solstice-2-h') : t('sunlight.no-judged-by-residential-building-climate-zone') }))
+  lines.push(t('sunlight.threshold-0', { 0: thresholdText(judgment?.thresholdMinutes) }))
+  lines.push(t('sunlight.verdict-0', { 0: verdictTextOf(judgment) }))
+  lines.push(t('sunlight.compliance-rate-0', { 0: percentText(judgment?.complianceRate) }))
   lines.push(
-    `| 达标 / 不达标 | ${judgment === null || judgment === undefined ? DASH : `${judgment.compliantCount} / ${judgment.nonCompliantCount}`} |`,
+    t('sunlight.compliant-non-compliant-0', { 0: judgment === null || judgment === undefined ? DASH : `${judgment.compliantCount} / ${judgment.nonCompliantCount}` }),
   )
-  lines.push(`| 最有利点 / 最不利点 | ${formatNumber(judgment?.bestMinutes, 1)} / ${formatNumber(judgment?.worstMinutes, 1)} 分钟 |`)
-  if (judgment?.reason) lines.push(`| 未判定原因 | ${judgment.reason} |`)
+  lines.push(t('sunlight.best-worst-point-0-1-min', { 0: formatNumber(judgment?.bestMinutes, 1), 1: formatNumber(judgment?.worstMinutes, 1) }))
+  if (judgment?.reason) lines.push(t('sunlight.not-judged-reason-0', { 0: judgment.reason }))
   lines.push('')
-  lines.push('## 5. 结论')
+  lines.push(t('sunlight.5-conclusion'))
   lines.push('')
   lines.push(conclusionText({ judgment, window, sampleCount, dateText }))
   lines.push('')
-  lines.push('## 6. 说明')
+  lines.push(t('sunlight.6-notes'))
   lines.push('')
-  lines.push(`- ${SUNLIGHT_REPORT_DISCLAIMER}`)
+  lines.push(`- ${t('sunlight.this-report-is-a-calculation-summary-and-does')}`)
   lines.push(
-    '- 有效日照时间带按**当地民用时**（时区偏移）执行；GB 50180 原表写的是当地真太阳时，两者相差均时差与经度修正，' +
-      '本工具不在此层偷偷换算。',
+    t('sunlight.the-effective-sunlight-window-uses-local-civil') +
+      t('sunlight.this-tool-does-not-silently-convert-at-this'),
   )
   lines.push(
-    '- 采样点取自三维场景顶点（M0 只读快照），不区分"底层窗台面"等规范计算起点；结论针对当前采样点集合。',
+    t('sunlight.sample-points-come-from-3d-scene-vertices-m0'),
   )
-  lines.push('- 逐采样点明细见同名 CSV（x,y,z,minutes,compliant）。')
+  lines.push(t('sunlight.per-sample-details-are-in-the-csv-of-the-same'))
   if (siteBasis !== null && siteBasis.linked === true) {
     lines.push(
-      '- 场地基准来自 `site.context.v1`：真北/经纬度可能是场地给的默认值（用户在日照面板改过则以用户为准）；' +
-        '地形高程只加在**采样点 Z** 上，遮挡体网格保持模型坐标；周边遮挡体标记只用于计数，' +
-        '射线仍对全部场景网格求交（保守，不漏遮挡）。',
+      t('sunlight.the-site-basis-comes-from-site-context-v1-true') +
+        t('sunlight.terrain-elevation-is-added-only-to-sample-point') +
+        t('sunlight.and-rays-still-intersect-all-scene-meshes'),
     )
   }
-  lines.push(`- 生成时间：${generatedText}`)
+  lines.push(t('sunlight.generated-0', { 0: generatedText }))
   lines.push('')
   return lines.join('\n')
 }
@@ -350,20 +347,23 @@ function conclusionText({ judgment, window, sampleCount, dateText }) {
   const verdict = judgment?.verdict
   if (verdict === 'pass') {
     return (
-      `在 ${dateText} 的 ${window.text} 时间带内，${sampleCount} 个采样点的累计日照全部达到 ` +
-      `${thresholdText(judgment.thresholdMinutes)}，实测最小 ${formatNumber(judgment.worstMinutes, 1)} 分钟。`
+      t('sunlight.within-the-1-window-on-0-all-2-sample-points', { 0: dateText, 1: window.text, 2: sampleCount }) +
+      t('sunlight.0-measured-minimum-1-min', { 0: thresholdText(judgment.thresholdMinutes), 1: formatNumber(judgment.worstMinutes, 1) })
     )
   }
   if (verdict === 'fail') {
     return (
-      `在 ${dateText} 的 ${window.text} 时间带内，${judgment.nonCompliantCount} / ${judgment.totalCount} ` +
-      `个采样点累计日照低于 ${thresholdText(judgment.thresholdMinutes)}，最不利点 ${formatNumber(judgment.worstMinutes, 1)} 分钟。` +
-      '不达标点位见 CSV 的 compliant=0 行，需调整体块/间距/朝向或另行做正式日照分析。'
+      t('sunlight.within-the-1-window-on-0-2-3', { 0: dateText, 1: window.text, 2: judgment.nonCompliantCount, 3: judgment.totalCount }) +
+      t('sunlight.sample-points-have-accumulated-sunlight-below-0', { 0: thresholdText(judgment.thresholdMinutes), 1: formatNumber(judgment.worstMinutes, 1) }) +
+      t('sunlight.see-compliant-0-rows-in-the-csv-for-non')
     )
   }
   return (
-    `本次计算（${dateText}，${window.text}）未形成可用的规范判定` +
-    `${judgment?.reason ? `：${judgment.reason}` : '：缺少判定条件'}。`
+    t('sunlight.this-calculation-0-1-did-not-produce-a-usable', { 0: dateText, 1: window.text }) +
+    (judgment?.reason
+      ? t('sunlight.reason-suffix', { 0: judgment.reason })
+      : t('sunlight.missing-judgment-conditions')) +
+    t('sunlight.sentence-period')
   )
 }
 
@@ -380,7 +380,7 @@ export function buildSunlightReportFileNames(input) {
   const state = input?.state ?? {}
   const city = cityNameOf(state).replace(/[\\/:*?"<>|\s]+/g, '')
   const date = formatDate(state.year, state.month, state.day)
-  const base = `日照分析报告-${city === '' ? '未命名' : city}-${date}`
+  const base = t('sunlight.sunlight-report-0-1', { 0: city === '' ? t('sunlight.unnamed') : city, 1: date })
   return { base, markdown: `${base}.md`, csv: `${base}.csv` }
 }
 
@@ -391,11 +391,11 @@ export function buildSunlightReportFileNames(input) {
  */
 export function buildSunlightReport(input) {
   if (input === null || typeof input !== 'object') {
-    throw new TypeError('buildSunlightReport 需要一个 { state, result, judgment } 对象。')
+    throw new TypeError(t('sunlight.buildsunlightreport-needs-an-object-state'))
   }
   const result = input.result
   if (result === null || typeof result !== 'object') {
-    throw new TypeError('buildSunlightReport 需要 result（一次分析的运行结果）。')
+    throw new TypeError(t('sunlight.buildsunlightreport-needs-result-the-result-of'))
   }
   const positions = result.positions
   const minutes = result.minutes
@@ -407,12 +407,12 @@ export function buildSunlightReport(input) {
     minutes === undefined ||
     typeof minutes.length !== 'number'
   ) {
-    throw new TypeError('buildSunlightReport 需要 result.positions 与 result.minutes（逐采样点）。')
+    throw new TypeError(t('sunlight.buildsunlightreport-needs-result-positions-and'))
   }
   const markdown = buildSunlightReportMarkdown(input)
   const csv = buildSunlightReportCsv({ positions, minutes, judgment: input.judgment })
   const filenames = buildSunlightReportFileNames(input)
-  return { markdown, csv, filenames, disclaimer: SUNLIGHT_REPORT_DISCLAIMER }
+  return { markdown, csv, filenames, disclaimer: t('sunlight.this-report-is-a-calculation-summary-and-does') }
 }
 
 /**

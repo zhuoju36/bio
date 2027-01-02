@@ -59,6 +59,7 @@
  * 本模块**不 import three / DOM**（只用 `globalThis` 派发事件，Node 下静默
  * 跳过），所以 provider 数据/范围/边界都能在 `node --test` 里直接钉住。
  */
+import { t } from './i18n.js'
 import { colorScale } from './geometry.js'
 
 /** 功能区命令 id 里 provider 的命名空间（`struct.result.color.<id>`）。 */
@@ -319,7 +320,7 @@ export function utilizationTicks() {
 }
 
 /** D/C 色条的固定脚注（说明 >1 只夹颜色、不改数值）。 */
-export const UTILIZATION_COLOR_NOTE = '色阶固定 0–1（0 绿 / 0.5 黄 / 1 红），D/C>1 显示为红、数值仍为真实值'
+export const UTILIZATION_COLOR_NOTE = t('struct.result.utilization-note')
 
 /** provider 的显示名（函数则现求值；异常回落到 id）。 */
 export function labelOfResultColorProvider(provider) {

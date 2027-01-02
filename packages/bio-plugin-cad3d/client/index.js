@@ -129,7 +129,7 @@ import {
 import {
   COMMANDLINE_ALIASES,
   COMMANDLINE_COMPLETION_LIMIT,
-  COMMANDLINE_REPEAT_EMPTY_HINT,
+  commandLineRepeatEmptyHint,
   createCommandHistory,
   createCompletionState,
   createRepeatState,
@@ -523,6 +523,7 @@ import {
   kernelStatusTone,
 } from './solid-api.js'
 import { createSolidViewportPanel } from './viewport.js'
+import { localizeCommandTitle, t } from './i18n.js'
 
 /** 只使用 token 的样式；经宿主 `api.injectStylesOnce` 注入一次。 */
 const STYLES = `
@@ -715,7 +716,10 @@ function readFileAsBase64(file) {
  * 只往**成功**提示追加：失败提示必须保留服务端/网络原文，不能混进一句
  * "仅供参考"让用户分不清文件到底有没有生成。导出行为与文件字节不受影响。
  */
-const EXPORT_LEGAL_NOTICE = '导出文件仅供设计参考，不用于施工；请由注册工程师复核。'
+/** 导出提示的法律声明；函数以便语言切换后现算（不在模块加载时冻结）。 */
+function exportLegalNotice() {
+  return t('cad3d.index.exported-files-are-for-design-reference-only')
+}
 
 /** 浏览器下载（base64 或纯文本）；调用方负责把失败原文显示出来。 */
 function downloadFile(doc, fileName, { dataBase64, text, mime }) {
@@ -794,15 +798,15 @@ function createGeoCommandLine(doc, options = {}) {
   list.className = 'bio-cad3d-commandline-completion'
   list.setAttribute('data-role', 'cad3d-commandline-completion')
   list.setAttribute('role', 'listbox')
-  list.setAttribute('aria-label', '命令候选')
+  list.setAttribute('aria-label', t('cad3d.index.command-candidates'))
   list.hidden = true
 
   const input = doc.createElement('input')
   input.type = 'text'
   input.className = 'bio-cad3d-commandline-input'
   input.setAttribute('data-role', 'cad3d-commandline')
-  input.setAttribute('aria-label', '命令行')
-  input.placeholder = '输入命令，? 查看列表'
+  input.setAttribute('aria-label', t('cad3d.index.command-line'))
+  input.placeholder = t('cad3d.index.type-a-command-for-the-list')
   input.autocomplete = 'off'
   input.spellcheck = false
   element.append(output, list, input)
@@ -948,11 +952,11 @@ function createGeoCommandLine(doc, options = {}) {
     if (value === '') {
       const last = repeat.resolve('')
       if (last === null) {
-        setOutput(COMMANDLINE_REPEAT_EMPTY_HINT)
+        setOutput(commandLineRepeatEmptyHint())
         input.focus()
         return {
           ok: false,
-          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          output: commandLineRepeatEmptyHint(),
           close: false,
           executed: false,
         }
@@ -1091,10 +1095,10 @@ function createGeoCommandLine(doc, options = {}) {
     repeatLastCommand() {
       const last = repeat.last()
       if (last === null || last === '') {
-        setOutput(COMMANDLINE_REPEAT_EMPTY_HINT)
+        setOutput(commandLineRepeatEmptyHint())
         return {
           ok: false,
-          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          output: commandLineRepeatEmptyHint(),
           close: false,
           executed: false,
         }
@@ -1165,9 +1169,7 @@ export default {
       } catch (error) {
         // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
         notify(
-          `三维选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('cad3d.index.failed-to-publish-the-3d-selection-service-p0-p1', { p0: BIO_SELECTION_SERVICE_ID, p1: error instanceof Error ? error.message : String(error) }),
           'error',
         )
       }
@@ -1179,8 +1181,8 @@ export default {
       }
     } else {
       notify(
-        '宿主没有 api.services（旧宿主）：三维选择服务 bio.selection.v1 未发布；' +
-          '建模/选择仍可用，AI 助手读不到三维当前选择。',
+        t('cad3d.index.the-host-has-no-api-services-legacy-host-the-3d') +
+          t('cad3d.index.modeling-selection-still-work-but-the-ai'),
         'warn',
       )
       selectionService.dispose()
@@ -1429,7 +1431,7 @@ export default {
             mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
           })
           // 下载已开始才提示：这里抛错会被工具折成失败，不会走到这一行。
-          notify(EXPORT_LEGAL_NOTICE, 'info')
+          notify(exportLegalNotice(), 'info')
         },
         notify,
       })
@@ -1801,7 +1803,7 @@ export default {
     function openAnnotationEditor(id) {
       const object = findObject(geoSession.getState().document, id)
       if (object === undefined || !isAnnotationKind(object.kind)) {
-        notify(`对象 ${String(id)} 不是标注对象，无法编辑。`, 'error')
+        notify(t('cad3d.index.object-p0-is-not-an-annotation-and-cannot-be', { p0: String(id) }), 'error')
         return { ok: false, message: `对象 ${String(id)} 不是标注对象。` }
       }
       if (object.kind === 'linear-dimension') {
@@ -1823,8 +1825,8 @@ export default {
       if (shape === undefined || shape.kind === 'nurbs-curve' || shape.kind === 'polycurve') {
         notify(
           shape === undefined
-            ? `对象 ${String(id)} 不是可编辑曲线。`
-            : `对象 ${String(id)}（${shape.kind}）请用控制点模式/split/join 编辑。`,
+            ? t('cad3d.index.object-p0-is-not-an-editable-curve', { p0: String(id) })
+            : t('cad3d.index.object-p0-p1-edit-it-with-control-point-mode', { p0: String(id), p1: shape.kind }),
           'error',
         )
         return { ok: false, message: '该曲线没有可逐参数编辑的类型。' }
@@ -1840,16 +1842,16 @@ export default {
       const object = findObject(geoSession.getState().document, id)
       const shape = curveShapeOf(object)
       if (shape === undefined) {
-        notify(`对象 ${String(id)} 不是可反转曲线。`, 'error')
+        notify(t('cad3d.index.object-p0-is-not-a-reversible-curve', { p0: String(id) }), 'error')
         return { ok: false, message: '对象不是曲线。' }
       }
       const reversed = reverseCurveShape(shape)
       if (reversed === undefined) {
-        notify(`曲线 ${String(id)}（${shape.kind}）暂不支持反转。`, 'error')
+        notify(t('cad3d.index.curve-p0-p1-does-not-support-reversal-yet', { p0: String(id), p1: shape.kind }), 'error')
         return { ok: false, message: '该类型暂不支持反转。' }
       }
       const result = await geoSession.update(id, { shape: reversed })
-      if (result.ok === true) notify(`已反转曲线 ${String(id)} 的方向。`, 'info')
+      if (result.ok === true) notify(t('cad3d.index.reversed-the-direction-of-curve-p0', { p0: String(id) }), 'info')
       return result
     }
 
@@ -1982,7 +1984,7 @@ export default {
       if (cplanePickActive !== true) return { ok: true, cancelled: false }
       stopCPlanePick()
       clearCPlaneDetailHint()
-      notify('已取消三点工作平面拾取。', 'info')
+      notify(t('cad3d.index.canceled-cplane-three-point-picking'), 'info')
       return { ok: true, cancelled: true }
     }
 
@@ -2010,8 +2012,8 @@ export default {
       geoOverlay.setHint?.(hint)
       notify(
         restart
-          ? '已重新开始三点设置工作平面；Esc 取消。'
-          : '三点设置工作平面：依次点选原点、X 方向点、Y 方向点；空白处取当前工作平面交点（不创建构造点）。Esc 取消。',
+          ? t('cad3d.index.restarted-three-point-cplane-setup-esc-cancels')
+          : t('cad3d.index.three-point-cplane-setup-pick-the-origin-an-x'),
         'info',
       )
       return { ok: true, active: true, stage: 0, hint }
@@ -2093,7 +2095,7 @@ export default {
         stopCPlanePick()
         const detail = cplaneDetailText(result.cplane)
         showCPlaneDetailHint(`工作平面：自定义；${detail}`)
-        notify(`已设置自定义工作平面：${detail}。`, 'info')
+        notify(t('cad3d.index.custom-cplane-set-p0', { p0: detail }), 'info')
         return { ok: true, complete: true, cplane: result.cplane, applied }
       }
       geoOverlay?.setHint?.(result.hint)
@@ -2108,7 +2110,7 @@ export default {
       if (cplanePickActive) stopCPlanePick()
       const applied = applyCPlane(result.plane, result.name)
       refreshProjectBrowser()
-      notify(`已加载工作平面「${result.name}」。`, 'info')
+      notify(t('cad3d.index.loaded-cplane-p0', { p0: result.name }), 'info')
       return { ...result, cplane: applied.cplane }
     }
 
@@ -2125,7 +2127,7 @@ export default {
         api.refreshRibbon?.()
         refreshProjectBrowser()
       }
-      notify(`已删除工作平面「${result.name}」。`, 'info')
+      notify(t('cad3d.index.deleted-cplane-p0', { p0: result.name }), 'info')
       return result
     }
 
@@ -2147,8 +2149,8 @@ export default {
       const names = result.planes.map((entry) => entry.name)
       notify(
         names.length === 0
-          ? '本机还没有保存的工作平面。用「保存工作平面…」把当前平面存起来。'
-          : `本机已保存 ${names.length} 个工作平面：${names.join('、')}。`,
+          ? t('cad3d.index.no-saved-cplanes-on-this-machine-yet-use-save')
+          : t('cad3d.index.saved-cplanes-on-this-machine-p0-p1', { p0: names.length, p1: names.join('、') }),
         'info',
       )
       return result
@@ -2200,7 +2202,7 @@ export default {
     /** 显示模式命令：着色 → 线框 → 半透明 → 着色。 */
     function cycleDisplayMode() {
       const next = setDisplayMode(nextDisplayMode(displayMode))
-      notify(`显示模式：${displayModeLabel(next)}。`, 'info')
+      notify(t('cad3d.index.display-mode-p0', { p0: displayModeLabel(next) }), 'info')
       return { ok: true, mode: next }
     }
 
@@ -2215,7 +2217,7 @@ export default {
 
     function toggleZebra() {
       const next = setZebraEnabled(!zebraEnabled)
-      notify(`斑马线分析已${next ? '开启' : '关闭'}。`, 'info')
+      notify(t('cad3d.index.zebra-analysis-p0', { p0: next ? t('cad3d.index.enabled') : t('cad3d.index.disabled') }), 'info')
       return { ok: true, enabled: next }
     }
 
@@ -2234,7 +2236,7 @@ export default {
       api.refreshRibbon?.()
       if (options.silent !== true) {
         if (saved.ok !== true) notify(saved.message, 'warn')
-        else notify(`Gumball 已${next.enabled ? '开启' : '关闭'}。`, 'info')
+        else notify(t('cad3d.index.gumball-p0', { p0: next.enabled ? t('cad3d.index.enabled') : t('cad3d.index.disabled') }), 'info')
       }
       return { ok: true, enabled: next.enabled, persisted: saved.ok === true }
     }
@@ -2262,7 +2264,7 @@ export default {
       }
       // 预设切换清空命名：从「斜屋面」点回 World 后，状态栏不能还带着旧名字。
       const applied = applyCPlane(preset, null)
-      notify(`工作平面已切换：${cplaneLabel(activeCPlane)}。`, 'info')
+      notify(t('cad3d.index.cplane-switched-p0', { p0: cplaneLabel(activeCPlane) }), 'info')
       return applied
     }
 
@@ -2307,17 +2309,17 @@ export default {
       // P271：网格只控制显示；on/off 幂等，toggle 返回切换后的状态。
       gridToggle: () => {
         const enabled = toggleCPlaneGrid()
-        notify(`工作平面网格已${enabled ? '显示' : '隐藏'}。`, 'info')
+        notify(t('cad3d.index.cplane-grid-p0', { p0: enabled ? t('cad3d.index.shown-2') : t('cad3d.index.hidden-2') }), 'info')
         return { ok: true, enabled }
       },
       gridOn: () => {
         const enabled = setCPlaneGridEnabled(true)
-        notify('工作平面网格已显示。', 'info')
+        notify(t('cad3d.index.cplane-grid-shown'), 'info')
         return { ok: true, enabled }
       },
       gridOff: () => {
         const enabled = setCPlaneGridEnabled(false)
-        notify('工作平面网格已隐藏（拾取/捕捉不受影响）。', 'info')
+        notify(t('cad3d.index.cplane-grid-hidden-picking-snapping-are'), 'info')
         return { ok: true, enabled }
       },
     }
@@ -2410,8 +2412,8 @@ export default {
         0,
       )
       notify(
-        `已取消编组：组 ${plan.names.length > 0 ? plan.names.join('、') : '（旧编组）'}` +
-          `${count > 0 ? `；保留 ${count} 个其它成员` : ''}；一条 undo。`,
+        t('cad3d.index.ungrouped-group-p0', { p0: plan.names.length > 0 ? plan.names.join('、') : t('cad3d.index.legacy-group') }) +
+          t('cad3d.index.p0-one-undo', { p0: count > 0 ? t('cad3d.index.kept-p0-other-members', { p0: count }) : '' }),
         'info',
       )
       refreshProjectBrowser()
@@ -2439,8 +2441,8 @@ export default {
       const selected = geoSession.getSelectedIds()
       const excluded = candidates.length - selected.length
       notify(
-        `已选择组「${names.join('、')}」：${selected.length} 个对象` +
-          `${excluded > 0 ? `（组内 ${excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+        t('cad3d.index.selected-group-p0-p1-objects', { p0: names.join('、'), p1: selected.length }) +
+          `${excluded > 0 ? t('cad3d.index.p0-in-the-group-are-hidden-locked-excluded-by', { p0: excluded }) : ''}。`,
         'info',
       )
       return { ok: true, ids: selected, groups: names, excluded }
@@ -2477,7 +2479,7 @@ export default {
       }
       const result = await geoSession.applyGroups([{ op: 'delete', id: group.id }])
       if (!result.ok) return result
-      notify(`已删除文档组「${group.name}」（${group.objectIds.length} 个成员；一条 undo）。`, 'info')
+      notify(t('cad3d.index.deleted-document-group-p0-p1-members-one-undo', { p0: group.name, p1: group.objectIds.length }), 'info')
       refreshProjectBrowser()
       api.refreshRibbon?.()
       return result
@@ -2491,7 +2493,7 @@ export default {
       const result = await geoSession.applyGroups(plan.actions, plan.clearLegacyObjectIds)
       if (!result.ok) return result
       notify(
-        `已迁移 ${plan.names.length} 个旧编组为文档组：${plan.names.join('、')}（一条 undo）。`,
+        t('cad3d.index.migrated-p0-legacy-groups-to-document-groups-p1', { p0: plan.names.length, p1: plan.names.join('、') }),
         'info',
       )
       refreshProjectBrowser()
@@ -2512,8 +2514,8 @@ export default {
 
     /** 当前选择里出现块定义/未加载时给可操作原因（选择集成员必须是模型对象）。 */
     function selectionSetSaveReason(state) {
-      if (!state.loaded || !isArchDocument(state.document)) return '几何文档尚未加载。'
-      if (state.busy) return '正在执行其它几何操作，请稍候。'
+      if (!state.loaded || !isArchDocument(state.document)) return t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet')
+      if (state.busy) return t('cad3d.session.another-geometry-operation-is-running-please')
       if (selectedObjectIds(state).length === 0) return '先选择对象再保存选择集。'
       for (const object of selectedObjects(state)) {
         if (isBlockDefinition(object)) {
@@ -2621,7 +2623,7 @@ export default {
       if (set === undefined) return { ok: false, message: `选择集 ${selectionSetId} 不存在。` }
       const result = await geoSession.applySelectionSets([{ op: 'delete', id: set.id }])
       if (!result.ok) return result
-      notify(`已删除选择集「${set.name}」（一条 undo）。`, 'info')
+      notify(t('cad3d.index.deleted-selection-set-p0-one-undo', { p0: set.name }), 'info')
       refreshProjectBrowser()
       api.refreshRibbon?.()
       return result
@@ -2718,7 +2720,7 @@ export default {
             await geoSession.undo()
             return {
               ok: false,
-              message: `创建块时文档被其它操作改动（预测 ${definitionId}/${instanceId}，实际 ${created.join('、') || '无'}）；已撤销，请重试。`,
+              message: `创建块时文档被其它操作改动（预测 ${definitionId}/${instanceId}，实际 ${created.join('、') || t('cad3d.commandsession.none')}）；已撤销，请重试。`,
             }
           }
           geoSession.select(instanceId)
@@ -2833,7 +2835,7 @@ export default {
       if (!result.ok) return result
       const warning =
         result.warnings.length > 0 ? `（${result.warnings.length} 条告警：${result.warnings.join('；')}）` : ''
-      notify(`已炸开块实例 ${id}：生成 ${result.created.length} 个对象${warning}。`, 'info')
+      notify(t('cad3d.index.exploded-block-instance-p0-created-p1-objects-p2', { p0: id, p1: result.created.length, p2: warning }), 'info')
       refreshProjectBrowser()
       api.refreshRibbon?.()
       return result
@@ -2874,7 +2876,7 @@ export default {
             : definition.id,
       }))
       if (definitions.length === 0) {
-        return { ok: false, message: '文档里还没有块定义；先用「创建块…」建立一个。' }
+        return { ok: false, message: t('cad3d.dialog.the-document-has-no-block-definitions-yet') }
       }
       const wanted =
         typeof explicitId === 'string' && explicitId !== ''
@@ -2896,8 +2898,8 @@ export default {
       if (!result.ok) return result
       const editing = result.blockEdit
       notify(
-        `正在编辑块定义「${blockNameOf(editing)}」：${editing?.objectCount ?? 0} 个局部对象。` +
-          '保存写回定义（一条 undo，实例随动）；取消丢弃改动；嵌套定义只读。',
+        t('cad3d.index.editing-block-definition-p0-p1-local-objects', { p0: blockNameOf(editing), p1: editing?.objectCount ?? 0 }) +
+          t('cad3d.index.save-writes-back-to-the-definition-one-undo'),
         'info',
       )
       refreshProjectBrowser()
@@ -2908,12 +2910,12 @@ export default {
     /** 保存块编辑：名称可选；成功后回到真实文档并提示实例已随动。 */
     async function saveBlockEditAction(name) {
       const active = geoSession.getState().blockEdit
-      if (active === null) return { ok: false, message: '当前不在块编辑模式。' }
+      if (active === null) return { ok: false, message: t('cad3d.session.not-currently-in-block-edit-mode') }
       const result = await geoSession.saveBlockEdit(name)
       if (!result.ok) return result
       notify(
-        `已保存块定义「${result.name === '' ? active.id ?? result.definitionId : result.name}」` +
-          `（${result.objectCount} 个局部对象，一条 undo；实例已随动）。`,
+        t('cad3d.index.saved-block-definition-p0', { p0: result.name === '' ? active.id ?? result.definitionId : result.name }) +
+          t('cad3d.index.p0-local-objects-one-undo-instances-updated', { p0: result.objectCount }),
         'info',
       )
       refreshProjectBrowser()
@@ -2924,10 +2926,10 @@ export default {
     /** 取消块编辑：丢弃临时文档；真实文档与历史不变。 */
     async function cancelBlockEditAction() {
       const active = geoSession.getState().blockEdit
-      if (active === null) return { ok: false, message: '当前不在块编辑模式。' }
+      if (active === null) return { ok: false, message: t('cad3d.session.not-currently-in-block-edit-mode') }
       const result = await geoSession.cancelBlockEdit()
       if (!result.ok) return result
-      notify(`已取消块编辑${active.name === '' ? '' : `「${active.name}」`}；文档未改动。`, 'info')
+      notify(t('cad3d.index.canceled-block-editing-p0-the-document-is', { p0: active.name === '' ? '' : `「${active.name}」` }), 'info')
       refreshProjectBrowser()
       api.refreshRibbon?.()
       return result
@@ -3026,7 +3028,7 @@ export default {
     function saveCurrentNamedView(name) {
       const camera = currentCameraState()
       if (camera === null) {
-        return { ok: false, message: '三维视口尚未就绪，无法保存视图。' }
+        return { ok: false, message: t('cad3d.dialog.the-3d-viewport-is-not-ready-the-view-cannot-be') }
       }
       const result = viewStore.save(name, camera, displayMode)
       if (result.ok !== true) return result
@@ -3065,7 +3067,7 @@ export default {
       activeViewName = result.name
       activeViewSnapshot = currentCameraState()
       refreshViewStatus()
-      notify(`已加载视图「${result.name}」。`, 'info')
+      notify(t('cad3d.index.loaded-view-p0', { p0: result.name }), 'info')
       return result
     }
 
@@ -3081,7 +3083,7 @@ export default {
         activeViewSnapshot = null
         refreshViewStatus()
       }
-      notify(`已删除视图「${result.name}」。`, 'info')
+      notify(t('cad3d.index.deleted-view-p0', { p0: result.name }), 'info')
       return result
     }
 
@@ -3092,8 +3094,8 @@ export default {
       const names = result.views.map((entry) => entry.name)
       notify(
         names.length === 0
-          ? '本机还没有保存的命名视图。用「保存视图…」把当前相机存起来。'
-          : `本机已保存 ${names.length} 个命名视图：${names.join('、')}。`,
+          ? t('cad3d.index.no-saved-named-views-on-this-machine-yet-use')
+          : t('cad3d.index.named-views-saved-on-this-machine-p0-p1', { p0: names.length, p1: names.join('、') }),
         'info',
       )
       return result
@@ -3153,8 +3155,8 @@ export default {
           // 管理器/命令都要能看到恢复结果；对话框路径由 onSuccess 通知。
           if (result !== null && typeof result === 'object' && result.ok === true) {
             notify(
-              `已恢复选择集「${result.name ?? ''}」：${result.count ?? 0} 个对象` +
-                `${(result.excluded ?? 0) > 0 ? `（${result.excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+              t('cad3d.dialog.restored-selection-set-p0-p1-objects', { p0: result.name ?? '', p1: result.count ?? 0 }) +
+                `${(result.excluded ?? 0) > 0 ? t('cad3d.dialog.p0-hidden-locked-excluded-by-filter', { p0: result.excluded }) : ''}。`,
               'info',
             )
           }
@@ -3210,7 +3212,7 @@ export default {
         const rows = layerRows(geoSession.getState().document)
         const layer = rows.find((row) => row.id === id)
         if (layer === undefined) {
-          return { ok: false, message: `图层 ${id} 不存在，无法删除。` }
+          return { ok: false, message: t('cad3d.dialog.layer-p0-does-not-exist-and-cannot-be-deleted', { p0: id }) }
         }
         // 面板行按钮与功能区命令共用这一条入口：层上有对象时先选迁移目标层。
         return openDeleteLayerDialog(api, { session: geoSession, layer, layers: rows })
@@ -3220,7 +3222,7 @@ export default {
         if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
         const result = await geoSession.setCurrentLayer(id)
         if (!result.ok) return result
-        notify(`当前图层已切换到 ${layerNameById(id)}。`, 'info')
+        notify(t('cad3d.index.current-layer-switched-to-p0', { p0: layerNameById(id) }), 'info')
         return result
       },
       assignLayer: () => openAssignLayerDialog(api, { session: geoSession }),
@@ -3264,8 +3266,8 @@ export default {
         }
         if (hit.faceId === null) {
           notify(
-            `实体 ${hit.bodyId} 的面号无法确定（内核未返回 faceOfTriangle），` +
-              '这次点击只选中了实体。',
+            t('cad3d.index.the-face-number-of-body-p0-cannot-be-determined', { p0: hit.bodyId }) +
+              t('cad3d.index.this-click-selected-only-the-body'),
             'error',
           )
           return
@@ -3440,7 +3442,7 @@ export default {
         for (const id of ids) {
           const result = await session.transformBody(id, spec)
           if (result.ok !== true) {
-            notify(result.message ?? `实体 ${id} 变换失败。`, 'error')
+            notify(result.message ?? t('cad3d.index.body-p0-transform-failed', { p0: id }), 'error')
             return
           }
         }
@@ -3450,17 +3452,17 @@ export default {
         for (const id of ids) {
           const result = await applySdfGumballTransform(id, op, request.center)
           if (result.ok !== true) {
-            notify(result.message ?? `SDF 对象 ${id} 变换失败。`, 'error')
+            notify(result.message ?? t('cad3d.index.sdf-object-p0-transform-failed', { p0: id }), 'error')
             return
           }
         }
         const preview = await sdfSession.preview()
         if (preview.ok !== true) {
-          notify(`SDF 变换已应用，但预览失败：${preview.message ?? '内核未返回原因'}`, 'warn')
+          notify(t('cad3d.index.sdf-transform-applied-but-preview-failed-p0', { p0: preview.message ?? t('cad3d.index.the-kernel-returned-no-reason') }), 'warn')
         }
         return
       }
-      notify('当前选择不支持 Gumball 变换。', 'warn')
+      notify(t('cad3d.index.the-current-selection-does-not-support-gumball'), 'warn')
     }
 
     /**
@@ -3477,7 +3479,7 @@ export default {
       if (snapCreating) return
       const point = hit?.snap?.point
       if (!Array.isArray(point) || point.length < 3) {
-        notify('捕捉点坐标无效，无法创建构造点。', 'error')
+        notify(t('cad3d.index.invalid-snap-point-coordinates-construction'), 'error')
         return
       }
       snapCreating = true
@@ -3487,7 +3489,7 @@ export default {
           notify(created.message, 'error')
           return
         }
-        notify(`已在${snapLabel(hit.snap.type)}创建构造点 ${created.id}。`, 'info')
+        notify(t('cad3d.index.created-construction-point-p1-at-p0', { p0: snapLabel(hit.snap.type), p1: created.id }), 'info')
         pickController.handlePick({ id: created.id, kind: 'point' })
       } finally {
         snapCreating = false
@@ -3630,17 +3632,17 @@ export default {
       if (!objectMatchesFilter(object, selectionFilters.get())) {
         geoSession.select(null)
         subSelection.clearSelection()
-        notify('被选择过滤器排除。', 'warn')
+        notify(t('cad3d.index.excluded-by-the-selection-filter'), 'warn')
         return true
       }
       const subMode = subSelection.snapshot().subMode
-      const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
+      const label = MESH_SUB_MODE_LABELS[subMode] ?? t('cad3d.index.sub-object')
       // P261：多重曲面没有“顶点子对象”可展示（B-Rep 顶点不是显示网格顶点），
       // 明说能力边界而不是悄悄退化成对象选择。
       if (hit.kind === 'polysurface' && subMode === 'vertex') {
         geoSession.select(objectId)
         subSelection.clearSelection()
-        notify('多重曲面子对象只支持面 / 边（P2），顶点选择请用网格。', 'warn')
+        notify(t('cad3d.index.polysurface-sub-objects-support-faces-and-edges'), 'warn')
         return true
       }
       const selection = subSelectionForHit(hit, pointer, subMode, object)
@@ -3651,9 +3653,9 @@ export default {
         subSelection.clearSelection()
         notify(
           hit.kind === 'polysurface' && subMode === 'face'
-            ? '没有点中面：这份多重曲面缺少逐面 triangleCount（P259 旧对象），' +
-                '请重新生成多重曲面；已选中对象。'
-            : `没有点中${label}，只选中了对象。`,
+            ? t('cad3d.index.no-face-was-hit-this-polysurface-lacks-per-face') +
+                t('cad3d.index.regenerate-the-polysurface-the-object-was')
+            : t('cad3d.index.no-p0-was-hit-only-the-object-was-selected', { p0: label }),
           'warn',
         )
         return true
@@ -3662,7 +3664,7 @@ export default {
       // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮子对象。
       geoSession.select(objectId)
       if (applied.toggledOff) {
-        notify(`已取消 ${objectId} 的${label}选择（剩余 ${applied.count} 个）。`, 'info')
+        notify(t('cad3d.index.deselected-p1-on-p0-p2-remaining', { p0: objectId, p1: label, p2: applied.count }), 'info')
       } else {
         const geometry = decodeMeshGeometry(object)
         const polyFaceOfTriangle =
@@ -3677,8 +3679,8 @@ export default {
         const suffix =
           selection.kind === 'mesh-face' && !isMappedPoly ? '（三角形序号）' : ''
         notify(
-          `子对象：${objectId} ${label}${suffix}；当前 ${applied.count} 个` +
-            '（Ctrl/⌘ 切换、Shift 追加，Esc 清空）。',
+          t('cad3d.index.sub-object-p0-p1-p2-p3-currently', { p0: objectId, p1: label, p2: suffix, p3: applied.count }) +
+            t('cad3d.index.ctrl-toggles-shift-adds-esc-clears'),
           'info',
         )
       }
@@ -3769,7 +3771,7 @@ export default {
       const picked = findObject(state.document, hit.id)
       const subModeState = subSelection.snapshot()
       if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
-        notify('被选择过滤器排除。', 'warn')
+        notify(t('cad3d.index.excluded-by-the-selection-filter'), 'warn')
         return
       }
       if (
@@ -3777,13 +3779,13 @@ export default {
         subModeState.mode === true &&
         (hit.kind === 'mesh' || hit.kind === 'polysurface')
       ) {
-        const label = MESH_SUB_MODE_LABELS[subModeState.subMode] ?? '子对象'
+        const label = MESH_SUB_MODE_LABELS[subModeState.subMode] ?? t('cad3d.index.sub-object')
         const selection = subSelectionForHit(hit, pointer, subModeState.subMode, picked)
         if (selection === null) {
           notify(
             hit.kind === 'polysurface' && subModeState.subMode === 'face'
-              ? '没有点中面：这份多重曲面缺少逐面 triangleCount（P259 旧对象），请重新生成后再按面选择。'
-              : `没有点中${label}，请再点一次表面。`,
+              ? t('cad3d.index.no-face-was-hit-this-polysurface-lacks-per-face-2')
+              : t('cad3d.index.no-p0-was-hit-click-the-surface-again', { p0: label }),
             'warn',
           )
           return
@@ -3815,16 +3817,16 @@ export default {
         const pickStage = promptState?.stage === 'pick'
         if (pickStage) {
           if (hit === null || hit === undefined || typeof hit.id !== 'string') {
-            notify('请点选曲线本身；空白处点击不改变当前选择（Esc 取消）。', 'info')
+            notify(t('cad3d.index.click-the-curve-itself-clicking-empty-space'), 'info')
             return
           }
           const point = Array.isArray(hit.point) ? hit.point : null
           if (point === null) {
-            notify('这次拾取没有拿到点坐标，请再点一次曲线。', 'warn')
+            notify(t('cad3d.index.no-point-coordinates-were-returned-from-this'), 'warn')
             return
           }
           void curvePromptSession.pickAt(hit.id, point).then((result) => {
-            if (result?.ok === false) notify(result.message ?? result.output ?? '拾取失败。', 'warn')
+            if (result?.ok === false) notify(result.message ?? result.output ?? t('cad3d.index.pick-failed'), 'warn')
           })
           return
         }
@@ -3852,7 +3854,7 @@ export default {
           // 才不会同时显示“上一条曲线 + 这个 SDF”。
           if (geoSession.getState().selectedIds.length > 0) geoSession.select(null)
           if (selectedSolidBodyIds().length > 0) session.selectBody(null)
-          notify(`已选中 SDF 对象 ${hit.id}（客户端会话，未写入文档）。`, 'info')
+          notify(t('cad3d.index.selected-sdf-object-p0-client-session-not', { p0: hit.id }), 'info')
         }
         return
       }
@@ -3886,7 +3888,7 @@ export default {
       const picked = findObject(geoSession.getState().document, hit.id)
       if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
         geoSession.select(null)
-        notify('被选择过滤器排除。', 'warn')
+        notify(t('cad3d.index.excluded-by-the-selection-filter'), 'warn')
         return
       }
       if (modifiers.additive === true) {
@@ -3894,7 +3896,7 @@ export default {
         const inGroup = picked !== undefined && groupNamesOf([picked], state.document).length > 0
         geoSession.toggleSelect(hit.id)
         if (inGroup) {
-          notify(`Ctrl/⌘ 点击：只选择组成员 ${hit.id}；单击空白对象可选整组。`, 'info')
+          notify(t('cad3d.index.ctrl-click-select-only-group-member-p0-clicking', { p0: hit.id }), 'info')
         }
         return
       }
@@ -4017,11 +4019,11 @@ export default {
           return object !== undefined && objectMatchesFilter(object, selectionFilters.get())
         })
         if (filtered.length < raw.length) {
-          notify(`框选排除 ${raw.length - filtered.length} 个被过滤器排除的子对象。`, 'warn')
+          notify(t('cad3d.index.window-selection-excluded-p0-sub-objects-by-the', { p0: raw.length - filtered.length }), 'warn')
         }
         const handled = selectionController.handleSubBox(filtered, modifiers, mode)
         const applied = Array.isArray(handled?.subSelections) ? handled.subSelections : []
-        const label = MESH_SUB_MODE_LABELS[sessionState.subMode] ?? '子对象'
+        const label = MESH_SUB_MODE_LABELS[sessionState.subMode] ?? t('cad3d.index.sub-object')
         const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
         geoOverlay?.setHint?.(
           `${modeLabel}：${raw.length} 个子对象${label}（当前 ${applied.length} 个）`,
@@ -4047,7 +4049,7 @@ export default {
         additive ? [...new Set([...current, ...objectIds])] : objectIds,
       )
       const subMode = next.subMode
-      const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
+      const label = MESH_SUB_MODE_LABELS[subMode] ?? t('cad3d.index.sub-object')
       const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
       geoOverlay?.setHint?.(
         `${modeLabel}：${raw.length} 个子对象${label}（当前 ${next.count} 个）`,
@@ -4490,7 +4492,7 @@ export default {
         ? api.profile.profile.name
         : typeof api.profile?.profile?.id === 'string' && api.profile.profile.id !== ''
           ? api.profile.profile.id
-          : '当前工作台'
+          : t('cad3d.browser.current-workspace')
     const projectBrowser = createGeoBrowserPanel(geoSession, {
       notify,
       // P318：左栏搜索框 / 图层色块用平台原语（旧宿主自动退回原生控件）。
@@ -4678,7 +4680,7 @@ export default {
             }
           }
           // 下载成功才追加合规提示（P224）：失败路径保留原文，不混入免责声明。
-          notify(`已导出 STEP：${result.fileName}。${EXPORT_LEGAL_NOTICE}`, 'info')
+          notify(t('cad3d.index.exported-step-p0-p1', { p0: result.fileName, p1: exportLegalNotice() }), 'info')
           return result
         },
       },
@@ -4735,7 +4737,7 @@ export default {
         typeof skipped[0]?.reason === 'string' && skipped[0].reason !== ''
           ? `；原因：${skipped[0].reason}`
           : ''
-      notify(`DXF 跳过 ${skipped.length} 个实体：${summary}${firstReason}`, 'warn')
+      notify(t('cad3d.index.dxf-skipped-p0-entities-p1-p2', { p0: skipped.length, p1: summary, p2: firstReason }), 'warn')
     }
 
     /** DXF 转换提示（图层未映射/样条按折线/块引用等）：逐条显示，最多 3 条。 */
@@ -4759,7 +4761,7 @@ export default {
       const state = geoSession.getState()
       const object = findObject(state.document, objectId)
       if (object === undefined || object.kind !== 'nurbs-curve') {
-        return { ok: false, message: `NURBS 曲线 ${objectId} 已不存在。` }
+        return { ok: false, message: t('cad3d.dialog.nurbs-curve-p0-no-longer-exists', { p0: objectId }) }
       }
       // 内核编辑可能耗时；完成后再核对定义签名，防止把基于旧几何算出的控制点
       // 写进已经被拖拽/权重编辑过的新文档。
@@ -4841,8 +4843,8 @@ export default {
         geoSession.select(objectId)
       }
       notify(
-        `已${kind === 'insert' ? '插入' : '删除'}节点（${parameterText}）：` +
-          `极点 ${before.poles}→${plan.poleCountAfter}、节点 ${before.knots}→${plan.knotCountAfter}；一条 undo。`,
+        t('cad3d.index.p0-knots-p1', { p0: kind === 'insert' ? t('cad3d.dialog.insert') : t('cad3d.dialog.delete'), p1: parameterText }) +
+          t('cad3d.index.poles-p0-p1-knots-p2-p3-one-undo', { p0: before.poles, p1: plan.poleCountAfter, p2: before.knots, p3: plan.knotCountAfter }),
         'info',
       )
       return {
@@ -5024,8 +5026,8 @@ export default {
             const id = result.ids[0]
             if (typeof id === 'string') geoSession.select(id)
             notify(
-              `已连接 ${sources.length} 条曲线为 1 条复合曲线（${typed.shape.segments.length} 段，` +
-                `${typed.shape.closed ? '闭合' : '开放'}）。`,
+              t('cad3d.index.joined-p0-curves-into-1-polycurve-p1-segments', { p0: sources.length, p1: typed.shape.segments.length }) +
+                `${typed.shape.closed ? t('cad3d.panel.closed') : t('cad3d.index.open')}）。`,
               'info',
             )
             return { ok: true, id, closed: typed.shape.closed, shape: typed.shape }
@@ -5043,8 +5045,8 @@ export default {
           const id = result.ids[0]
           if (typeof id === 'string') geoSession.select(id)
           notify(
-            `已连接 ${sources.length} 条线为 1 条多段线（${joined.pointIds.length} 点，` +
-              `${joined.closed ? '闭合' : '开放'}）。`,
+            t('cad3d.index.joined-p0-lines-into-1-polyline-p1-points', { p0: sources.length, p1: joined.pointIds.length }) +
+              `${joined.closed ? t('cad3d.panel.closed') : t('cad3d.index.open')}）。`,
             'info',
           )
           return {
@@ -5078,7 +5080,7 @@ export default {
           )
           if (existing !== null) {
             geoSession.select(existing.id)
-            notify(`投影点与已有点 ${existing.id} 重合（${summary}），已直接选中。`, 'info')
+            notify(t('cad3d.index.the-projected-point-coincides-with-existing', { p0: existing.id, p1: summary }), 'info')
             return {
               ok: true,
               id: existing.id,
@@ -5091,7 +5093,7 @@ export default {
           if (!created.ok) return created
           const id = created.ids[0]
           if (typeof id === 'string') geoSession.select(id)
-          notify(`已投影到曲线 ${target.curve.id}（${summary}），创建点 ${String(id)}。`, 'info')
+          notify(t('cad3d.index.projected-onto-curve-p0-p1-created-point-p2', { p0: target.curve.id, p1: summary, p2: String(id) }), 'info')
           return {
             ok: true,
             id,
@@ -5162,7 +5164,7 @@ export default {
               )
               .join('；')
             notify(
-              `已删除网格子对象：${detail}（一条 undo，可用 u 撤销）。`,
+              t('cad3d.index.deleted-mesh-sub-objects-p0-one-undo-use-u-to', { p0: detail }),
               'info',
             )
             return {
@@ -5182,21 +5184,21 @@ export default {
               for (const bodyId of bodyIds) {
                 const disposed = await session.disposeBody(bodyId)
                 if (disposed.ok !== true) {
-                  notify(disposed.message ?? `删除实体 ${bodyId} 失败。`, 'error')
+                  notify(disposed.message ?? t('cad3d.index.deleting-body-p0-failed', { p0: bodyId }), 'error')
                   return disposed
                 }
               }
-              notify(`已删除 ${bodyIds.length} 个三维实体（内核 dispose）。`, 'info')
+              notify(t('cad3d.index.deleted-p0-3d-bodies-kernel-dispose', { p0: bodyIds.length }), 'info')
               return { ok: true, deletedBodies: bodyIds.length, bodyIds }
             }
             const sdfObject = selectedSdfObject()
             if (sdfObject !== null) {
               const removed = sdfSession.remove(sdfObject.id)
               if (removed.ok !== true) {
-                notify(removed.message ?? `删除 SDF 对象 ${sdfObject.id} 失败。`, 'error')
+                notify(removed.message ?? t('cad3d.index.deleting-sdf-object-p0-failed', { p0: sdfObject.id }), 'error')
                 return removed
               }
-              notify(`已删除 SDF 对象 ${sdfObject.id}（客户端会话，未写文档）。`, 'info')
+              notify(t('cad3d.index.deleted-sdf-object-p0-client-session-not', { p0: sdfObject.id }), 'info')
               return { ok: true, deletedSdf: sdfObject.id }
             }
             return { ok: false, message: '先选择一个几何对象、实体或 SDF 对象。' }
@@ -5207,13 +5209,13 @@ export default {
             const result = await geoSession.script([{ op: 'delete', ids }])
             if (!result.ok) return result
             geoSession.select(null)
-            notify(`已删除 ${ids.length} 个对象（一条 undo）。`, 'info')
+            notify(t('cad3d.index.deleted-p0-objects-one-undo', { p0: ids.length }), 'info')
             return { ok: true, deleted: ids.length, ids }
           }
           const id = ids[0]
           const result = await geoSession.remove(id)
           if (!result.ok) return result
-          notify(`已删除 ${result.deleted ?? id}。`, 'info')
+          notify(t('cad3d.index.deleted-p0', { p0: result.deleted ?? id }), 'info')
           return result
         },
         undo: () => geoSession.undo(),
@@ -5224,7 +5226,7 @@ export default {
           const result = await geoSession.save()
           if (!result.ok) return result
           const path = result.path === '' ? 'arch-geo.json' : result.path
-          notify(`几何文档已保存：${path}`, 'info')
+          notify(t('cad3d.index.geometry-document-saved-p0', { p0: path }), 'info')
           return result
         },
         saveAs: () => {
@@ -5285,7 +5287,7 @@ export default {
           )
           if (!result.ok) return result
           if (result.saved === true && typeof result.savedPath === 'string') {
-            notify(`已导出 3dm：已保存到 ${result.savedPath}。${EXPORT_LEGAL_NOTICE}`, 'info')
+            notify(t('cad3d.index.exported-3dm-saved-to-p0-p1', { p0: result.savedPath, p1: exportLegalNotice() }), 'info')
             notifyThreeDmWarnings(result.warnings)
             return result
           }
@@ -5300,7 +5302,7 @@ export default {
               message: `下载 3dm 文件失败：${error instanceof Error ? error.message : String(error)}`,
             }
           }
-          notify(`已导出 3dm：${result.filename}。${EXPORT_LEGAL_NOTICE}`, 'info')
+          notify(t('cad3d.index.exported-3dm-p0-p1', { p0: result.filename, p1: exportLegalNotice() }), 'info')
           notifyThreeDmWarnings(result.warnings)
           return result
         },
@@ -5328,7 +5330,7 @@ export default {
           const result = await geoSession.importDxf(file)
           if (!result.ok) return result
           view?.fit?.()
-          notify(`已导入 DXF 曲线 ${result.count} 条（一条 undo）。`, 'info')
+          notify(t('cad3d.index.imported-p0-dxf-curves-one-undo', { p0: result.count }), 'info')
           notifyDxfNotes(result.notes)
           notifyDxfSkipped(result.skipped)
           return result
@@ -5344,7 +5346,7 @@ export default {
           )
           if (!result.ok) return result
           if (result.saved === true && typeof result.savedPath === 'string') {
-            notify(`已导出 DXF：已保存到 ${result.savedPath}。${EXPORT_LEGAL_NOTICE}`, 'info')
+            notify(t('cad3d.index.exported-dxf-saved-to-p0-p1', { p0: result.savedPath, p1: exportLegalNotice() }), 'info')
             notifyDxfNotes(result.notes)
             notifyDxfSkipped(result.skipped)
             return result
@@ -5360,7 +5362,7 @@ export default {
               message: `下载 DXF 文件失败：${error instanceof Error ? error.message : String(error)}`,
             }
           }
-          notify(`已导出 DXF：${result.filename}。${EXPORT_LEGAL_NOTICE}`, 'info')
+          notify(t('cad3d.index.exported-dxf-p0-p1', { p0: result.filename, p1: exportLegalNotice() }), 'info')
           notifyDxfNotes(result.notes)
           notifyDxfSkipped(result.skipped)
           return result
@@ -5470,9 +5472,9 @@ export default {
         if (!result.ok) return result
         const measure = result.measure
         notify(
-          `网格测量 ${object.id}：体积 ${formatVolume(measure.volume)}、` +
-            `面积 ${formatArea(measure.area)}、三角 ${measure.triangleCount}、` +
-            `${measure.manifold === true ? '流形' : '非流形'}。`,
+          t('cad3d.index.mesh-measurement-p0-volume-p1', { p0: object.id, p1: formatVolume(measure.volume) }) +
+            t('cad3d.index.area-p0-triangles-p1', { p0: formatArea(measure.area), p1: measure.triangleCount }) +
+            `${measure.manifold === true ? t('cad3d.panel.manifold') : t('cad3d.index.non-manifold')}。`,
           'info',
         )
         return result
@@ -5615,10 +5617,10 @@ export default {
       } catch (error) {
         return {
           ok: false,
-          message: `下载网格失败：${error instanceof Error ? error.message : String(error)}`,
+          message: t('cad3d.dialog.failed-to-download-mesh-p0', { p0: error instanceof Error ? error.message : String(error) }),
         }
       }
-      notify(EXPORT_LEGAL_NOTICE, 'info')
+      notify(exportLegalNotice(), 'info')
       lastMeshExport = {
         objectId,
         format,
@@ -5899,8 +5901,8 @@ export default {
         return openMeshBooleanDialog(api, {
           meshSession,
           meshes: [
-            { id: first.id, label: `${first.triangleCount ?? '?'} 三角` },
-            { id: second.id, label: `${second.triangleCount ?? '?'} 三角` },
+            { id: first.id, label: t('cad3d.dialog.p0-triangles-2', { p0: first.triangleCount ?? '?' }) },
+            { id: second.id, label: t('cad3d.dialog.p0-triangles-2', { p0: second.triangleCount ?? '?' }) },
           ],
         })
       }
@@ -5953,7 +5955,7 @@ export default {
               dataBase64: result.bytesBase64,
               mime: 'application/octet-stream',
             })
-            notify(EXPORT_LEGAL_NOTICE, 'info')
+            notify(exportLegalNotice(), 'info')
           },
         })
       }
@@ -5999,7 +6001,7 @@ export default {
         const result = await sdfSession.preview()
         if (result.ok === true) {
           const info = result.preview?.info
-          notify(`SDF 预览：${formatSdfPreviewInfo(info)}（近似网格，非 B-rep）。`, 'info')
+          notify(t('cad3d.index.sdf-preview-p0-approximate-mesh-not-a-b-rep', { p0: formatSdfPreviewInfo(info) }), 'info')
         }
         return result
       },
@@ -6007,10 +6009,10 @@ export default {
         const result = await sdfSession.toMesh()
         if (result.ok === true) {
           const triangles = Number.isFinite(result.triangleCount)
-            ? `${result.triangleCount} 三角`
+            ? t('cad3d.dialog.p0-triangles-2', { p0: result.triangleCount })
             : '三角数未知'
           notify(
-            `已创建网格对象 ${String(result.id ?? '')}（${triangles}；SDF 近似网格，非 B-rep）。`,
+            t('cad3d.index.created-mesh-object-p0-p1-sdf-approximate-mesh', { p0: String(result.id ?? ''), p1: triangles }),
             'info',
           )
         }
@@ -6024,7 +6026,7 @@ export default {
         }
         const result = sdfSession.remove(id)
         if (result.ok === true) {
-          notify(`已删除 SDF 对象 ${id}（已转换的文档网格保留）。`, 'info')
+          notify(t('cad3d.index.deleted-sdf-object-p0-converted-document-meshes', { p0: id }), 'info')
         }
         return result
       },
@@ -6073,12 +6075,12 @@ export default {
     }
 
     const BREP_LABELS = Object.freeze({
-      fillet: '圆角',
-      chamfer: '倒角',
+      fillet: t('cad3d.session.fillet'),
+      chamfer: t('cad3d.session.chamfer'),
       shell: '抽壳',
       offset: '偏移体',
-      thicken: '加厚',
-      section: '截面',
+      thicken: t('cad3d.session.thicken'),
+      section: t('cad3d.dialog.section'),
     })
 
     /**
@@ -6100,8 +6102,8 @@ export default {
           ? `；交线 ${tessellated.edgeCount} 条`
           : ''
       notify(
-        `${label} ${applied.brepId}：${volumeText}面积 ${formatArea(result.area)}、` +
-          `${result.faceCount} 面、${result.valid ? '有效' : '无效'}${edges}。`,
+        t('cad3d.index.p0-p1-p2-area-p3', { p0: label, p1: applied.brepId, p2: volumeText, p3: formatArea(result.area) }) +
+          t('cad3d.index.p0-faces-p1-p2', { p0: result.faceCount, p1: result.valid ? t('cad3d.panel.valid') : t('cad3d.index.invalid'), p2: edges }),
         'info',
       )
       if (!tessellated.ok) {
@@ -6140,7 +6142,7 @@ export default {
       section: () => brepPromptSession.start('section'),
       toggleDisplay: () => {
         const mode = brepSession.cycleDisplayMode()
-        notify(`B-rep 显示模式：${BREP_DISPLAY_LABELS[mode]}。`, 'info')
+        notify(t('cad3d.index.b-rep-display-mode-p0', { p0: BREP_DISPLAY_LABELS[mode] }), 'info')
         return { ok: true, displayMode: mode }
       },
       clearResults: async () => {
@@ -6148,7 +6150,7 @@ export default {
         const count = Array.isArray(state.results) ? state.results.length : 0
         const cleared = await brepSession.clearAll()
         if (!cleared.ok) return cleared
-        notify(`已清空 ${cleared.cleared ?? count} 个 B-rep 结果。`, 'info')
+        notify(t('cad3d.index.cleared-p0-b-rep-results', { p0: cleared.cleared ?? count }), 'info')
         return cleared
       },
     }
@@ -6217,8 +6219,8 @@ export default {
       const tessellated = await brepSession.tessellate(adopted.brepId)
       const result = adopted.result
       notify(
-        `${label} ${adopted.brepId}：面积 ${formatArea(result.area)}、` +
-          `${result.faceCount} 面、${result.valid ? '有效' : '无效'}。`,
+        t('cad3d.index.p0-p1-area-p2', { p0: label, p1: adopted.brepId, p2: formatArea(result.area) }) +
+          t('cad3d.index.p0-faces-p1', { p0: result.faceCount, p1: result.valid ? t('cad3d.panel.valid') : t('cad3d.index.invalid') }),
         'info',
       )
       if (tessellated.ok !== true) {
@@ -6374,8 +6376,8 @@ export default {
       if (result.ok !== true) return result
       notify(
         color === null
-          ? `已清除 ${patches.length} 个多重曲面的选中面颜色（一条 undo）。`
-          : `已设置 ${patches.length} 个多重曲面的选中面颜色 ${color}（一条 undo）。`,
+          ? t('cad3d.index.cleared-the-selected-face-colors-of-p0', { p0: patches.length })
+          : t('cad3d.index.set-the-selected-face-color-of-p0-polysurfaces', { p0: patches.length, p1: color }),
         'info',
       )
       return { ok: true, patches, faceColors: color }
@@ -6415,7 +6417,7 @@ export default {
           ? `，体积 ${formatVolume(result.volume)}`
           : ''
       notify(
-        `已${isOffset ? '偏移' : '加厚'} ${currentObject.id} → ${isOffset ? 'offset-surface' : 'shell-surface'} ${String(created.id)}${detail}；来源保留，一条 undo。`,
+        t('cad3d.index.p0-p1-p2-p3-p4-source-kept-one-undo', { p0: isOffset ? t('cad3d.index.offset') : t('cad3d.session.thicken'), p1: currentObject.id, p2: isOffset ? 'offset-surface' : 'shell-surface', p3: String(created.id), p4: detail }),
         'info',
       )
       return { ok: true, id: created.id, payload: payload.payload }
@@ -6491,8 +6493,8 @@ export default {
         const result = preview.result ?? {}
         const detail = Number.isFinite(result.area) ? `，面积 ${formatArea(result.area)}` : ''
         notify(
-          `已按曲线修剪 ${target.id} → trimmed-surface ${String(created.id)}${detail}；` +
-            '来源保留，一条 undo（可用「恢复修剪…」回退）。',
+          t('cad3d.index.trimmed-by-curve-p0-trimmed-surface-p1-p2', { p0: target.id, p1: String(created.id), p2: detail }) +
+            t('cad3d.index.source-kept-one-undo-revert-with-untrim'),
           'info',
         )
         return { ok: true, id: created.id, payload: payload.payload }
@@ -6531,8 +6533,8 @@ export default {
         const result = preview.result ?? {}
         const detail = Number.isFinite(result.area) ? `，面积 ${formatArea(result.area)}` : ''
         notify(
-          `已用 ${currentSpec.curves.length} 条边界建面 → patch-surface ${String(created.id)}` +
-            `${detail}；来源曲线保留，一条 undo。`,
+          t('cad3d.index.built-a-surface-from-p0-boundaries-patch', { p0: currentSpec.curves.length, p1: String(created.id) }) +
+            t('cad3d.index.p0-source-curves-kept-one-undo', { p0: detail }),
           'info',
         )
         return { ok: true, id: created.id, payload: payload.payload }
@@ -6626,7 +6628,7 @@ export default {
           if (created.ok !== true) return created
           if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
           notify(
-            `已双轨扫掠生成 polysurface ${String(created.id)}，面积 ${formatArea(snapshot.area)}；来源曲线保留，一条 undo。`,
+            t('cad3d.index.swept-two-rails-into-polysurface-p0-area-p1', { p0: String(created.id), p1: formatArea(snapshot.area) }),
             'info',
           )
           return { ok: true, id: created.id }
@@ -6671,8 +6673,8 @@ export default {
         if (updated.ok !== true) return updated
         notify(
           obj.kind === 'extrude-surface'
-            ? `已延伸拉伸面 ${obj.id}（+${formatNumber(distance, 4)} m，总长 ${formatNumber(built.nextLength, 4)} m，一条 undo）。`
-            : `已延伸 NURBS 曲面 ${obj.id} 边界 ${String(side).toUpperCase()}（+${formatNumber(distance, 4)} m，一条 undo）。`,
+            ? t('cad3d.index.extended-extrude-surface-p0-p1-m-total-p2-m-one', { p0: obj.id, p1: formatNumber(distance, 4), p2: formatNumber(built.nextLength, 4) })
+            : t('cad3d.index.extended-nurbs-surface-p0-boundary-p1-p2-m-one', { p0: obj.id, p1: String(side).toUpperCase(), p2: formatNumber(distance, 4) }),
           'info',
         )
         return { ok: true, id: obj.id }
@@ -6776,7 +6778,7 @@ export default {
                 ? `面积 ${formatArea(result.area)}、${result.faceCount} 面`
                 : '结果已写入文档'
             notify(
-              `已连接 ${sources.length} 个曲面（${detail}）；来源保留，joined-surface ${String(created.id)} 一条 undo。`,
+              t('cad3d.index.joined-p0-surfaces-p1-sources-kept-joined', { p0: sources.length, p1: detail, p2: String(created.id) }),
               'info',
             )
             return { ok: true, id: created.id, payload: payload.payload }
@@ -6828,9 +6830,9 @@ export default {
           if (created.ok !== true) return created
           if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
           notify(
-            `已生成多重曲面 ${String(created.id)}：${snapshot.faceCount ?? 0} 面 / ` +
-              `${snapshot.edgeCount ?? 0} 边，面积 ${formatArea(snapshot.area)}；` +
-              'B-Rep 快照、拓扑与显示网格已写入文档（一条 undo，保存/重开保留）。',
+            t('cad3d.index.generated-polysurface-p0-p1-faces', { p0: String(created.id), p1: snapshot.faceCount ?? 0 }) +
+              t('cad3d.index.p0-edges-area-p1', { p0: snapshot.edgeCount ?? 0, p1: formatArea(snapshot.area) }) +
+              t('cad3d.index.the-b-rep-snapshot-topology-and-display-mesh'),
             'info',
           )
           return { ok: true, id: created.id }
@@ -6857,7 +6859,7 @@ export default {
         // 来源曲面从未被修改；删除修剪历史后把它选回来，用户能看到"恢复"的结果。
         if (source !== null) geoSession.select(source)
         notify(
-          `已恢复修剪：删除 ${trimmed.id}，来源 ${source ?? '（未知）'} 保留（一条 undo）。`,
+          t('cad3d.index.restored-trim-deleted-p0-source-p1-kept-one-undo', { p0: trimmed.id, p1: source ?? t('cad3d.index.unknown') }),
           'info',
         )
         return { ok: true, id: trimmed.id, source }
@@ -6902,14 +6904,14 @@ export default {
         const created = await geoSession.create(payload.payload)
         if (created.ok !== true) return created
         if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-        const areaText = Number.isFinite(snapshot.area) ? `面积 ${formatArea(snapshot.area)}` : '面积未知'
+        const areaText = Number.isFinite(snapshot.area) ? t('cad3d.controlpoints.area-p0', { p0: formatArea(snapshot.area) }) : '面积未知'
         const modeText =
           typeof snapshot.mode === 'string'
             ? `${String(snapshot.uCurveCount)}U × ${String(snapshot.vCurveCount)}V（${snapshot.mode}）`
             : `${resolved.curves.length} 条曲线`
         notify(
-          `已用 ${modeText} 建面 → polysurface ${String(created.id)}；${areaText}，` +
-            `valid=${snapshot.valid === true ? 'true' : 'false'}；一条 undo。`,
+          t('cad3d.index.built-a-surface-from-p0-polysurface-p1-p2', { p0: modeText, p1: String(created.id), p2: areaText }) +
+            t('cad3d.index.valid-p0-one-undo', { p0: snapshot.valid === true ? 'true' : 'false' }),
           'info',
         )
         return { ok: true, id: created.id }
@@ -6978,7 +6980,7 @@ export default {
             if (patch.ok !== true) return patch
             const report = matchSurfaceReport(snapshot)
             if (snapshot.changed === false) {
-              notify(`${report} 两侧边界本来就一致，文档未改动、未产生 undo。`, 'info')
+              notify(t('cad3d.index.p0-boundaries-on-both-sides-already-matched-the', { p0: report }), 'info')
               return { ok: true, id: resolved.source.id, changed: false }
             }
             const keepTarget = values.keepTarget !== false
@@ -6991,9 +6993,9 @@ export default {
             if (written.ok !== true) return written
             if (keepTarget) geoSession.select(resolved.source.id)
             notify(
-              `已匹配 ${resolved.source.id} ← ${resolved.target.id}：${report}；` +
-                (keepTarget ? '目标面保留' : '目标面已删除（同一条 undo）') +
-                '；一条 undo。',
+              t('cad3d.index.matched-p0-p1-p2', { p0: resolved.source.id, p1: resolved.target.id, p2: report }) +
+                (keepTarget ? t('cad3d.index.target-surface-kept') : t('cad3d.index.target-surface-deleted-in-the-same-undo')) +
+                t('cad3d.index.one-undo'),
               'info',
             )
             return { ok: true, id: resolved.source.id, changed: true, deviation: snapshot.deviation }
@@ -7012,7 +7014,7 @@ export default {
         const updated = await geoSession.update(object.id, built.patch)
         if (updated.ok !== true) return updated
         notify(
-          `已${built.nextFlipped ? '翻转' : '恢复'} ${object.id} 的曲面方向（面积/坐标不变，一条 undo）。`,
+          t('cad3d.index.p0-the-surface-direction-of-p1-area-coordinates', { p0: built.nextFlipped ? t('cad3d.index.flipped-2') : t('cad3d.dialog.restore'), p1: object.id }),
           'info',
         )
         return { ok: true, id: object.id, flipped: built.nextFlipped }
@@ -7030,8 +7032,8 @@ export default {
         const failed = result.failed ?? 0
         notify(
           failed > 0
-            ? `重建 ${objects.length} 个曲面：成功 ${rebuilt}、失败 ${failed}；失败原因见曲面面板。`
-            : `已重建 ${rebuilt} 个曲面的内核结果（文档与历史未改动）。`,
+            ? t('cad3d.index.rebuilt-p0-surfaces-p1-succeeded-p2-failed-see', { p0: objects.length, p1: rebuilt, p2: failed })
+            : t('cad3d.index.rebuilt-kernel-results-for-p0-surfaces-the', { p0: rebuilt }),
           failed > 0 ? 'warn' : 'info',
         )
         return result
@@ -7054,7 +7056,7 @@ export default {
           }
         }
         notify(
-          `曲面 ${object.id}：接缝边 ${seamCount} 条（检出口径：同一张面内出现两次的边；调整接缝需要 native 控制网，本版本不伪造）。`,
+          t('cad3d.index.surface-p0-p1-seam-edges-detected-as-edges', { p0: object.id, p1: seamCount }),
           'info',
         )
         return { ok: true, id: object.id, seamCount }
@@ -7074,8 +7076,8 @@ export default {
         if (created.ok !== true) return created
         subSelection.clearSelection()
         notify(
-          `已提取 ${built.payloads.length} 张面 → ${built.payloads.length} 个多重曲面对象；` +
-            '来源保留，一条 undo。',
+          t('cad3d.index.extracted-p0-faces-p1-polysurface-objects', { p0: built.payloads.length, p1: built.payloads.length }) +
+            t('cad3d.index.sources-kept-one-undo'),
           'info',
         )
         return { ok: true, ids: created.ids ?? [], count: built.payloads.length }
@@ -7125,7 +7127,7 @@ export default {
         if (result.ok !== true) return result
         subSelection.clearSelection()
         notify(
-          `已炸开 ${objects.length} 个多重曲面 → ${payloads.length} 个面对象；原对象已删除，一条 undo。`,
+          t('cad3d.index.exploded-p0-polysurfaces-p1-face-objects', { p0: objects.length, p1: payloads.length }),
           'info',
         )
         return { ok: true, count: payloads.length, sources: objects.map((object) => object.id) }
@@ -7178,8 +7180,8 @@ export default {
         if (split.ok !== true) return { ok: false, message: split.message }
         if (split.rejected.length > 0) {
           notify(
-            `忽略了 ${split.rejected.length} 个越界的${target.faces.length > 0 ? '面' : '边'}号：` +
-              `${split.rejected.join(', ')}；请确认选择的是当前对象。`,
+            t('cad3d.index.ignored-p0-out-of-range-p1-numbers', { p0: split.rejected.length, p1: target.faces.length > 0 ? t('cad3d.commandoptions.face') : t('cad3d.panel.edge') }) +
+              t('cad3d.index.p0-confirm-you-selected-the-current-object', { p0: split.rejected.join(', ') }),
             'warn',
           )
         }
@@ -7214,9 +7216,9 @@ export default {
         if (result.ok !== true) return result
         subSelection.clearSelection()
         notify(
-          `已把 ${object.id} 分割成 ${payloads.length} 个多重曲面（` +
-            `${target.faces.length > 0 ? `按面 ${group.faceIndices.length} 张` : `按边 ${group.edgeIndices.length} 条`}）；` +
-            '原对象已删除，结果记录 derive 历史，一条 undo。',
+          t('cad3d.index.split-p0-into-p1-polysurfaces', { p0: object.id, p1: payloads.length }) +
+            `${target.faces.length > 0 ? t('cad3d.index.by-face-p0', { p0: group.faceIndices.length }) : t('cad3d.index.by-edge-p0', { p0: group.edgeIndices.length })}）；` +
+            t('cad3d.index.the-original-object-was-deleted-results-record'),
           'info',
         )
         return { ok: true, ids: result.ids ?? [], count: payloads.length, sourceId: object.id }
@@ -7255,13 +7257,13 @@ export default {
         if (rebuilt.ok !== true) return rebuilt
         const faceText = checked.faceCountChanged
           ? `面数 ${checked.previousFaceCount} → ${checked.nextFaceCount}（逐面颜色按新面数裁剪）`
-          : `${checked.nextFaceCount} 面`
+          : t('cad3d.panel.p0-faces', { p0: checked.nextFaceCount })
         notify(
-          `已重建多重曲面 ${object.id}：${faceText}，面积 ${formatArea(checked.nextArea)}` +
+          t('cad3d.index.rebuilt-polysurface-p0-p1-area-p2', { p0: object.id, p1: faceText, p2: formatArea(checked.nextArea) }) +
             (Math.abs(checked.nextArea - checked.previousArea) > 1e-9
-              ? `（原 ${formatArea(checked.previousArea)}）`
+              ? t('cad3d.index.was-p0', { p0: formatArea(checked.previousArea) })
               : '') +
-            '；一条 undo。',
+            t('cad3d.index.one-undo'),
           'info',
         )
         return {
@@ -7423,9 +7425,9 @@ export default {
                 ? `${String(rebuiltCheck.previousFaceCount)} → ${String(rebuiltCheck.nextFaceCount)}`
                 : String(rebuiltCheck.nextFaceCount)
             notify(
-              `已对 ${currentObject.id} 的 ${currentEdges.length} 条边倒圆角` +
-                `（半径 ${formatNumber(radius)} m）：${changed} 面，` +
-                `面积 ${formatArea(rebuiltCheck.nextArea)}${volumeText}；一条 undo（失败保留原对象）。`,
+              t('cad3d.index.filleted-p1-edges-of-p0', { p0: currentObject.id, p1: currentEdges.length }) +
+                t('cad3d.index.radius-p0-m-p1-faces', { p0: formatNumber(radius), p1: changed }) +
+                t('cad3d.index.area-p0-p1-one-undo-the-original-is-kept-on', { p0: formatArea(rebuiltCheck.nextArea), p1: volumeText }),
               'info',
             )
             return {
@@ -7546,9 +7548,9 @@ export default {
               ? `，体积 ${formatVolume(snapshot.volume)}`
               : ''
             notify(
-              `已对 ${currentObject.id} 的 ${edgeIndices.length} 条边做边混接（${params.continuity}，` +
-                `${modeText}）：${String(rebuiltCheck.nextFaceCount)} 面，` +
-                `面积 ${formatArea(rebuiltCheck.nextArea)}${volumeText}；一条 undo。`,
+              t('cad3d.index.blended-p1-edges-of-p0-p2', { p0: currentObject.id, p1: edgeIndices.length, p2: params.continuity }) +
+                t('cad3d.index.p0-p1-faces', { p0: modeText, p1: String(rebuiltCheck.nextFaceCount) }) +
+                t('cad3d.index.area-p0-p1-one-undo', { p0: formatArea(rebuiltCheck.nextArea), p1: volumeText }),
               'info',
             )
             return {
@@ -7667,10 +7669,10 @@ export default {
                 ? `，G1 实测法向角误差 ${formatNumber(snapshot.g1Error)} rad`
                 : ''
             notify(
-              `已对 ${currentObject.id} 的 2 条边界边混接曲面（${params.continuity}，` +
-                `输出 ${params.output === 'face' ? '面' : '壳/实体'}）：` +
-                `${String(rebuiltCheck.nextFaceCount)} 面，面积 ${formatArea(rebuiltCheck.nextArea)}` +
-                `${volumeText}${errorText}；一条 undo。`,
+              t('cad3d.index.blended-surfaces-across-2-boundary-edges-of-p0', { p0: currentObject.id, p1: params.continuity }) +
+                t('cad3d.index.output-p0', { p0: params.output === 'face' ? t('cad3d.commandoptions.face') : t('cad3d.index.shell-solid') }) +
+                t('cad3d.index.p0-faces-area-p1', { p0: String(rebuiltCheck.nextFaceCount), p1: formatArea(rebuiltCheck.nextArea) }) +
+                t('cad3d.index.p0-p1-one-undo', { p0: volumeText, p1: errorText }),
               'info',
             )
             return {
@@ -7776,8 +7778,8 @@ export default {
             ? '壳保持封闭'
             : `壳开放（${Number.isFinite(snapshot.freeEdgeCount) ? String(snapshot.freeEdgeCount) : '?'} 条自由边）`
         notify(
-          `已对 ${object.id} 第 ${faceIndex} 张面做反修剪：${areaDetail}，` +
-            `${closedDetail}，总面积 ${formatArea(checked.nextArea)}；一条 undo（失败保留原对象）。`,
+          t('cad3d.index.untrimmed-face-p1-of-p0-p2', { p0: object.id, p1: faceIndex, p2: areaDetail }) +
+            t('cad3d.index.p0-total-area-p1-one-undo-the-original-is-kept', { p0: closedDetail, p1: formatArea(checked.nextArea) }),
           'info',
         )
         return {
@@ -7940,7 +7942,7 @@ export default {
       statistics: () => runSurfaceAnalysisCore('statistics', {}),
       off: () => {
         geoOverlay?.setSurfaceAnalysis?.(null)
-        notify('已关闭曲面分析覆盖层（文档未改动）。', 'info')
+        notify(t('cad3d.index.closed-the-surface-analysis-overlay-the'), 'info')
         return { ok: true }
       },
     }
@@ -7966,7 +7968,7 @@ export default {
       if (entry === null || entry === undefined) return { ok: false }
       const result = await controlNetSession.setPole(entry.u, entry.v, position)
       if (result.ok !== true) {
-        notify(`移动控制网极点失败：${result.message ?? '原因未知'}`, 'error')
+        notify(t('cad3d.index.failed-to-move-the-control-net-pole-p0', { p0: result.message ?? t('cad3d.index.unknown-reason') }), 'error')
         const state = controlNetSession.getState()
         geoOverlay?.setControlNet?.(
           state.net === null || state.net === undefined
@@ -7977,9 +7979,9 @@ export default {
       }
       geoOverlay?.setControlNet?.({ net: result.net, face: result.face })
       notify(
-        `已移动极点 (${entry.u}, ${entry.v}) → ` +
+        t('cad3d.index.moved-pole-p0-p1', { p0: entry.u, p1: entry.v }) +
           `(${position.map((value) => formatNumber(value, 3)).join(', ')}) m；` +
-          `${untrimmedFaceSummary(result.face)}（原生 sidecar，不写文档）。`,
+          t('cad3d.index.p0-native-sidecar-not-written-to-the-document', { p0: untrimmedFaceSummary(result.face) }),
         'info',
       )
       return { ok: true }
@@ -7992,7 +7994,7 @@ export default {
         const capability = controlNetReason(control.status)
         if (capability !== null) return { ok: false, message: capability }
         const geo = geoSession.getState()
-        if (geo.busy === true) return { ok: false, message: '正在执行几何操作，请稍候。' }
+        if (geo.busy === true) return { ok: false, message: t('cad3d.commandsession.a-geometry-operation-is-running-please-wait') }
         const resolved = resolveControlNetSpec(geo, buildDefaultControlNetSpec)
         if (resolved.ok !== true) return resolved
         const created = await controlNetSession.create(resolved.spec)
@@ -8005,7 +8007,7 @@ export default {
             : '用默认 3×3 控制网（4 m × 2 m，双 3 度）'
         notify(
           `${sourceText}：${controlNetSummary(created.net)}；${untrimmedFaceSummary(created.face)}。` +
-            '原生临时曲面：可拖极点，不写文档。',
+            t('cad3d.index.native-temporary-surface-drag-poles-not-written'),
           'info',
         )
         api.refreshRibbon?.()
@@ -8035,7 +8037,7 @@ export default {
             if (moved.ok !== true) return moved
             geoOverlay?.setControlNet?.({ net: moved.net, face: moved.face })
             notify(
-              `已移动极点 (${u}, ${v})：${untrimmedFaceSummary(moved.face)}（原生 sidecar，不写文档）。`,
+              t('cad3d.index.moved-pole-p0-p1-p2-native-sidecar-not-written', { p0: u, p1: v, p2: untrimmedFaceSummary(moved.face) }),
               'info',
             )
             return { ok: true }
@@ -8049,7 +8051,7 @@ export default {
           net: controlNetSession.getNet(),
           face: result.face,
         })
-        notify(`已按当前控制网重建未修剪面：${untrimmedFaceSummary(result.face)}。`, 'info')
+        notify(t('cad3d.index.rebuilt-the-untrimmed-surface-from-the-current', { p0: untrimmedFaceSummary(result.face) }), 'info')
         return { ok: true }
       },
       off: async () => {
@@ -8058,8 +8060,8 @@ export default {
         const result = await controlNetSession.close()
         notify(
           result.ok === true
-            ? '已关闭原生控制网（释放 sidecar 曲面与进程会话）。'
-            : `关闭原生控制网时出错：${result.message ?? '原因未知'}`,
+            ? t('cad3d.index.closed-the-native-control-net-released-the')
+            : t('cad3d.index.error-closing-the-native-control-net-p0', { p0: result.message ?? t('cad3d.index.unknown-reason') }),
           result.ok === true ? 'info' : 'warn',
         )
         api.refreshRibbon?.()
@@ -8143,7 +8145,7 @@ export default {
       geoOverlay?.setControlNetEditable?.(false)
       geoOverlay?.setControlNetPoleSelectMode?.(false)
       if (had !== null && silent !== true) {
-        notify(`已退出 ${String(had)} 的控制点编辑。`, 'info')
+        notify(t('cad3d.index.exited-control-point-editing-for-p0', { p0: String(had) }), 'info')
       }
       api.refreshRibbon?.()
       return { ok: true, exited: had !== null }
@@ -8186,7 +8188,7 @@ export default {
       }
       const count = Array.isArray(entries) ? entries.length : 0
       notify(
-        `已移动 ${count} 个极点（写入文档，一条 undo；native sidecar 重建面）。`,
+        t('cad3d.index.moved-p0-poles-written-to-the-document-one-undo', { p0: count }),
         'info',
       )
       return { ok: true, objectId: target, moved: count, patch: { poles } }
@@ -8206,9 +8208,9 @@ export default {
         const object = (state.document?.objects ?? []).find((candidate) => candidate?.id === id)
         notify(
           object === undefined
-            ? '已创建 NURBS 曲面（一条 undo）。'
-            : `已创建 NURBS 曲面 ${id}：${nurbsSurfaceSummary(object)}；一条 undo。` +
-                '用「控制点编辑」拖极点。',
+            ? t('cad3d.index.created-nurbs-surface-one-undo')
+            : t('cad3d.index.created-nurbs-surface-p0-p1-one-undo', { p0: id, p1: nurbsSurfaceSummary(object) }) +
+                t('cad3d.index.drag-poles-with-edit-control-points'),
           'info',
         )
         api.refreshRibbon?.()
@@ -8246,8 +8248,8 @@ export default {
         geoOverlay?.setControlNetPoleSelectMode?.(true)
         geoOverlay?.setControlNetPoleSelection?.([])
         notify(
-          `控制点编辑 ${String(objectId)}：${nurbsSurfaceSummary(object)}。` +
-            '点选/Shift 加选/框选极点，拖极点写文档（一条 undo）；再点一次命令退出。',
+          t('cad3d.index.control-point-editing-p0-p1', { p0: String(objectId), p1: nurbsSurfaceSummary(object) }) +
+            t('cad3d.index.click-shift-add-window-select-poles-then-drag'),
           'info',
         )
         api.refreshRibbon?.()
@@ -8409,14 +8411,14 @@ export default {
         (id) => typeof id === 'string' && id !== '',
       )
       if (copies.length > 0) geoSession.selectMany(copies)
-      notify(`已复制 ${copies.length} 个对象，副本已选中（进入当前图层）。`, 'info')
+      notify(t('cad3d.index.copied-p0-objects-the-copies-are-selected-on', { p0: copies.length }), 'info')
       return { ok: true, ids: copies, payloadCount: built.payloads.length }
     }
 
     /* ──────────────── 镜像 / 阵列（P211） ──────────────── */
 
     const MIRROR_PLANE_LABELS = Object.freeze({
-      cplane: '当前 CPlane',
+      cplane: t('cad3d.dialog.option.plane.cplane'),
       'world-xy': '世界 XY',
       'world-yz': '世界 YZ',
       'world-zx': '世界 ZX',
@@ -8448,7 +8450,7 @@ export default {
         if (!built.ok) return built
         const result = await geoSession.updateBatch(built.patches)
         if (!result.ok) return result
-        notify(`已镜像移动 ${built.selectedCount} 个对象（关于${label}；一条 undo）。`, 'info')
+        notify(t('cad3d.index.mirrored-p0-objects-in-place-about-p1-one-undo', { p0: built.selectedCount, p1: label }), 'info')
         return {
           ok: true,
           mode,
@@ -8479,11 +8481,11 @@ export default {
       }
       if (built.selectedCopyIds.length > 0) geoSession.selectMany(built.selectedCopyIds)
       notify(
-        `已镜像复制 ${built.selectedCopyIds.length} 个对象（关于${label}；含依赖共 ${built.specs.length} 个；` +
-          '一条 undo，源保留、副本已选中并进入当前图层）。',
+        t('cad3d.index.mirrored-p0-objects-by-copying-about-p1-p2', { p0: built.selectedCopyIds.length, p1: label, p2: built.specs.length }) +
+          t('cad3d.index.one-undo-sources-kept-copies-selected-and'),
         'info',
       )
-      if (built.warnings.length > 0) notify(`镜像告警：${built.warnings.join('；')}`, 'warn')
+      if (built.warnings.length > 0) notify(t('cad3d.index.mirror-warnings-p0', { p0: built.warnings.join('；') }), 'warn')
       return {
         ok: true,
         mode,
@@ -8553,10 +8555,10 @@ export default {
       if (built.selectedCopyIds.length > 0) geoSession.selectMany(built.selectedCopyIds)
       const modeText = values.mode === 'ring' ? `环形 ${built.copies} 份` : `矩形 ${built.copies} 份`
       notify(
-        `已阵列复制（${modeText}；含依赖共 ${built.specs.length} 个；一条 undo，源保留、副本已选中）。`,
+        t('cad3d.index.arrayed-copies-p0-p1-including-dependencies-one', { p0: modeText, p1: built.specs.length }),
         'info',
       )
-      if (built.warnings.length > 0) notify(`阵列告警：${built.warnings.join('；')}`, 'warn')
+      if (built.warnings.length > 0) notify(t('cad3d.index.array-warnings-p0', { p0: built.warnings.join('；') }), 'warn')
       return {
         ok: true,
         mode: values.mode,
@@ -8621,7 +8623,7 @@ export default {
     /** 对话框描述里的选择摘要（数量 + 类型）。 */
     function selectionText(ids) {
       const summary = selectionSummary(geoSession.getState().document, ids)
-      return summary.count === 0 ? '当前选择' : `选中 ${summary.count} 个对象（${summary.text}）`
+      return summary.count === 0 ? t('cad3d.dialog.current-selection') : `选中 ${summary.count} 个对象（${summary.text}）`
     }
 
     /** 变换命令的当前目标；不可用时返回命令层同一句原因。 */
@@ -8642,8 +8644,8 @@ export default {
         const excluded = candidates.length - ids.length
         notify(
           excluded > 0
-            ? `已全选 ${ids.length} 个对象（选择过滤器排除 ${excluded} 个）。`
-            : `已全选 ${ids.length} 个对象。`,
+            ? t('cad3d.index.selected-all-p0-objects-p1-excluded-by-the', { p0: ids.length, p1: excluded })
+            : t('cad3d.index.selected-all-p0-objects', { p0: ids.length }),
           'info',
         )
         return { ok: true, ids, count: ids.length, excluded }
@@ -8664,15 +8666,15 @@ export default {
         const excluded = selectableObjectIds(state.document).length - universe.length
         notify(
           excluded > 0
-            ? `已反选：${ids.length} 个对象（选择过滤器排除 ${excluded} 个）。`
-            : `已反选：${ids.length} 个对象。`,
+            ? t('cad3d.index.inverted-selection-p0-objects-p1-excluded-by', { p0: ids.length, p1: excluded })
+            : t('cad3d.index.inverted-selection-p0-objects', { p0: ids.length }),
           'info',
         )
         return { ok: true, ids, count: ids.length, excluded }
       },
       selectNone: () => {
         geoSession.select(null)
-        notify('已清空选择。', 'info')
+        notify(t('cad3d.index.selection-cleared'), 'info')
         return { ok: true }
       },
       move: () => transformPromptSession.start('move'),
@@ -8682,7 +8684,7 @@ export default {
       toggleSnap: () => {
         const state = snapSettings.toggle()
         notify(
-          `捕捉已${state.enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px，网格 ${state.gridSize} m）。`,
+          t('cad3d.index.snap-p0-radius-p1-px-grid-p2-m', { p0: state.enabled ? t('cad3d.index.enabled') : t('cad3d.index.disabled'), p1: state.radiusPx, p2: state.gridSize }),
           'info',
         )
         return { ok: true, ...state }
@@ -8692,12 +8694,12 @@ export default {
       // 单次捕捉（P197）：下一次拾取只用一次，命中与否都自动关闭。
       snapOneShot: () => {
         const state = snapSettings.armOneShot()
-        notify('单次捕捉已开启：下一次拾取只捕捉一次，随后自动关闭。', 'info')
+        notify(t('cad3d.index.one-shot-snap-enabled-only-the-next-pick-snaps'), 'info')
         return { ok: true, ...state }
       },
       cycleGridSize: () => {
         const state = snapSettings.cycleGridSize()
-        notify(`网格捕捉间距：${state.gridSize} m。`, 'info')
+        notify(t('cad3d.index.grid-snap-spacing-p0-m', { p0: state.gridSize }), 'info')
         return { ok: true, ...state }
       },
       zoomExtents: () => {
@@ -8705,7 +8707,7 @@ export default {
           return { ok: false, message: '三维视口尚未就绪。' }
         }
         view.fit()
-        notify('已缩放到全部可见对象。', 'info')
+        notify(t('cad3d.index.zoomed-to-all-visible-objects'), 'info')
         return { ok: true }
       },
       screenshot: async () => {
@@ -8716,8 +8718,8 @@ export default {
           const result = await view.screenshot()
           notify(
             result?.includedOverlays === false
-              ? `截图已保存（仅三维画面，叠加层降级）：${result.filename}`
-              : `截图已保存：${result?.filename ?? ''}`,
+              ? t('cad3d.index.screenshot-saved-3d-view-only-overlays-degraded', { p0: result.filename })
+              : t('cad3d.index.screenshot-saved-p0', { p0: result?.filename ?? '' }),
             result?.includedOverlays === false ? 'warn' : 'info',
           )
           return { ok: true, filename: result?.filename ?? '', width: result?.width, height: result?.height }
@@ -8777,8 +8779,8 @@ export default {
       const roots = stored.payload.rootIds.length
       const total = stored.payload.objects.length
       notify(
-        `已复制到剪贴板：${roots} 个对象（含依赖共 ${total} 个，约 ${formatClipboardSize(stored.size)}）；` +
-          'Ctrl+V 粘贴；文档未改动。',
+        t('cad3d.index.copied-to-clipboard-p0-objects-p1-including', { p0: roots, p1: total, p2: formatClipboardSize(stored.size) }) +
+          t('cad3d.index.ctrl-v-to-paste-the-document-is-unchanged'),
         'info',
       )
       return { ok: true, count: roots, objects: total, size: stored.size }
@@ -8805,8 +8807,8 @@ export default {
         }
       }
       notify(
-        `已剪切 ${ids.length} 个对象（含依赖共 ${stored.payload.objects.length} 个已写入剪贴板；一条 undo）。` +
-          'Ctrl+V 可粘贴为新 id。',
+        t('cad3d.index.cut-p0-objects-p1-including-dependencies', { p0: ids.length, p1: stored.payload.objects.length }) +
+          t('cad3d.index.ctrl-v-pastes-with-new-ids'),
         'info',
       )
       return { ok: true, count: ids.length, objects: stored.payload.objects.length }
@@ -8824,9 +8826,9 @@ export default {
      */
     async function pasteFromClipboard() {
       const state = geoSession.getState()
-      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (state.loaded !== true) return { ok: false, message: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
       if (state.busy === true) {
-        return { ok: false, message: '正在执行其它几何操作，请稍候。' }
+        return { ok: false, message: t('cad3d.session.another-geometry-operation-is-running-please') }
       }
       const stored = clipboardStore.read()
       if (stored.ok !== true) {
@@ -8903,12 +8905,12 @@ export default {
           ? '一条 undo'
           : `另为保留源图层执行了 ${assignedLayers.length} 次「移动对象到图层」（共 ${assignedLayers.length + 1} 条 undo）`
       notify(
-        `已粘贴 ${remapped.rootIds.length} 个对象（含依赖共 ${remapped.objects.length} 个；` +
-          `${layerNote}，保持原坐标；需要挪位置再用「移动…」）。`,
+        t('cad3d.index.pasted-p0-objects-p1-including-dependencies', { p0: remapped.rootIds.length, p1: remapped.objects.length }) +
+          t('cad3d.index.p0-keeping-original-coordinates-use-move-to', { p0: layerNote }),
         'info',
       )
       if (remapped.warnings.length > 0) {
-        notify(`粘贴告警：${remapped.warnings.join('；')}`, 'warn')
+        notify(t('cad3d.index.paste-warnings-p0', { p0: remapped.warnings.join('；') }), 'warn')
       }
       api.refreshRibbon?.()
       return {
@@ -8926,7 +8928,7 @@ export default {
       if (cleared.ok !== true) return cleared
       clipboardHasContent = false
       api.refreshRibbon?.()
-      notify('剪贴板已清空（文档与选择未变）。', 'info')
+      notify(t('cad3d.index.clipboard-cleared-document-and-selection-are'), 'info')
       return { ok: true }
     }
 
@@ -9045,7 +9047,7 @@ export default {
     function showMeshSelectModePrompt() {
       if (commandDock === null) return null
       const snapshot = subSelection.snapshot()
-      const current = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '面'
+      const current = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? t('cad3d.commandoptions.face')
       meshSelectModePromptActive = true
       commandDock.setPrompt({
         text: `网格子对象模式：${current}（v / e / f 或点选项，Enter 执行；Esc 清空选择）`,
@@ -9075,8 +9077,8 @@ export default {
       showMeshSelectModePrompt()
       const label = MESH_SUB_MODE_LABELS[normalized]
       notify(
-        `网格子对象模式：${label}。单击网格拾取${label}；Ctrl/⌘ 切换、Shift 追加、` +
-          '框选批量选择，Esc 清空。',
+        t('cad3d.index.mesh-sub-object-mode-p0-click-the-mesh-to-pick', { p0: label, p1: label }) +
+          t('cad3d.index.window-select-for-bulk-selection-esc-clears'),
         'info',
       )
       return { ok: true, subMode: normalized, ...next }
@@ -9090,7 +9092,7 @@ export default {
      */
     function highlightMeshEdges(objectId, kind) {
       const edgeKind = kind === 'nonManifold' ? 'nonManifold' : 'boundary'
-      const label = edgeKind === 'nonManifold' ? '非流形边' : '边界边'
+      const label = edgeKind === 'nonManifold' ? t('cad3d.panel.non-manifold-edges') : t('cad3d.panel.boundary-edges')
       if (geoOverlay === null || typeof geoOverlay.setMeshEdgeHighlight !== 'function') {
         return { ok: false, message: '三维视口尚未就绪，无法高亮网格边。' }
       }
@@ -9102,7 +9104,7 @@ export default {
         notify(message, 'warn')
         return { ok: false, message, ...info }
       }
-      notify(`已高亮网格 ${objectId} 的 ${info.edgeCount} 条${label}（只读）。`, 'info')
+      notify(t('cad3d.index.highlighted-p1-p2-on-mesh-p0-read-only', { p0: objectId, p1: info.edgeCount, p2: label }), 'info')
       return { ok: true, ...info }
     }
 
@@ -9174,7 +9176,7 @@ export default {
     function watertightText(check) {
       if (check === null || typeof check !== 'object') return '水密未知'
       return check.watertight === true
-        ? '水密'
+        ? t('cad3d.panel.watertight')
         : `不水密（边界边 ${check.boundaryEdges ?? 0}、非流形边 ${check.nonManifoldEdges ?? 0}）`
     }
 
@@ -9334,7 +9336,7 @@ export default {
       const manifoldValue =
         typeof stats.manifold === 'boolean' ? stats.manifold : result.info?.manifold
       const manifoldText =
-        manifoldValue === true ? '流形' : manifoldValue === false ? '非流形' : '流形未知'
+        manifoldValue === true ? t('cad3d.panel.manifold') : manifoldValue === false ? t('cad3d.index.non-manifold') : '流形未知'
       const metrics = Number.isFinite(stats.boundaryEdges)
         ? `边界边 ${stats.boundaryEdges}、${manifoldText}`
         : manifoldText
@@ -9399,12 +9401,12 @@ export default {
 
     /** dock 提示行的可点击参数：点一项写入对应命令文本，回车执行。 */
     function meshEditPromptOptions(op) {
-      const apply = { label: '应用', value: `mesh.${familyTokenOf(op)} apply` }
-      const cancel = { label: '取消', value: `mesh.${familyTokenOf(op)} cancel` }
+      const apply = { label: t('cad3d.dialog.apply'), value: `mesh.${familyTokenOf(op)} apply` }
+      const cancel = { label: t('cad3d.dialog.cancel'), value: `mesh.${familyTokenOf(op)} cancel` }
       if (op === 'quadremesh') {
         return [
-          { label: '应用', value: 'mesh.quadremesh apply' },
-          { label: '取消', value: 'mesh.quadremesh cancel' },
+          { label: t('cad3d.dialog.apply'), value: 'mesh.quadremesh apply' },
+          { label: t('cad3d.dialog.cancel'), value: 'mesh.quadremesh cancel' },
         ]
       }
       if (op === 'weld') {
@@ -9426,8 +9428,8 @@ export default {
       }
       if (op === 'normals') {
         return [
-          { label: '统一朝向', value: 'mesh.normals unify' },
-          { label: '整体翻转', value: 'mesh.normals flip' },
+          { label: t('cad3d.commandoptions.unify-orientation'), value: 'mesh.normals unify' },
+          { label: t('cad3d.commandoptions.flip-all'), value: 'mesh.normals flip' },
           apply,
           cancel,
         ]
@@ -9471,9 +9473,9 @@ export default {
       }
       if (op === 'boolean') {
         return [
-          { label: '并集 union', value: 'mesh.boolean union' },
+          { label: t('cad3d.dialog.union'), value: 'mesh.boolean union' },
           { label: '差集 difference', value: 'mesh.boolean difference' },
-          { label: '交集 intersection', value: 'mesh.boolean intersection' },
+          { label: t('cad3d.dialog.intersection'), value: 'mesh.boolean intersection' },
           apply,
           cancel,
         ]
@@ -9529,7 +9531,7 @@ export default {
           ? `三角 ${before} → ${after}`
           : after !== undefined
             ? `三角 ${after}`
-            : '完成'
+            : t('cad3d.panel.done')
       return `减面（${target}${error}）：${counts}`
     }
 
@@ -9987,7 +9989,7 @@ export default {
       if (typeof objectId === 'string' && objectId !== '') {
         const document = geoSession.getState().document
         const object = findObject(document, objectId)
-        if (object === undefined) return { error: `未找到几何对象 ${objectId}。` }
+        if (object === undefined) return { error: t('cad3d.controlpoints.geometry-object-p0-not-found', { p0: objectId }) }
         if (object.kind !== 'mesh') return { error: `对象 ${objectId} 不是网格。` }
         return { objectId }
       }
@@ -10048,7 +10050,7 @@ export default {
       }
       const parts = []
       parts.push(`体积 ${formatVolume(analysis.absVolume)}`)
-      parts.push(`面积 ${formatArea(analysis.area)}`)
+      parts.push(t('cad3d.controlpoints.area-p0', { p0: formatArea(analysis.area) }))
       if (analysis.volume < 0) parts.push('有向体积为负（朝内）')
       const centroid = analysis.massProperties?.centroid ?? analysis.areaCentroid
       if (Array.isArray(centroid)) {
@@ -10073,7 +10075,7 @@ export default {
         return [
           { label: '高斯曲率', value: 'mesh.curvature gaussian' },
           { label: '平均曲率', value: 'mesh.curvature mean' },
-          { label: '网格统计', value: 'mesh.stats run' },
+          { label: t('cad3d.panel.mesh-statistics'), value: 'mesh.stats run' },
           { label: '显示边', value: 'mesh.analysis edges' },
           off,
         ]
@@ -10083,7 +10085,7 @@ export default {
           { label: '拉拔 +Z', value: 'mesh.draft z' },
           { label: '拉拔 +X', value: 'mesh.draft x' },
           { label: '拉拔 +Y', value: 'mesh.draft y' },
-          { label: '网格统计', value: 'mesh.stats run' },
+          { label: t('cad3d.panel.mesh-statistics'), value: 'mesh.stats run' },
           off,
         ]
       }
@@ -10098,7 +10100,7 @@ export default {
       return [
         { label: '重新统计', value: 'mesh.stats run' },
         { label: '不含惯性矩', value: 'mesh.stats inertia off' },
-        { label: '曲率分析', value: 'mesh.curvature gaussian' },
+        { label: t('cad3d.command.geo.mesh-curvature.title'), value: 'mesh.curvature gaussian' },
         off,
       ]
     }
@@ -10255,13 +10257,13 @@ export default {
       const info = geoOverlay?.setMeshDisplayOptions?.(patch, targetId)
       const label =
         option === 'normals'
-          ? '法向'
+          ? t('cad3d.panel.normal')
           : option === 'backface'
             ? '背面'
             : option === 'wireframe'
-              ? '线框'
+              ? t('cad3d.commandoptions.wireframe')
               : '平滑着色'
-      const state = enabled ? '开' : '关'
+      const state = enabled ? t('cad3d.panel.on') : t('cad3d.panel.off')
       let detail = ''
       if (option === 'normals' && info?.normals !== undefined) {
         detail = `（${info.normals.segmentCount ?? 0} 条法向线）`
@@ -10275,18 +10277,18 @@ export default {
     /** 显示开关的 dock 提示行（一次列全四个开关的当前状态）。 */
     function showMeshDisplayPrompt() {
       const info = geoOverlay?.meshDisplayInfo?.() ?? {}
-      const normals = info.normals?.enabled === true ? '开' : '关'
-      const backface = info.backface?.enabled === true ? '开' : '关'
-      const wireframe = info.wireframe?.enabled === true ? '开' : '关'
-      const smooth = info.smooth?.enabled === true ? '开' : '关'
+      const normals = info.normals?.enabled === true ? t('cad3d.panel.on') : t('cad3d.panel.off')
+      const backface = info.backface?.enabled === true ? t('cad3d.panel.on') : t('cad3d.panel.off')
+      const wireframe = info.wireframe?.enabled === true ? t('cad3d.panel.on') : t('cad3d.panel.off')
+      const smooth = info.smooth?.enabled === true ? t('cad3d.panel.on') : t('cad3d.panel.off')
       const text =
         `网格显示：法向 ${normals}、背面 ${backface}、线框 ${wireframe}、平滑着色 ${smooth}。` +
         '点击选项切换；只影响显示，不写文档。'
       showMeshAnalysisPrompt(text, [
-        { label: `法向 ${normals === '开' ? '关' : '开'}`, value: `mesh.display normals ${normals === '开' ? 'off' : 'on'}` },
-        { label: `背面 ${backface === '开' ? '关' : '开'}`, value: `mesh.display backface ${backface === '开' ? 'off' : 'on'}` },
-        { label: `线框 ${wireframe === '开' ? '关' : '开'}`, value: `mesh.display wireframe ${wireframe === '开' ? 'off' : 'on'}` },
-        { label: `平滑 ${smooth === '开' ? '关' : '开'}`, value: `mesh.display smooth ${smooth === '开' ? 'off' : 'on'}` },
+        { label: `法向 ${normals === t('cad3d.panel.on') ? t('cad3d.panel.off') : t('cad3d.panel.on')}`, value: `mesh.display normals ${normals === t('cad3d.panel.on') ? 'off' : 'on'}` },
+        { label: `背面 ${backface === t('cad3d.panel.on') ? t('cad3d.panel.off') : t('cad3d.panel.on')}`, value: `mesh.display backface ${backface === t('cad3d.panel.on') ? 'off' : 'on'}` },
+        { label: `线框 ${wireframe === t('cad3d.panel.on') ? t('cad3d.panel.off') : t('cad3d.panel.on')}`, value: `mesh.display wireframe ${wireframe === t('cad3d.panel.on') ? 'off' : 'on'}` },
+        { label: `平滑 ${smooth === t('cad3d.panel.on') ? t('cad3d.panel.off') : t('cad3d.panel.on')}`, value: `mesh.display smooth ${smooth === t('cad3d.panel.on') ? 'off' : 'on'}` },
       ])
       return text
     }
@@ -10300,7 +10302,7 @@ export default {
         const curvature = parsed.action === 'mean' ? 'mean' : 'gaussian'
         return {
           ok: true,
-          output: `网格曲率分析（${curvature === 'mean' ? '平均' : '高斯'}）…`,
+          output: `网格曲率分析（${curvature === 'mean' ? t('cad3d.panel.mean') : t('cad3d.panel.gaussian')}）…`,
           close: false,
           executed: true,
           pending: runMeshCurvatureAnalysis({ curvature }),
@@ -10719,7 +10721,7 @@ export default {
         const ids = applySelectionFilters(selectableObjectIds(state.document))
         geoSession.selectMany(ids)
         const layer = layerRows(state.document).find((row) => row.id === layerId)
-        notify(`已按图层选择：${layer?.name ?? layerId} 上 ${ids.length} 个对象。`, 'info')
+        notify(t('cad3d.index.selected-by-layer-p1-objects-on-p0', { p0: layer?.name ?? layerId, p1: ids.length }), 'info')
         return { ok: true, ids, count: ids.length, layerId }
       },
       byType: () => {
@@ -10729,7 +10731,7 @@ export default {
         const typeFilters = { types: selectionFilters.get().types, layerId: null }
         const ids = filterIds(state.document, selectableObjectIds(state.document), typeFilters)
         geoSession.selectMany(ids)
-        notify(`已按类型选择：${ids.length} 个对象。`, 'info')
+        notify(t('cad3d.index.selected-by-type-p0-objects', { p0: ids.length }), 'info')
         return { ok: true, ids, count: ids.length, types: typeFilters.types }
       },
       toggleSubObject: () => {
@@ -10737,13 +10739,13 @@ export default {
         if (next.mode) {
           showMeshSelectModePrompt()
           notify(
-            `子对象模式已开启（${MESH_SUB_MODE_LABELS[next.subMode] ?? '面'}）：` +
-              '单击网格拾取子对象；Ctrl/⌘ 切换、Shift 追加、框选批量选择，Esc 清空。',
+            t('cad3d.index.sub-object-mode-enabled-p0', { p0: MESH_SUB_MODE_LABELS[next.subMode] ?? t('cad3d.commandoptions.face') }) +
+              t('cad3d.index.click-the-mesh-to-pick-sub-objects-ctrl-toggles'),
             'info',
           )
         } else {
           hideMeshSelectModePrompt()
-          notify('子对象模式已关闭。', 'info')
+          notify(t('cad3d.index.sub-object-mode-off'), 'info')
         }
         return { ok: true, ...next }
       },
@@ -10762,14 +10764,14 @@ export default {
       }
       const applied = view.setView(name)
       if (applied === null) return { ok: false, message: `未知的视图：${name}。` }
-      notify(`已切换到${STANDARD_VIEW_LABELS[name]}。`, 'info')
+      notify(t('cad3d.index.switched-to-p0', { p0: STANDARD_VIEW_LABELS[name] }), 'info')
       return { ok: true, view: applied }
     }
 
     const STANDARD_VIEW_LABELS = Object.freeze({
-      top: '顶视图',
-      front: '前视图',
-      right: '右视图',
+      top: t('cad3d.command.view.top.title'),
+      front: t('cad3d.command.view.front.title'),
+      right: t('cad3d.command.view.right.title'),
     })
 
     const editCommands = createGeoEditCommands({
@@ -10832,7 +10834,7 @@ export default {
 
     function controlPointTarget() {
       const state = geoSession.getState()
-      if (state.loaded !== true) return { ok: false, reason: '几何文档尚未加载。' }
+      if (state.loaded !== true) return { ok: false, reason: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
       if (controlPoints.get().enabled !== true) {
         return { ok: false, reason: '先打开控制点（命令「打开控制点」）。' }
       }
@@ -10934,7 +10936,7 @@ export default {
       }
       return applyControlPointDelta(delta, {
         count: moves.length,
-        summary: `已移动 ${moves.length} 个控制点`,
+        summary: t('cad3d.index.moved-p0-control-points', { p0: moves.length }),
       })
     }
 
@@ -10948,7 +10950,7 @@ export default {
       const state = geoSession.getState()
       const entries = state.controlPointSelectionSet
       if (entries.length === 0) {
-        return { ok: false, message: '没有选中控制点。' }
+        return { ok: false, message: t('cad3d.controlpoints.no-control-points-selected') }
       }
       const spec = controlPointMoveSpec(state.document, entries, delta)
       if (spec.ok !== true) {
@@ -10961,7 +10963,7 @@ export default {
       const count = options.count ?? spec.count
       const deltaText = delta.map((value) => value.toFixed(3)).join(', ')
       notify(
-        `${options.summary ?? `已移动 ${count} 个控制点`}：Δ(${deltaText}) m；一条 undo。`,
+        t('cad3d.index.p0-p1-m-one-undo', { p0: options.summary ?? t('cad3d.index.moved-p0-control-points', { p0: count }), p1: deltaText }),
         'info',
       )
       return {
@@ -10982,7 +10984,7 @@ export default {
           ? normalizeControlPointSelectionSet(state.document, options.entries)
           : state.controlPointSelectionSet
       if (entries.length === 0) {
-        return { ok: false, message: '没有选中控制点。' }
+        return { ok: false, message: t('cad3d.controlpoints.no-control-points-selected') }
       }
       const spec = controlPointTransformSpec(state.document, entries, op)
       if (spec.ok !== true) {
@@ -10997,15 +10999,15 @@ export default {
           ? `已旋转 ${spec.count} 个控制点`
           : op?.kind === 'scale'
             ? `已缩放 ${spec.count} 个控制点`
-            : `已移动 ${spec.count} 个控制点`
-      notify(`${label}；一条 undo。`, 'info')
+            : t('cad3d.index.moved-p0-control-points', { p0: spec.count })
+      notify(t('cad3d.index.p0-one-undo', { p0: label }), 'info')
       return { ok: true, count: spec.count, patches: spec.patches, entries: spec.entries }
     }
 
     /** Gumball 在网格子对象（顶点/边/面）上的推拉提交（一条 undo）。 */
     async function commitSubObjectTransform(request) {
       const state = geoSession.getState()
-      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (state.loaded !== true) return { ok: false, message: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
       const selections = Array.isArray(request?.selections)
         ? request.selections
         : subSelection.snapshot().selections
@@ -11031,7 +11033,7 @@ export default {
       if (updates.length === 0) return { ok: false, message: '没有可变换的多边形子对象。' }
       const res = await geoSession.updateBatch(updates)
       if (!res.ok) return res
-      notify(`已变换 ${updates.length} 个网格的子对象（一条 undo，可用 u 撤销）。`, 'info')
+      notify(t('cad3d.index.transformed-sub-objects-of-p0-meshes-one-undo', { p0: updates.length }), 'info')
       return { ok: true, updated: updates.length }
     }
 
@@ -11053,7 +11055,7 @@ export default {
       const res = await geoSession.updateBatch(updates)
       if (!res.ok) return res
       subSelection.clearSelection()
-      notify('已挤出选中多边形面（一条 undo）。', 'info')
+      notify(t('cad3d.index.extruded-the-selected-polygon-faces-one-undo'), 'info')
       return { ok: true, updated: updates.length }
     }
 
@@ -11071,7 +11073,7 @@ export default {
       const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
       if (!res.ok) return res
       subSelection.clearSelection()
-      notify('已合并多边形面（一条 undo）。', 'info')
+      notify(t('cad3d.index.merged-polygon-faces-one-undo'), 'info')
       return { ok: true, faceCount: built.stats.faceCount }
     }
 
@@ -11084,7 +11086,7 @@ export default {
       ])
       if (!res.ok) return res
       subSelection.clearSelection()
-      notify(`已合并 ${plan.deleteIds.length} 个多边形网格（一条 undo）。`, 'info')
+      notify(t('cad3d.index.merged-p0-polygon-meshes-one-undo', { p0: plan.deleteIds.length }), 'info')
       return { ok: true, stats: plan.stats, ids: res.ids }
     }
 
@@ -11098,7 +11100,7 @@ export default {
       ])
       if (!res.ok) return res
       subSelection.clearSelection()
-      notify(`已炸开为 ${plan.count} 个多边形壳（一条 undo）。`, 'info')
+      notify(t('cad3d.index.exploded-into-p0-polygon-shells-one-undo', { p0: plan.count }), 'info')
       return { ok: true, count: plan.count, ids: res.ids }
     }
 
@@ -11109,7 +11111,7 @@ export default {
       if (built.ok !== true) return built
       const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
       if (!res.ok) return res
-      notify(`已完成多边形网格 ${kind === 'weld' ? 'Weld' : 'Unweld'}（一条 undo）。`, 'info')
+      notify(t('cad3d.index.completed-polygon-mesh-p0-one-undo', { p0: kind === 'weld' ? 'Weld' : 'Unweld' }), 'info')
       return { ok: true, stats: built.stats }
     }
 
@@ -11127,7 +11129,7 @@ export default {
       const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
       if (!res.ok) return res
       subSelection.clearSelection()
-      notify(`已完成多边形网格 ${kind} 编辑（一条 undo）。`, 'info')
+      notify(t('cad3d.index.completed-editing-polygon-mesh-p0-one-undo', { p0: kind }), 'info')
       return { ok: true, stats: built.stats }
     }
 
@@ -11180,7 +11182,7 @@ export default {
     }
 
     function loopCutPolyMeshCommandAction(options = {}) {
-      const edgeTarget = selectedSingleMeshEdge('环切边')
+      const edgeTarget = selectedSingleMeshEdge(t('cad3d.command.geo.mesh-loop-cut.title'))
       if (edgeTarget.error !== undefined) return { ok: false, message: edgeTarget.error }
       return runPolyM3PatchAction('loopCut', edgeTarget.objectId, {
         factor: 0.5,
@@ -11190,7 +11192,7 @@ export default {
     }
 
     function collapseEdgePolyMeshCommandAction(options = {}) {
-      const edgeTarget = selectedSingleMeshEdge('坍缩边')
+      const edgeTarget = selectedSingleMeshEdge(t('cad3d.command.geo.mesh-collapse-edge.title'))
       if (edgeTarget.error !== undefined) return { ok: false, message: edgeTarget.error }
       return runPolyM3PatchAction('collapseEdge', edgeTarget.objectId, {
         keepFactor: 0.5,
@@ -11220,8 +11222,8 @@ export default {
       if (!result.ok) return result
       geoSession.selectControlPoint(spec.curveId, point.groupIndex, point.pointIndex)
       notify(
-        `已移动控制点：${spec.curveId} ${spec.label} → ` +
-          `(${spec.position.map((value) => value.toFixed(3)).join(', ')})；一条 undo。`,
+        t('cad3d.index.moved-control-point-p0-p1', { p0: spec.curveId, p1: spec.label }) +
+          t('cad3d.index.p0-one-undo-2', { p0: spec.position.map((value) => value.toFixed(3)).join(', ') }),
         'info',
       )
       return { ok: true, curveId: spec.curveId, patch: spec.patch, position: spec.position }
@@ -11246,7 +11248,7 @@ export default {
       const next = parseControlPointNudgeStep(value)
       if (next === null) return null
       controlPointNudgeStep = next
-      notify(`控制点微调步长：${next} m。`, 'info')
+      notify(t('cad3d.index.control-point-nudge-step-p0-m', { p0: next }), 'info')
       return next
     }
 
@@ -11257,7 +11259,7 @@ export default {
      */
     function moveControlPointsInput(text) {
       const state = geoSession.getState()
-      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (state.loaded !== true) return { ok: false, message: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
       if (controlPoints.get().enabled !== true) {
         return { ok: false, message: '先打开控制点（命令「打开控制点」）。' }
       }
@@ -11303,7 +11305,7 @@ export default {
     /** 启动移动输入（命令 `cad3d.controlpoints.move`）：零写入，等坐标。 */
     function startControlPointMoveInput() {
       const state = geoSession.getState()
-      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (state.loaded !== true) return { ok: false, message: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
       if (controlPoints.get().enabled !== true) {
         return { ok: false, message: '先打开控制点（命令「打开控制点」）。' }
       }
@@ -11313,7 +11315,7 @@ export default {
       controlPointMovePrompt = { active: true }
       showControlPointMovePrompt()
       notify(
-        `移动 ${state.controlPointSelectionSet.length} 个控制点：在命令栏输入 dx,dy,dz / @dx,dy / w x,y,z。`,
+        t('cad3d.index.move-p0-control-points-enter-dx-dy-dz-dx-dy-w-x', { p0: state.controlPointSelectionSet.length }),
         'info',
       )
       return { ok: true, prompt: true, text: CONTROL_POINT_MOVE_PROMPT }
@@ -11331,7 +11333,7 @@ export default {
     function cancelControlPointMovePrompt() {
       if (controlPointMovePrompt === null) return false
       endControlPointMovePrompt()
-      notify('已取消移动控制点（零写入）。', 'info')
+      notify(t('cad3d.index.canceled-control-point-move-nothing-was-written'), 'info')
       return true
     }
 
@@ -11393,7 +11395,7 @@ export default {
           geoSession.select(spec.objectId)
         }
         notify(
-          `已插入控制点：${target.object.id} ${target.group.label}（虚拟控制点，曲线自带坐标）；一条 undo。`,
+          t('cad3d.index.inserted-control-point-p0-p1-virtual-control', { p0: target.object.id, p1: target.group.label }),
           'info',
         )
         return {
@@ -11436,7 +11438,7 @@ export default {
           ? `（放样 ${spec.createPoints.length} 个截面同序号插点）`
           : ''
       notify(
-        `已插入控制点：${target.object.id} ${target.group.label}${sync}；一条 undo。`,
+        t('cad3d.index.inserted-control-point-p0-p1-p2-one-undo', { p0: target.object.id, p1: target.group.label, p2: sync }),
         'info',
       )
       return {
@@ -11474,8 +11476,8 @@ export default {
       if (spec.objectIds.length > 0) geoSession.selectMany(spec.objectIds)
       controlPointStatusHandle?.update?.()
       notify(
-        `已删除 ${spec.count} 个控制点（${spec.objectIds.length} 个对象）` +
-          `${spec.deleteIds.length > 0 ? `，点对象一并删除 ${spec.deleteIds.length} 个` : ''}；一条 undo。`,
+        t('cad3d.index.deleted-p0-control-points-p1-objects', { p0: spec.count, p1: spec.objectIds.length }) +
+          t('cad3d.index.p0-one-undo', { p0: spec.deleteIds.length > 0 ? t('cad3d.index.p0-point-objects-also-deleted', { p0: spec.deleteIds.length }) : '' }),
         'info',
       )
       return {
@@ -11520,7 +11522,7 @@ export default {
           geoSession.clearControlPointSelection()
         }
         notify(
-          `已删除控制点：${target.object.id} ${target.group.label}（虚拟控制点，曲线自带坐标）；一条 undo。`,
+          t('cad3d.index.deleted-control-point-p0-p1-virtual-control', { p0: target.object.id, p1: target.group.label }),
           'info',
         )
         return {
@@ -11541,7 +11543,7 @@ export default {
       if (typeof nextId === 'string' && nextId !== '') geoSession.select(nextId)
       else geoSession.select(null)
       notify(
-        `已删除控制点 ${target.pointId}${spec.deleteIds.length > 0 ? '（点对象一并删除）' : '（点对象仍被其它对象引用，已保留）'}；一条 undo。`,
+        t('cad3d.index.deleted-control-points-p0-p1-one-undo', { p0: target.pointId, p1: spec.deleteIds.length > 0 ? t('cad3d.index.point-objects-also-deleted') : t('cad3d.index.point-objects-still-referenced-by-other-objects') }),
         'info',
       )
       return {
@@ -11714,10 +11716,7 @@ export default {
           if (pickController.isActive()) pickController.cancel()
           if (drawController?.isActive?.() === true) drawController.cancel()
           if (cplanePickActive === true) cancelCPlanePick()
-          const title =
-            typeof command.title === 'string'
-              ? command.title.replace(/…+$/, '')
-              : String(command.id)
+          const title = localizeCommandTitle(command).replace(/…+$/, '')
           return selectionController.start({
             commandId: command.id,
             title,
@@ -11766,14 +11765,19 @@ export default {
       for (const tab of CAD_RIBBON_TABS) disposers.push(api.registerRibbonTab(tab))
     } else {
       // 老宿主没有页签 API：命令仍会注册，但新页签不会出现。
-      notify('当前宿主没有功能区页签 API（registerRibbonTab），三维命令页签无法显示。', 'error')
+      notify(t('cad3d.index.this-host-has-no-ribbon-tab-api'), 'error')
     }
 
     if (typeof api.registerRibbonCommand === 'function') {
-      for (const command of commands) disposers.push(api.registerRibbonCommand(command))
+      for (const command of commands) {
+        // 标题用函数：语言切换时功能区 refresh() 重新求值，不冻结启动语言。
+        disposers.push(
+          api.registerRibbonCommand({ ...command, title: () => localizeCommandTitle(command) }),
+        )
+      }
     } else {
       // 老宿主没有功能区：视口与状态栏仍可用，但用户看不到建模入口。
-      notify('当前宿主没有功能区（registerRibbonCommand），三维命令无法注册。', 'error')
+      notify(t('cad3d.index.this-host-has-no-ribbon-registerribboncommand'), 'error')
     }
 
     /* ── 命令行执行（M7/P199） ─────────────────────────────── */
@@ -11796,10 +11800,10 @@ export default {
     }
 
     function commandTitle(commandId) {
-      if (commandId === 'cad3d.cplane.status') return '工作平面'
+      if (commandId === 'cad3d.cplane.status') return t('cad3d.command.cplane.status.title')
       const command = commandRegistry.get(commandId)
       if (command === undefined) return null
-      const title = typeof command.title === 'string' ? command.title.replace(/…+$/, '') : ''
+      const title = localizeCommandTitle(command).replace(/…+$/, '')
       return title !== '' ? title : commandId
     }
 
@@ -11832,16 +11836,13 @@ export default {
     function commandLineCatalog() {
       const rows = commands.map((command) => ({
         id: command.id,
-        title:
-          typeof command.title === 'string' && command.title !== ''
-            ? command.title.replace(/…+$/, '')
-            : command.id,
+        title: localizeCommandTitle(command).replace(/…+$/, '') || command.id,
         // P346：把既有 enabled/disabledReason 一并交给命令注册表，补全/帮助
         // 的“可用性”与功能区按钮同一份判断；注册表会兜住回调抛错。
         enabled: command.enabled,
         disabledReason: command.disabledReason,
       }))
-      rows.push({ id: 'cad3d.cplane.status', title: '工作平面' })
+      rows.push({ id: 'cad3d.cplane.status', title: t('cad3d.ribbon.group.cplane') })
       return rows
     }
 
@@ -11881,7 +11882,7 @@ export default {
             notify(
               typeof result.message === 'string' && result.message !== ''
                 ? result.message
-                : '几何图层操作失败。',
+                : t('cad3d.index.geometry-layer-operation-failed'),
               'error',
             )
             return
@@ -11951,7 +11952,7 @@ export default {
         const message =
           typeof reason === 'string' && reason !== ''
             ? reason
-            : `「${command.title}」当前不可用。`
+            : t('cad3d.index.command-unavailable', { p0: localizeCommandTitle(command) })
         notify(message, 'warn')
         return { ok: false, output: message, close: false, executed: false }
       }
@@ -12004,7 +12005,7 @@ export default {
       if (parsed.action === 'on' || parsed.action === 'off') {
         const enabled = parsed.action === 'on'
         const state = snapSettings.setEnabled(enabled)
-        const message = `捕捉已${enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px）。`
+        const message = t('cad3d.index.snap-p0-radius-p1-px', { p0: enabled ? t('cad3d.index.enabled') : t('cad3d.index.disabled'), p1: state.radiusPx })
         notify(message, 'info')
         return { ok: true, output: message, close: true, executed: true }
       }
@@ -12024,14 +12025,14 @@ export default {
       if (parsed.action === 'mode') {
         // 与功能区「显示：…」循环命令调用同一个 setDisplayMode（材质/状态栏/功能区同步）。
         setDisplayMode(parsed.values.mode)
-        const message = `显示模式：${displayModeLabel(displayMode)}。`
+        const message = t('cad3d.index.display-mode-p0', { p0: displayModeLabel(displayMode) })
         notify(message, 'info')
         return { ok: true, output: message, close: true, executed: true }
       }
       if (parsed.action === 'status') {
         return {
           ok: true,
-          output: `显示模式：${displayModeLabel(displayMode)}。`,
+          output: t('cad3d.index.display-mode-p0', { p0: displayModeLabel(displayMode) }),
           close: false,
           executed: true,
         }
@@ -12075,7 +12076,7 @@ export default {
       }
       if (parsed.action === 'flip') {
         applySectionValues({ ...current, flip: !current.flip })
-        const message = `剖切保留侧：${sectionState.flipped ? '翻转' : '默认'}（offset ${Number(sectionState.offset).toFixed(2)} m）。`
+        const message = `剖切保留侧：${sectionState.flipped ? t('cad3d.index.flipped-2') : '默认'}（offset ${Number(sectionState.offset).toFixed(2)} m）。`
         notify(message, 'info')
         return { ok: true, output: message, close: true, executed: true }
       }
@@ -12118,7 +12119,7 @@ export default {
         // 与「新建图层…」对话框同一个会话入口；失败原文由 notifyAsync 落地。
         notifyAsync(geoSession.createLayer({ name }), (result) => {
           const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-          notify(`已创建图层${created}。`, 'info')
+          notify(t('cad3d.dialog.created-layer-p0', { p0: created }), 'info')
         })
         return { ok: true, output: `正在新建图层「${name}」…`, close: true, executed: true }
       }
@@ -12130,7 +12131,7 @@ export default {
           )
         }
         notifyAsync(geoSession.setCurrentLayer(row.id), () =>
-          notify(`当前图层已切换到 ${row.name}。`, 'info'),
+          notify(t('cad3d.index.current-layer-switched-to-p0', { p0: row.name }), 'info'),
         )
         return { ok: true, output: `正在切换当前图层：${row.name}…`, close: true, executed: true }
       }
@@ -12222,7 +12223,7 @@ export default {
       // 不带参数 = 只显示当前档位并打开提示/选项行。
       const snapshot = subSelection.snapshot()
       showMeshSelectModePrompt()
-      const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '面'
+      const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? t('cad3d.commandoptions.face')
       return {
         ok: true,
         output: `网格子对象模式：${label}（可选 vertex / edge / face）。`,
@@ -12394,7 +12395,7 @@ export default {
             close: false,
             executed: true,
             pending: moved.then((value) => {
-              if (value?.ok !== true) notify(value?.message ?? '移动控制点失败。', 'error')
+              if (value?.ok !== true) notify(value?.message ?? t('cad3d.index.moving-control-points-failed'), 'error')
               return value
             }),
           }
@@ -12447,10 +12448,10 @@ export default {
     function repeatLastCommand() {
       const last = commandDock?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null
       if (typeof last !== 'string' || last === '') {
-        notify(COMMANDLINE_REPEAT_EMPTY_HINT, 'info')
+        notify(commandLineRepeatEmptyHint(), 'info')
         return {
           ok: false,
-          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          output: commandLineRepeatEmptyHint(),
           close: false,
           executed: false,
         }
@@ -12565,7 +12566,7 @@ export default {
       ) {
         event.preventDefault?.()
         event.stopPropagation?.()
-        notify('没有选中对象：先在视口点选对象，再按 Delete 删除。', 'warn')
+        notify(t('cad3d.index.no-objects-selected-click-objects-in-the'), 'warn')
         return
       }
       const command = commandRegistry.get('cad3d.geo.delete')
@@ -12584,9 +12585,9 @@ export default {
         text: () => formatKernelStatusText(session.getState().kernel),
         title: () => {
           const kernel = session.getState().kernel
-          return formatKernelStatusText(kernel) === '三维内核未就绪' && kernel.message !== ''
-            ? `三维内核未就绪：${kernel.message}（点击重试）`
-            : `${formatKernelStatusText(kernel)}（点击重试状态）`
+          return formatKernelStatusText(kernel) === t('cad3d.kernel.n-3d-kernel-not-ready') && kernel.message !== ''
+            ? t('cad3d.index.n-3d-kernel-not-ready-p0-click-to-retry', { p0: kernel.message })
+            : t('cad3d.index.p0-click-to-refresh-status', { p0: formatKernelStatusText(kernel) })
         },
         tone: () => kernelStatusTone(session.getState().kernel),
         order: 60,
@@ -12621,16 +12622,16 @@ export default {
         commandId: 'cad3d.geo.status',
         text: () => {
           const state = geoSession.getState()
-          return state.loaded ? `几何 · ${state.objectCount} 对象` : '几何 · 未加载'
+          return state.loaded ? t('cad3d.index.geometry-p0-objects', { p0: state.objectCount }) : t('cad3d.index.geometry-not-loaded')
         },
         title: () => {
           const state = geoSession.getState()
           if (!state.loaded) {
             return state.lastError === null
-              ? '几何文档尚未加载（点击读取）'
-              : `几何文档未加载：${state.lastError}（点击重试）`
+              ? t('cad3d.index.geometry-document-not-loaded-yet-click-to-load')
+              : t('cad3d.index.geometry-document-not-loaded-p0-click-to-retry', { p0: state.lastError })
           }
-          return `几何对象 ${state.objectCount} 个（点击刷新状态）`
+          return t('cad3d.index.p0-geometry-objects-click-to-refresh-status', { p0: state.objectCount })
         },
         tone: () => (geoSession.getState().loaded ? 'ok' : 'muted'),
         order: 61,
@@ -12657,20 +12658,20 @@ export default {
           const state = brepTessellation.state()
           if (state.queued + state.running > 0) {
             return (
-              `正在三角化可见 Brep：已完成 ${state.done}、在飞 ${state.running}、` +
-              `排队 ${state.queued}（并发 ${state.concurrency}）`
+              t('cad3d.index.tessellating-visible-b-reps-p0-done-p1-in-flight', { p0: state.done, p1: state.running }) +
+              t('cad3d.index.p0-queued-concurrency-p1', { p0: state.queued, p1: state.concurrency })
             )
           }
           if (state.budgetExhausted) {
-            return `本次会话三角化预算 ${state.budget} 个已用尽；移动相机/选中其它对象不会继续排队`
+            return t('cad3d.index.this-session-s-tessellation-budget-of-p0-is', { p0: state.budget })
           }
           if (state.failed > 0) {
-            return `有 ${state.failed} 个 Brep 三角化失败，属性面板给出原因；其余已用真实网格显示`
+            return t('cad3d.index.p0-b-rep-tessellations-failed-the-properties', { p0: state.failed })
           }
           if (state.done > 0) {
-            return `已三角化 ${state.done} 个 Brep、${state.triangles} 个三角形（显示缓存，不写文档）`
+            return t('cad3d.index.tessellated-p0-b-reps-p1-triangles-display', { p0: state.done, p1: state.triangles })
           }
-          return '可见 Brep 会在相机停稳后自动三角化；失败保留 bbox 线框'
+          return t('cad3d.index.visible-b-reps-tessellate-automatically-once')
         },
         tone: () => {
           const state = brepTessellation.state()
@@ -12697,17 +12698,17 @@ export default {
         commandId: 'cad3d.geo.layer-status',
         text: () => {
           const state = geoSession.getState()
-          if (!state.loaded) return '图层：未加载'
+          if (!state.loaded) return t('cad3d.index.layer-not-loaded')
           const layer = currentLayer(state.document)
-          return `图层：${layer?.name ?? '—'}`
+          return t('cad3d.index.layer-p0', { p0: layer?.name ?? '—' })
         },
         title: () => {
           const state = geoSession.getState()
-          if (!state.loaded) return '几何文档尚未加载（点击「几何 · 未加载」重试）'
+          if (!state.loaded) return t('cad3d.index.geometry-document-not-loaded-yet-click-geometry')
           const layer = currentLayer(state.document)
-          if (layer === undefined) return '当前文档没有图层信息'
+          if (layer === undefined) return t('cad3d.index.the-current-document-has-no-layer-information')
           const count = layerRows(state.document).length
-          return `当前图层 ${layer.name}（${layer.id}）；文档共 ${count} 个图层`
+          return t('cad3d.index.current-layer-p0-p1-p2-layers-in-the-document', { p0: layer.name, p1: layer.id, p2: count })
         },
         tone: () => (geoSession.getState().loaded ? 'ok' : 'muted'),
         order: 62,
@@ -12727,18 +12728,18 @@ export default {
         commandId: 'cad3d.block.editStatus',
         text: () => {
           const editing = geoSession.getState().blockEdit
-          if (editing === null || editing === undefined) return '块编辑 · 未开启'
+          if (editing === null || editing === undefined) return t('cad3d.index.block-edit-off')
           const name = editing.name === '' ? editing.definitionId : editing.name
-          return `块编辑：${name}（${editing.objectCount} 对象）`
+          return t('cad3d.index.block-edit-p0-p1-objects', { p0: name, p1: editing.objectCount })
         },
         title: () => {
           const editing = geoSession.getState().blockEdit
           if (editing === null || editing === undefined) {
-            return '块编辑器未开启；点击打开「编辑块定义」。'
+            return t('cad3d.index.block-editor-is-off-click-to-open-edit-block')
           }
           return (
-            `正在编辑块定义 ${editing.definitionId}（${editing.name}）：` +
-            `文档是定义内部几何，保存写回定义（一条 undo），取消丢弃改动。`
+            t('cad3d.index.editing-block-definition-p0-p1', { p0: editing.definitionId, p1: editing.name }) +
+            t('cad3d.index.the-document-shows-the-definition-s-internal')
           )
         },
         tone: () => (geoSession.getState().blockEdit === null ? 'muted' : 'warn'),
@@ -12764,21 +12765,21 @@ export default {
         text: () => {
           const state = sdfSession.getState()
           const count = Array.isArray(state.objects) ? state.objects.length : 0
-          if (count === 0) return 'SDF · 未创建'
+          if (count === 0) return t('cad3d.index.sdf-not-created')
           const selected = state.objects.find((object) => object.id === state.selectedId)
-          return selected === undefined ? `SDF · ${count} 对象` : `SDF · ${selected.name}`
+          return selected === undefined ? t('cad3d.index.sdf-p0-objects', { p0: count }) : `SDF · ${selected.name}`
         },
         title: () => {
           const state = sdfSession.getState()
           const count = Array.isArray(state.objects) ? state.objects.length : 0
           const preview = state.preview
           if (count === 0) {
-            return 'SDF 对象树只存在当前页面会话（未进入文档 schema）；在「SDF」页创建基元后点击这里选择对象。'
+            return t('cad3d.index.the-sdf-tree-exists-only-in-the-current-page')
           }
           return (
-            `SDF 对象 ${count} 个；SDF 树只存在当前页面会话（刷新即丢），` +
-            '转成网格对象后才写入文档。' +
-            (preview === null ? '' : ` 当前预览 ${formatSdfPreviewInfo(preview.info)}。`)
+            t('cad3d.index.p0-sdf-objects-the-sdf-tree-exists-only-in-the', { p0: count }) +
+            t('cad3d.index.it-is-written-to-the-document-only-after') +
+            (preview === null ? '' : t('cad3d.index.current-preview-p0', { p0: formatSdfPreviewInfo(preview.info) }))
           )
         },
         tone: () => {
@@ -12816,12 +12817,12 @@ export default {
       }
       /** 选择阶段的状态栏文案：命令名 + 组号 + 通道计数。 */
       const selectionStageText = (stage) => {
-        const stepText = stage.stepCount > 1 ? ` 第 ${stage.step}/${stage.stepCount} 组` : ''
+        const stepText = stage.stepCount > 1 ? t('cad3d.index.group-p0-p1', { p0: stage.step, p1: stage.stepCount }) : ''
         const countText =
           stage.channel === 'sub'
-            ? `子对象 ${stage.subCount ?? 0} 个`
-            : `已选 ${stage.ids?.length ?? 0} 个`
-        return `选择中：${stage.title}${stepText} · ${countText}`
+            ? t('cad3d.index.p0-sub-objects', { p0: stage.subCount ?? 0 })
+            : t('cad3d.index.p0-selected', { p0: stage.ids?.length ?? 0 })
+        return t('cad3d.index.selecting-p0-p1-p2', { p0: stage.title, p1: stepText, p2: countText })
       }
       /** 同一个非空组的名字；混合组/无组返回 null（P212）。 */
       const groupNow = () => groupOf(selectedObjects(geoSession.getState()), geoSession.getState().document)
@@ -12839,39 +12840,39 @@ export default {
           const stage = selectionStageNow()
           if (stage !== null) return selectionStageText(stage)
           const summary = summaryNow()
-          if (summary.count === 0) return '选择：无'
+          if (summary.count === 0) return t('cad3d.index.selection-none')
           const annotation = selectedAnnotationNow()
           if (annotation !== null) {
             // 注释选中时状态栏显示类型与值（尺寸/标高带单位），与属性面板同口径。
-            return `选中 1（${annotationStatusText(geoSession.getState().document, annotation)}）`
+            return t('cad3d.index.n-1-selected-p0', { p0: annotationStatusText(geoSession.getState().document, annotation) })
           }
           const group = groupNow()
           return group === null
-            ? `选中 ${summary.count}（${summary.text}）`
-            : `选中 ${summary.count}（${summary.text} · 组：${group}）`
+            ? t('cad3d.index.p0-selected-p1', { p0: summary.count, p1: summary.text })
+            : t('cad3d.index.p0-selected-p1-group-p2', { p0: summary.count, p1: summary.text, p2: group })
         },
         title: () => {
           const stage = selectionStageNow()
           if (stage !== null) {
             return (
-              `${stage.prompt === '' ? `「${stage.title}」等待选择` : stage.prompt}` +
-              '；Enter 完成/确认本组，Esc 回退/取消，Backspace 撤回最后一个候选，Select 重选'
+              `${stage.prompt === '' ? t('cad3d.index.p0-is-waiting-for-a-selection', { p0: stage.title }) : stage.prompt}` +
+              t('cad3d.index.enter-finishes-confirms-this-group-esc-goes')
             )
           }
           const summary = summaryNow()
           if (summary.count === 0) {
-            return '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
+            return t('cad3d.index.click-to-select-ctrl-toggles-shift-adds-drag')
           }
           const annotation = selectedAnnotationNow()
           if (annotation !== null) {
-            return `${annotationStatusText(geoSession.getState().document, annotation)}；移动被引用点后标注自动跟随，属性面板「编辑标注…」改参数`
+            return t('cad3d.index.p0-annotations-follow-referenced-points-when', { p0: annotationStatusText(geoSession.getState().document, annotation) })
           }
           const group = groupNow()
           const groupText =
             group === null
-              ? '；Ctrl 切换、Shift 追加'
-              : `；组「${group}」：Ctrl 点击只选单个成员、单击组内对象选整组`
-          return `已选 ${summary.count} 个：${summary.text}${groupText}；Shift 追加、Esc 清空`
+              ? t('cad3d.index.ctrl-toggles-shift-adds')
+              : t('cad3d.index.group-p0-ctrl-click-selects-one-member-clicking', { p0: group })
+          return t('cad3d.index.p0-selected-p1-p2-shift-adds-esc-clears', { p0: summary.count, p1: summary.text, p2: groupText })
         },
         tone: () =>
           selectionStageNow() !== null ? 'info' : summaryNow().count > 0 ? 'ok' : 'muted',
@@ -12893,14 +12894,14 @@ export default {
         commandId: 'cad3d.snap.toggle',
         text: () => snapSettings.get().text,
         title: () =>
-          `${snapSettings.get().detail}（点击切换；命令「捕捉设置…」逐类型/半径，「单次捕捉」只生效一次）`,
+          t('cad3d.index.p0-click-to-toggle-the-snap-settings-command', { p0: snapSettings.get().detail }),
         tone: () => (snapSettings.get().enabled ? 'ok' : 'muted'),
         order: 64,
         enabled: () => true,
         onClick: () => {
           const state = snapSettings.toggle()
           notify(
-            `捕捉已${state.enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px，网格 ${state.gridSize} m）。`,
+            t('cad3d.index.snap-p0-radius-p1-px-grid-p2-m', { p0: state.enabled ? t('cad3d.index.enabled') : t('cad3d.index.disabled'), p1: state.radiusPx, p2: state.gridSize }),
             'info',
           )
           api.refreshRibbon?.()
@@ -12924,7 +12925,7 @@ export default {
         commandId: 'cad3d.cplane.status',
         text: () => cplaneStatusText(activeCPlane, activeCPlaneName),
         title: () =>
-          `${cplaneStatusText(activeCPlane, activeCPlaneName)}；命令「World XY / Top / Front / Right / 重置平面 / 设置 / 保存 / 管理」切换`,
+          t('cad3d.index.p0-switch-with-the-world-xy-top-front-right', { p0: cplaneStatusText(activeCPlane, activeCPlaneName) }),
         tone: () => 'muted',
         order: 65,
         enabled: () => true,
@@ -12944,13 +12945,13 @@ export default {
         commandId: 'cad3d.cplane.grid.toggle',
         text: () => cplaneGridStatusText(gridEnabled),
         title: () =>
-          `工作平面网格：${gridEnabled ? '显示中' : '已隐藏'}（点击切换；只影响显示，不影响工作平面拾取/捕捉；偏好写入本机 localStorage）`,
+          t('cad3d.index.cplane-grid-p0-click-to-toggle-affects-display', { p0: gridEnabled ? t('cad3d.index.shown') : t('cad3d.index.hidden') }),
         tone: () => (gridEnabled ? 'ok' : 'muted'),
         order: 65.5,
         enabled: () => true,
         onClick: () => {
           const enabled = toggleCPlaneGrid()
-          notify(`工作平面网格已${enabled ? '显示' : '隐藏'}。`, 'info')
+          notify(t('cad3d.index.cplane-grid-p0', { p0: enabled ? t('cad3d.index.shown-2') : t('cad3d.index.hidden-2') }), 'info')
         },
       })
     }
@@ -12965,11 +12966,11 @@ export default {
       viewStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-view',
         commandId: 'cad3d.view.manage',
-        text: () => (activeViewName === null ? '视图：自由' : `视图：${activeViewName}`),
+        text: () => (activeViewName === null ? t('cad3d.index.view-free') : t('cad3d.index.view-p0', { p0: activeViewName })),
         title: () =>
           activeViewName === null
-            ? '当前视角未对应任何命名视图；用「保存视图…」保存相机，或「管理视图…」加载'
-            : `当前加载的是命名视图「${activeViewName}」；旋转/缩放后会退回「视图：自由」，存储不会被覆盖`,
+            ? t('cad3d.index.the-current-view-does-not-match-any-named-view')
+            : t('cad3d.index.currently-loading-named-view-p0-rotating', { p0: activeViewName }),
         tone: () => (activeViewName === null ? 'muted' : 'ok'),
         order: 73,
         enabled: () => true,
@@ -12990,8 +12991,8 @@ export default {
         text: () => formatSectionState(sectionState),
         title: () =>
           sectionState.enabled
-            ? `剖切开：工作平面 ${cplaneLabel(activeCPlane, activeCPlaneName)}，offset ${sectionState.offset.toFixed(2)} m${sectionState.flipped ? '，已翻转' : ''}（点击「剖切…」修改）`
-            : '剖切关（点击「剖切…」启用）',
+            ? t('cad3d.index.section-on-cplane-p0-offset-p1-m-p2-click', { p0: cplaneLabel(activeCPlane, activeCPlaneName), p1: sectionState.offset.toFixed(2), p2: sectionState.flipped ? t('cad3d.index.flipped') : '' })
+            : t('cad3d.index.section-off-click-section-to-enable'),
         tone: () => (sectionState.enabled ? 'ok' : 'muted'),
         order: 66,
         enabled: () => true,
@@ -13000,7 +13001,7 @@ export default {
         id: 'bio-plugin-cad3d.view-zebra',
         commandId: 'cad3d.view.zebra',
         text: () => formatZebraState(zebraEnabled),
-        title: () => '斑马线分析：在面/曲面/网格上按世界法向显示黑白条纹（点击命令切换）',
+        title: () => t('cad3d.index.zebra-analysis-shows-black-and-white-stripes-by'),
         tone: () => (zebraEnabled ? 'ok' : 'muted'),
         order: 67,
         enabled: () => true,
@@ -13009,7 +13010,7 @@ export default {
         id: 'bio-plugin-cad3d.view-display',
         commandId: 'cad3d.view.display',
         text: () => formatDisplayState(displayMode),
-        title: () => '显示模式：点击循环 着色 → 线框 → 半透明 → 着色',
+        title: () => t('cad3d.index.display-mode-click-to-cycle-shaded-wireframe'),
         tone: () => 'muted',
         order: 68,
         enabled: () => true,
@@ -13029,7 +13030,7 @@ export default {
         commandId: 'cad3d.gumball.toggle',
         text: () => formatGumballState(gumballState.get().enabled),
         title: () =>
-          'Gumball 开关：关闭只隐藏选中对象的三轴手柄，不改变选择高亮，也不影响移动/旋转/缩放命令（点击切换）',
+          t('cad3d.index.gumball-toggle-turning-it-off-hides-only-the'),
         tone: () => (gumballState.get().enabled === true ? 'ok' : 'muted'),
         order: 74,
         enabled: () => true,
@@ -13055,7 +13056,7 @@ export default {
             geoSession.getState().document,
             selectionFilters.get(),
           )
-          return `${detail}（点击打开「选择过滤器」；单击/框选/全选/反选都遵守过滤器）`
+          return t('cad3d.index.p0-click-to-open-selection-filter-click-window', { p0: detail })
         },
         tone: () => (isFilterDefault(selectionFilters.get()) ? 'muted' : 'ok'),
         order: 69,
@@ -13092,10 +13093,10 @@ export default {
         text: () => formatSubSelectionState(subSelection.snapshot()),
         title: () => {
           const snapshot = subSelection.snapshot()
-          const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '子对象'
+          const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? t('cad3d.index.sub-object')
           return (
-            `子对象模式（${label}）：单击网格拾取${label}；Ctrl/⌘ 切换、Shift 追加、` +
-            '框选批量选择，Esc 清空（只选择/高亮，不改几何）'
+            t('cad3d.index.sub-object-mode-p0-click-the-mesh-to-pick-p1', { p0: label, p1: label }) +
+            t('cad3d.index.drag-to-select-in-bulk-esc-clears-selection')
           )
         },
         tone: () => (subSelection.get().mode === true ? 'ok' : 'muted'),
@@ -13127,7 +13128,7 @@ export default {
             geoSession.getState(),
             controlPoints.get().enabled,
           )
-          return info.detail === '' ? '控制点模式（点击切换）' : `${info.detail}（点击切换）`
+          return info.detail === '' ? t('cad3d.index.control-point-mode-click-to-toggle') : t('cad3d.index.p0-click-to-toggle', { p0: info.detail })
         },
         tone: () => (controlPoints.get().enabled === true ? 'ok' : 'muted'),
         order: 72,
@@ -14210,7 +14211,7 @@ export default {
       namedView: () => ({
         activeName: activeViewName,
         storageAvailable: viewStorage !== null,
-        text: activeViewName === null ? '视图：自由' : `视图：${activeViewName}`,
+        text: activeViewName === null ? t('cad3d.index.view-free') : t('cad3d.index.view-p0', { p0: activeViewName }),
         list: viewStore.list(),
       }),
       saveView: (name) => saveCurrentNamedView(name),
@@ -14370,18 +14371,18 @@ export default {
         if (isDxf) {
           const result = await geoSession.importDxf(source)
           if (result.ok !== true) {
-            notify(result.message ?? '导入 DXF 失败')
+            notify(result.message ?? t('cad3d.index.import-dxf-failed'))
             return
           }
           view?.fit?.()
-          notify(`已导入 DXF 曲线 ${result.count} 条（一条 undo）。`, 'info')
+          notify(t('cad3d.index.imported-p0-dxf-curves-one-undo', { p0: result.count }), 'info')
           notifyDxfNotes(result.notes)
           notifyDxfSkipped(result.skipped)
           return
         }
         const result = await geoSession.import3dm(source)
         if (result.ok !== true) {
-          notify(result.message ?? '导入 3dm 失败')
+          notify(result.message ?? t('cad3d.index.import-3dm-failed'))
           return
         }
         notify(threeDmImportSummary(result.document), 'info')

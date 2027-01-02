@@ -116,6 +116,53 @@ export const drawingsMessages = {
     'drawings.dialog.summary':
       '已绘制 {groups} 个编组、{members} 根构件；中心线总长 {length}；跳过非框架 {nonFrame} 根，重叠去重 {duplicates} 根。',
     'drawings.dialog.busy': '正在处理…',
+    'drawings.dialog.diagnostics-more': '…（另有 {count} 条）',
+    'drawings.dialog.error.png-no-data': '没有生成 PNG 数据',
+    'drawings.composition.project-untitled': '未命名项目',
+    'drawings.composition.group-untitled': '未命名编组',
+    'drawings.composition.section-undefined': '未定义截面',
+    'drawings.composition.overlap-default-label': '层序靠下的编组',
+    'drawings.composition.overlap-first-selected-label': '先选中的编组',
+    'drawings.composition.diagnostic.missing-group': '编组 {id} 不存在，已跳过。',
+    'drawings.composition.diagnostic.not-explicit':
+      '编组「{name}」不是显式编组，已跳过（只列显式编组）。',
+    'drawings.composition.diagnostic.empty-group':
+      '编组「{name}」没有可绘制的框架构件{detail}，已跳过。',
+    'drawings.composition.empty-detail.non-frame': '（{count} 个非框架构件已跳过）',
+    'drawings.composition.empty-detail.duplicate':
+      '（{count} 个框架构件均已在前面的编组中绘制）',
+    'drawings.composition.empty-detail.invalid': '（{count} 个构件缺少有效端点）',
+    'drawings.composition.empty-detail.no-members': '（没有构件）',
+    'drawings.composition.diagnostic.non-frame':
+      '编组「{name}」含 {count} 个非框架构件（{kinds}），已跳过；本版本只绘制框架。',
+    'drawings.composition.kinds-unknown': '未知',
+    'drawings.composition.diagnostic.overlap':
+      '编组「{name}」有 {count} 个构件已归属{owner}，已去重。',
+    'drawings.composition.diagnostic.invalid-members':
+      '编组「{name}」有 {count} 个框架构件缺少有效端点，已跳过{examples}。',
+    'drawings.composition.diagnostic.invalid-members-examples': '（如 {ids}）',
+    'drawings.composition.error.no-drawable-frames': '没有可绘制的框架构件。',
+    'drawings.composition.error.no-selection': '请至少选择一个编组。',
+    'drawings.composition.error.no-document': '当前没有可用的结构项目文档。',
+    'drawings.download.empty': '没有可下载的文件内容。',
+    'drawings.download.no-blob': '当前宿主没有 Blob / URL / document，无法触发下载',
+    'drawings.download.no-dom':
+      '当前宿主没有 DOM（document.createElement 不可用），无法触发下载。',
+    'drawings.download.no-object-url': '当前宿主没有 URL.createObjectURL，无法触发下载。',
+    'drawings.download.failed': '触发下载失败：{reason}',
+    'drawings.png.empty-svg': '没有可渲染的 SVG 内容。',
+    'drawings.png.no-dom': '当前宿主没有 DOM，无法用 canvas 生成 PNG。',
+    'drawings.png.no-image': '当前宿主没有 Image，无法把 SVG 画到 canvas。',
+    'drawings.png.no-blob': '当前宿主没有 Blob，无法生成 PNG 文件。',
+    'drawings.png.no-context': '当前宿主没有 canvas 2D 上下文，无法生成 PNG。',
+    'drawings.png.decode-failed':
+      '浏览器无法解码结构体系构成图 SVG（可能缺少字体或 SVG 过大）。',
+    'drawings.png.no-to-blob': '当前宿主 canvas 不支持 toBlob，无法生成 PNG。',
+    'drawings.png.no-data': 'canvas 没有生成 PNG 数据。',
+    'drawings.warn.ribbon-tab-unavailable':
+      '宿主没有 api.registerRibbonTab（旧宿主）：「绘图」页签未注册；结构制图命令仍可能被直接调用。',
+    'drawings.warn.ribbon-command-unavailable':
+      '宿主没有 api.registerRibbonCommand（旧宿主）：结构制图命令未注册。',
   },
   'en-US': {
     'drawings.tab': 'Drawings',
@@ -224,6 +271,53 @@ export const drawingsMessages = {
     'drawings.dialog.summary':
       'Drew {groups} groups and {members} members; centerline length {length}; skipped {nonFrame} non-frame, removed {duplicates} overlapping members.',
     'drawings.dialog.busy': 'Working…',
+    'drawings.dialog.diagnostics-more': '… ({count} more)',
+    'drawings.dialog.error.png-no-data': 'no PNG data was generated',
+    'drawings.composition.project-untitled': 'Untitled project',
+    'drawings.composition.group-untitled': 'Untitled group',
+    'drawings.composition.section-undefined': 'Undefined section',
+    'drawings.composition.overlap-default-label': 'the lower group',
+    'drawings.composition.overlap-first-selected-label': 'the first selected group',
+    'drawings.composition.diagnostic.missing-group': 'Group {id} does not exist; skipped.',
+    'drawings.composition.diagnostic.not-explicit':
+      'Group "{name}" is not explicit; skipped (only explicit groups are listed).',
+    'drawings.composition.diagnostic.empty-group':
+      'Group "{name}" has no drawable frame members{detail}; skipped.',
+    'drawings.composition.empty-detail.non-frame': ' ({count} non-frame members skipped)',
+    'drawings.composition.empty-detail.duplicate':
+      ' ({count} frame members were already drawn in earlier groups)',
+    'drawings.composition.empty-detail.invalid': ' ({count} members lack valid endpoints)',
+    'drawings.composition.empty-detail.no-members': ' (no members)',
+    'drawings.composition.diagnostic.non-frame':
+      'Group "{name}" contains {count} non-frame members ({kinds}); skipped. This version draws frames only.',
+    'drawings.composition.kinds-unknown': 'unknown',
+    'drawings.composition.diagnostic.overlap':
+      'Group "{name}" has {count} members assigned to {owner}; duplicates removed.',
+    'drawings.composition.diagnostic.invalid-members':
+      'Group "{name}" has {count} frame members lacking valid endpoints; skipped{examples}.',
+    'drawings.composition.diagnostic.invalid-members-examples': ' (e.g. {ids})',
+    'drawings.composition.error.no-drawable-frames': 'There are no drawable frame members.',
+    'drawings.composition.error.no-selection': 'Select at least one group.',
+    'drawings.composition.error.no-document': 'No structural project document is available.',
+    'drawings.download.empty': 'There is no file content to download.',
+    'drawings.download.no-blob': 'This host has no Blob / URL / document; the download cannot be started',
+    'drawings.download.no-dom':
+      'This host has no DOM (document.createElement unavailable); the download cannot be started.',
+    'drawings.download.no-object-url': 'This host has no URL.createObjectURL; the download cannot be started.',
+    'drawings.download.failed': 'Failed to start the download: {reason}',
+    'drawings.png.empty-svg': 'There is no SVG content to render.',
+    'drawings.png.no-dom': 'This host has no DOM; PNG cannot be generated with canvas.',
+    'drawings.png.no-image': 'This host has no Image; the SVG cannot be drawn to canvas.',
+    'drawings.png.no-blob': 'This host has no Blob; the PNG file cannot be generated.',
+    'drawings.png.no-context': 'This host has no canvas 2D context; PNG cannot be generated.',
+    'drawings.png.decode-failed':
+      'The browser cannot decode the composition SVG (fonts may be missing or the SVG may be too large).',
+    'drawings.png.no-to-blob': 'This host canvas does not support toBlob; PNG cannot be generated.',
+    'drawings.png.no-data': 'The canvas did not produce PNG data.',
+    'drawings.warn.ribbon-tab-unavailable':
+      'The host has no api.registerRibbonTab (old host): the Drawings tab is not registered, though drawing commands can still be invoked directly.',
+    'drawings.warn.ribbon-command-unavailable':
+      'The host has no api.registerRibbonCommand (old host): the drawing commands are not registered.',
   },
 }
 

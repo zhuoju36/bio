@@ -24,7 +24,7 @@ import {
   draftFromCombination,
   openCombinationDialog,
 } from '../combination-dialog.js'
-import { createStubDocument, findByClass } from './dom-stub.js'
+import { click, collectElements, createStubDocument, findByClass } from './dom-stub.js'
 import { v4Document } from './fixtures.js'
 
 /* ─────────────────────────── 替身 ─────────────────────────── */
@@ -72,7 +72,7 @@ function makeApi(doc, source) {
 }
 
 function createSource(document, overrides = {}) {
-  const calls = { saveCombination: [], reload: 0 }
+  const calls = { saveCombination: [], reload: 0, generateCombinations: [] }
   const source = {
     calls,
     document: () => overrides.document?.() ?? document,
@@ -88,6 +88,17 @@ function createSource(document, overrides = {}) {
         combinationName: payload.combination?.name ?? payload.combinationName,
       }
     },
+    ...(typeof overrides.combinationGenerators === 'function'
+      ? { combinationGenerators: overrides.combinationGenerators }
+      : {}),
+    ...(typeof overrides.generateCombinations === 'function'
+      ? {
+          async generateCombinations(generatorId) {
+            calls.generateCombinations.push(generatorId)
+            return overrides.generateCombinations(generatorId)
+          },
+        }
+      : {}),
   }
   return source
 }
@@ -175,11 +186,13 @@ test('组合对话框：锁定态仍可打开查看，应用 / 确定 / 删除�
   assert.equal(byClass(record.footer, 'combination-apply').disabled, true)
   assert.equal(byClass(record.footer, 'combination-ok').disabled, true)
   assert.equal(byClass(record.footer, 'combination-delete').disabled, true)
+  assert.equal(byClass(record.root, 'combination-generate').disabled, true)
 
   store.setLocked(false)
   assert.equal(byClass(record.footer, 'combination-apply').disabled, false)
   assert.equal(byClass(record.footer, 'combination-ok').disabled, false)
   assert.equal(byClass(record.footer, 'combination-delete').disabled, false)
+  assert.equal(byClass(record.root, 'combination-generate').disabled, false)
 })
 
 test('组合对话框：AI 写入后刷新左列表（有草稿时不覆盖右侧）', async () => {
@@ -209,6 +222,55 @@ test('组合对话框：AI 写入后刷新左列表（有草稿时不覆盖右�
 
   assert.match(record.root.textContent, /AI-组合/, '外部写入后列表刷新')
   assert.equal(byClass(record.root, 'combination-name').value, '正在输入', '草稿不被覆盖')
+})
+
+test('组合对话框：左侧「生成组合」选生成器，生成后刷新组合列表', async () => {
+  const doc = createStubDocument()
+  let current = v4Document()
+  const source = createSource(current, {
+    document: () => current,
+    combinationGenerators: () => [{ id: 'gb50068-auto', label: 'GB 50068 自动组合' }],
+    generateCombinations() {
+      current = {
+        ...current,
+        loadCombinations: [
+          ...current.loadCombinations,
+          { name: '自动组合', kind: 'linear-add', factors: { 恒载: 1 } },
+        ],
+      }
+      return { ok: true, added: ['自动组合'], skipped: [] }
+    },
+  })
+  const { api, host, notifications } = makeApi(doc, source)
+  openCombinationDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  const generateButton = byClass(record.root, 'combination-generate')
+  assert.equal(generateButton.disabled, false)
+  click(generateButton)
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const picker = host.last()
+  assert.notEqual(picker, record, '生成器选择使用平台对话框')
+  assert.equal(picker.options.modal, false)
+  const selects = collectElements(picker.body, (element) => element.tagName === 'SELECT')
+  assert.equal(selects.length, 1)
+  const confirm = collectElements(
+    picker.root,
+    (element) => String(element.className).includes('bio-generate-combinations-confirm'),
+  )[0]
+  assert.ok(confirm !== undefined)
+  click(confirm)
+  await flush()
+  await flush()
+
+  assert.deepEqual(source.calls.generateCombinations, ['gb50068-auto'])
+  assert.match(record.root.textContent, /自动组合/, '生成后左侧列表刷新')
+  assert.ok(
+    notifications.some((entry) => /已生成 1 个组合/.test(entry.message)),
+    '生成结果通过通知播报',
+  )
 })
 
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
@@ -435,7 +497,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
   const rule = byClass(record.root, 'combination-response-spectrum-rule')
   rule.value = 'srss-0.85'
   rule.dispatch('change')
-  byClass(record.root, 'combination-add').dispatch('click')
+  // 新建默认已带一条兼容工况行，直接把它改成第一条反应谱工况。
   const xSelect = byClass(record.root, 'combination-factor-case-0')
   xSelect.value = '谱X'
   xSelect.dispatch('change')
@@ -507,7 +569,7 @@ test('对话框：新建选 envelope + 规范类别「标准组合」→ 请求�
   const category = byClass(record.root, 'combination-category')
   category.value = 'characteristic'
   category.dispatch('change')
-  byClass(record.root, 'combination-add').dispatch('click')
+  // 默认首行引用第一条兼容工况；修改它即可，不再额外加一条重复行。
   const caseSelect = byClass(record.root, 'combination-factor-case-0')
   caseSelect.value = '恒载'
   caseSelect.dispatch('change')

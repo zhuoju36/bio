@@ -10,7 +10,8 @@
 >
 > 状态：**已实现**（分支 `feat-assign-tab`，P7.3.2）；**P349 起页签结构被
 > 按对象拆页签取代**（见 [`p349-object-ribbon-tabs.md`](archive/deliveries/p349-object-ribbon-tabs.md)）：
-> 本文的组 / 命令 / 对话框内容仍然有效，但命令的 tab 从 `assign` 改到
+> 本文的组 / 命令 / 对话框内容除“指定连接刚度”外仍然有效（v10 起连接只能
+> 引用连接属性库，该命令与空的 `links` 分组已移除）；命令的 tab 从 `assign` 改到
 > `nodes` / `frames` / `surfaces` / `solids` / `links`，`assign` 页签在 struct
 > profile 下为空并自动隐藏。
 
@@ -39,7 +40,7 @@ i18n：中文「指定」/ 英文「Assign」（`packages/bio-i18n/src/messages.
 标题是函数，切语言后 `ribbon.refresh()` 重新求值；单元测试钉住完整顺序
 （`packages/bio-ui/src/ribbon.test.ts`）。P349 新增五个对象页签词条。
 
-### 1.2 五组命令（`assign-commands.js`）
+### 1.2 四组命令（`assign-commands.js`）
 
 | 组（稳定 id / 标签 / P349 页签） | 命令 | id |
 |---|---|---|
@@ -58,7 +59,6 @@ i18n：中文「指定」/ 英文「Assign」（`packages/bio-i18n/src/messages.
 | | 材料… | `struct.assign.surface-material` |
 | 体块 `assign.solids` / `solids` | 材料… | `struct.assign.solid-material` |
 | | 单元/分析提示（只读） | `struct.assign.solid-analysis-hint` |
-| 连接 `assign.links` / `links` | 刚度…（Kx…Krz） | `struct.assign.link-stiffness` |
 
 - 命令只作用于**当前选择**；空选 / 类型不匹配 / 锁定 / 求解中 → 禁用 +
   可读 `disabledReason`（按钮 tooltip 原文）。
@@ -80,7 +80,7 @@ footer、错误条、Esc/Enter、处理中锁定）。打开时对选择取快�
 | 局部轴（多选，局部偏心需逐根换算） | 同一端点 `{ updates:[{id,member}] }`：每根构件按自己的局部系把局部 mm 换算成全局米 |
 | 支座局部轴 / 约束 | 既有 `/api/struct/restraints` patch，多个支座共用一个 `historyGroup`（服务端合并成一步撤销） |
 | 面厚度 | 既有 `/api/struct/definitions/surface-section`（厚度是**截面定义**，同截面下的面一起变）；多截面共用 `historyGroup` |
-| 连接刚度 | `/api/struct/links { action:'update', patch:{ stiffness } }` |
+| 连接属性 | `/api/struct/links { action:'update', patch:{ linkPropertyId } }`（必须引用已有 `linkProperties`；不再接受 `patch.stiffness`） |
 | 节点坐标（P166，单选） | `POST /api/struct/nodes { action:'move', from, delta }`：平移该坐标簇的全部引用，一步撤销 |
 | 变截面（P166，多选） | `POST /api/struct/members/batch-update { ids, member:{ taper, taperSegments } }`；清除写 `{taper:null,taperSegments:null}`，不删 `sectionId` |
 

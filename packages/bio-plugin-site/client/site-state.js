@@ -20,6 +20,7 @@
  * 化、摘要文本。它们被面板、命令与测试共用。
  */
 
+import { t } from './i18n.js'
 import {
   describeTerrain,
   normalizeSiteContext,
@@ -29,11 +30,11 @@ import {
 
 /** 城市预设（经纬度写死常量；海拔不预设，留给用户按项目填）。 */
 export const SITE_CITY_PRESETS = Object.freeze([
-  Object.freeze({ id: 'beijing', name: '北京', lat: 39.9, lng: 116.4 }),
-  Object.freeze({ id: 'shanghai', name: '上海', lat: 31.23, lng: 121.47 }),
-  Object.freeze({ id: 'guangzhou', name: '广州', lat: 23.13, lng: 113.26 }),
-  Object.freeze({ id: 'harbin', name: '哈尔滨', lat: 45.8, lng: 126.53 }),
-  Object.freeze({ id: 'urumqi', name: '乌鲁木齐', lat: 43.83, lng: 87.62 }),
+  Object.freeze({ id: 'beijing', name: t('site.beijing'), lat: 39.9, lng: 116.4 }),
+  Object.freeze({ id: 'shanghai', name: t('site.shanghai'), lat: 31.23, lng: 121.47 }),
+  Object.freeze({ id: 'guangzhou', name: t('site.guangzhou'), lat: 23.13, lng: 113.26 }),
+  Object.freeze({ id: 'harbin', name: t('site.harbin'), lat: 45.8, lng: 126.53 }),
+  Object.freeze({ id: 'urumqi', name: t('site.urumqi'), lat: 43.83, lng: 87.62 }),
 ])
 
 /** 默认城市（与日照插件的默认一致：北京）。 */
@@ -212,9 +213,9 @@ export function occluderStateOf(stateSnapshot) {
  * @returns {string}
  */
 export function describeSetbackRules(rules) {
-  if (rules === null || rules === undefined || typeof rules !== 'object') return '未设置'
+  if (rules === null || rules === undefined || typeof rules !== 'object') return t('site.not-set')
   const parts = []
-  if (Number.isFinite(rules.default)) parts.push(`默认 ${rules.default} mm`)
+  if (Number.isFinite(rules.default)) parts.push(t('site.default-0-mm', { 0: rules.default }))
   const bySide = rules.bySide
   if (bySide !== null && typeof bySide === 'object') {
     for (const key of Object.keys(bySide).sort()) {
@@ -222,7 +223,7 @@ export function describeSetbackRules(rules) {
       parts.push(`${key} ${bySide[key]} mm`)
     }
   }
-  return parts.length === 0 ? '未设置' : parts.join('；')
+  return parts.length === 0 ? t('site.not-set') : parts.join('；')
 }
 
 /** 按 `1 m² = 1e6 mm²` 把面积写成 `x.xx m²`（mm² 非法给 `—`）。 */
@@ -237,11 +238,11 @@ function areaText(mm2) {
  * @returns {string}
  */
 export function describeOccluders(occluders) {
-  if (occluders.marked.length === 0) return '未标记周边遮挡体'
-  const base = `已标记 ${occluders.marked.length} 个（当前快照加载 ${occluders.loaded.length} 个`
+  if (occluders.marked.length === 0) return t('site.no-surrounding-occluders-marked')
+  const base = t('site.0-marked-1-loaded-in-the-current-snapshot', { 0: occluders.marked.length, 1: occluders.loaded.length })
   return occluders.missing.length === 0
     ? `${base}）`
-    : `${base}，未加载 ${occluders.missing.length} 个：${occluders.missing.join('、')}）`
+    : t('site.0-1-not-loaded-2', { 0: base, 1: occluders.missing.length, 2: occluders.missing.join('、') })
 }
 
 /**
@@ -259,7 +260,7 @@ export function describeOccluders(occluders) {
  */
 export function parseTerrainImportText(text) {
   if (typeof text !== 'string' || text.trim() === '') {
-    return { ok: false, reason: '请粘贴 JSON 高程网格（例如 {"origin":[0,0],"spacing":1000,"rows":2,"cols":2,"heights":[…]}）' }
+    return { ok: false, reason: t('site.paste-an-elevation-grid-json-e-g-origin-0-0') }
   }
   let parsed
   try {
@@ -267,7 +268,7 @@ export function parseTerrainImportText(text) {
   } catch (error) {
     return {
       ok: false,
-      reason: `JSON 解析失败：${error instanceof Error ? error.message : String(error)}`,
+      reason: t('site.json-parse-failed-0', { 0: error instanceof Error ? error.message : String(error) }),
     }
   }
   let candidate = parsed
@@ -291,7 +292,7 @@ export function parseTerrainImportText(text) {
   const errors = []
   const terrain = normalizeTerrain(candidate, errors)
   if (terrain === undefined) {
-    return { ok: false, reason: `地形数据不合法：${errors.join('；')}` }
+    return { ok: false, reason: t('site.invalid-terrain-data-0', { 0: errors.join('；') }) }
   }
   return { ok: true, terrain }
 }
@@ -311,37 +312,37 @@ export function describeSiteState(stateSnapshot) {
   if (context === null || typeof context !== 'object') {
     return {
       ok: false,
-      reason: '文档还没有场地上下文：先在「场地参数」里选城市/经纬度并写回',
+      reason: t('site.the-document-has-no-site-context-choose-a-city'),
       lines: [],
-      text: '尚未配置场地。',
+      text: t('site.site-is-not-configured-yet'),
     }
   }
   const location = context.location ?? {}
   const boundary = context.siteBoundary ?? {}
   const constraints = context.constraints ?? {}
   const lines = []
-  lines.push(`城市：${typeof location.cityName === 'string' ? location.cityName : '未命名（自定义）'}`)
-  lines.push(`经纬度：${Number(location.lat).toFixed(4)}°, ${Number(location.lng).toFixed(4)}°`)
-  if (Number.isFinite(location.altitude)) lines.push(`海拔：${location.altitude.toFixed(1)} m`)
-  lines.push(`真北偏角：${Number(location.trueNorthDeg).toFixed(2)}°`)
-  lines.push(`场地地形：${describeTerrain(context.terrain)}`)
+  lines.push(t('site.city-0', { 0: typeof location.cityName === 'string' ? location.cityName : t('site.unnamed-custom') }))
+  lines.push(t('site.latitude-longitude-0-1', { 0: Number(location.lat).toFixed(4), 1: Number(location.lng).toFixed(4) }))
+  if (Number.isFinite(location.altitude)) lines.push(t('site.elevation-0-m', { 0: location.altitude.toFixed(1) }))
+  lines.push(t('site.true-north-offset-0-2', { 0: Number(location.trueNorthDeg).toFixed(2) }))
+  lines.push(t('site.site-terrain-0', { 0: describeTerrain(context.terrain) }))
   if (typeof boundary.objectId === 'string') {
     lines.push(
-      `用地红线：${boundary.objectId}，净用地面积 ${formatAreaM2(boundary.netArea)}` +
-        '（存储口径 mm²）',
+      t('site.site-boundary-0-net-site-area-1', { 0: boundary.objectId, 1: formatAreaM2(boundary.netArea) }) +
+        t('site.stored-in-mm'),
     )
   } else {
-    lines.push('用地红线：未绑定')
+    lines.push(t('site.site-boundary-not-bound'))
   }
   lines.push(
     Number.isFinite(constraints.maxHeight)
-      ? `规划控高：${formatLengthMm(constraints.maxHeight)}`
-      : '规划控高：未设置',
+      ? t('site.planned-height-limit-0', { 0: formatLengthMm(constraints.maxHeight) })
+      : t('site.planned-height-limit-not-set'),
   )
-  lines.push(`退距规则：${describeSetbackRules(constraints.setbackRules)}`)
-  lines.push(`周边遮挡体：${describeOccluders(occluderStateOf(stateSnapshot))}`)
+  lines.push(t('site.setback-rules-0', { 0: describeSetbackRules(constraints.setbackRules) }))
+  lines.push(t('site.surrounding-occluders-0', { 0: describeOccluders(occluderStateOf(stateSnapshot)) }))
   const violations = Array.isArray(stateSnapshot.violations) ? stateSnapshot.violations : []
-  lines.push(`超界体块：${violations.length} 个`)
+  lines.push(t('site.out-of-bounds-bodies-0', { 0: violations.length }))
   for (const violation of violations) {
     lines.push(`  · ${describeViolation(violation)}`)
   }
@@ -360,8 +361,8 @@ export function describeSiteState(stateSnapshot) {
  */
 export function describeSiteMarkdown(stateSnapshot) {
   const summary = describeSiteState(stateSnapshot)
-  if (summary.ok !== true) return `（${summary.reason ?? '尚未配置场地'}）`
-  const lines = ['## 场地摘要', '']
+  if (summary.ok !== true) return `（${summary.reason ?? t('site.site-is-not-configured-yet-2')}）`
+  const lines = [t('site.site-summary-2'), '']
   for (const line of summary.lines) {
     if (line.startsWith('  · ')) {
       lines.push(`  - ${line.slice(4)}`)
@@ -380,19 +381,19 @@ export function describeViolation(violation) {
     const maxZ = Number(violation?.maxZ)
     const excess = Number(violation?.heightExcess)
     parts.push(
-      `高度超界（maxZ ${Number.isFinite(maxZ) ? maxZ.toFixed(1) : '?'} mm` +
-        (Number.isFinite(excess) ? `，超出 ${excess.toFixed(1)} mm` : '') +
+      t('site.height-out-of-bounds-maxz-0-mm', { 0: Number.isFinite(maxZ) ? maxZ.toFixed(1) : '?' }) +
+        (Number.isFinite(excess) ? t('site.exceeds-by-0-mm', { 0: excess.toFixed(1) }) : '') +
         '）',
     )
   }
   if (reasons.includes('horizontal')) {
     const sample = Array.isArray(violation?.outsideVertex) ? violation.outsideVertex : null
     parts.push(
-      `水平超出退界线（${sample === null ? '有顶点在外' : `顶点 [${sample[0].toFixed(1)}, ${sample[1].toFixed(1)}]`}）`,
+      t('site.beyond-the-setback-line-horizontally-0', { 0: sample === null ? t('site.some-vertices-outside') : t('site.vertex-0-1', { 0: sample[0].toFixed(1), 1: sample[1].toFixed(1) }) }),
     )
   }
   const bodyId = typeof violation?.bodyId === 'string' ? violation.bodyId : '?'
-  return `${bodyId}：${parts.join('；') || '未知原因'}`
+  return `${bodyId}：${parts.join('；') || t('site.unknown-reason')}`
 }
 
 /**
@@ -491,7 +492,7 @@ export function createSiteState(initial = {}) {
      */
     set(patch) {
       if (patch === null || typeof patch !== 'object') {
-        throw new TypeError('state.set(patch) 需要对象')
+        throw new TypeError(t('site.state-set-patch-needs-an-object'))
       }
       let changed = false
       const next = { ...current }
@@ -508,7 +509,7 @@ export function createSiteState(initial = {}) {
     /** 订阅状态；返回退订。 */
     subscribe(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('state.subscribe(listener) 需要函数')
+        throw new TypeError(t('site.state-subscribe-listener-needs-a-function'))
       }
       listeners.add(listener)
       return () => {

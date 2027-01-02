@@ -15,7 +15,7 @@ import type {
   HttpRouteRequest,
   HttpRouteResponse,
 } from '@building-in-one/bio-sdk'
-import type { MaterialTakeoffAnalysisPort } from '@building-in-one/bio-plugin-struct-material-takeoff'
+import type { MaterialTakeoffAnalysisPort } from './material-core.ts'
 
 import { quantityTakeoffCsv, quantityTakeoffCsvFileName } from './csv.ts'
 import type { QuantityTakeoffCsvView } from './csv.ts'

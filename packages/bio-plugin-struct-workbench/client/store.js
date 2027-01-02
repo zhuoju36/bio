@@ -1421,13 +1421,10 @@ export function createWorkbenchStore(options = {}) {
       nextSource === null ||
       (typeof nextSource !== 'object' && typeof nextSource !== 'function')
     ) {
-      throw new Error('结构工作台数据源无效：需要一个对象（至少提供 document()）')
+      throw new Error(t('workbench.store.source-invalid'))
     }
     if (typeof nextSource.document !== 'function') {
-      throw new Error(
-        '结构工作台数据源缺少 document()：面板无法读取当前文档。' +
-          '请让宿主桥接 ctx.structAnalysis 的只读面（document / result / stale / checkSpecs / runChecks）。',
-      )
+      throw new Error(t('workbench.store.source-no-document'))
     }
 
     disconnect()
@@ -2362,13 +2359,13 @@ export function createWorkbenchStore(options = {}) {
    */
   async function loadCombinationResult(name) {
     if (typeof name !== 'string' || name === '') {
-      throw new Error('计算组合需要非空组合名。')
+      throw new Error(t('workbench.store.combination-name-required'))
     }
     if (source === null) {
-      throw new Error('尚未连接结构数据源，无法计算组合。')
+      throw new Error(t('workbench.store.combination-no-source'))
     }
     if (typeof source.combinationResult !== 'function') {
-      throw new Error('当前宿主不支持计算组合（缺 combinationResult）。')
+      throw new Error(t('workbench.store.combination-unsupported'))
     }
     const result = await source.combinationResult(name)
     refresh()

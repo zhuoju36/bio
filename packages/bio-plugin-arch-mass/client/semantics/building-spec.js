@@ -57,6 +57,7 @@
  * `{ ok:false, errors }`。
  */
 
+import { t } from '../i18n.js'
 /** 对象级 `userStrings` 的持久化键（值为 `serializeBuildingSpec` 的紧凑 JSON）。 */
 export const BUILDING_STRING_KEY = 'bio.arch-mass.building.v1'
 
@@ -102,7 +103,7 @@ function isWwr(value) {
  */
 function normalizeWwrByOrientation(input, errors) {
   if (!isRecord(input)) {
-    errors.push('wwrByOrientation 必须是对象 {north?, east?, south?, west?}')
+    errors.push(t('archmass.wwrbyorientation-must-be-an-object-north-east'))
     return null
   }
   /** @type {{north?:number,east?:number,south?:number,west?:number}} */
@@ -111,14 +112,14 @@ function normalizeWwrByOrientation(input, errors) {
   for (const key of Object.keys(input)) {
     if (!WWR_ORIENTATIONS.includes(key)) {
       errors.push(
-        `wwrByOrientation 的朝向「${key}」不合法：必须是 ${WWR_ORIENTATIONS.join(' / ')} 之一`,
+        t('archmass.wwrbyorientation-orientation-0-is-invalid-it', { 0: key, 1: WWR_ORIENTATIONS.join(' / ') }),
       )
       valid = false
       continue
     }
     const value = input[key]
     if (!isWwr(value)) {
-      errors.push(`wwrByOrientation.${key} 必须是 0–1 的有限数`)
+      errors.push(t('archmass.wwrbyorientation-0-must-be-a-finite-number', { 0: key }))
       valid = false
       continue
     }
@@ -139,7 +140,7 @@ function normalizeWwrByOrientation(input, errors) {
  */
 function normalizeFacades(input, errors) {
   if (!Array.isArray(input)) {
-    errors.push('facades 必须是数组')
+    errors.push(t('archmass.facades-must-be-an-array'))
     return null
   }
   /** @type {Array<{orientation:string,from:number,to:number,wwr:number,area?:number}>} */
@@ -149,35 +150,35 @@ function normalizeFacades(input, errors) {
     const label = `facades[${index}]`
     const raw = input[index]
     if (!isRecord(raw)) {
-      errors.push(`${label} 必须是对象`)
+      errors.push(t('archmass.0-must-be-an-object', { 0: label }))
       valid = false
       continue
     }
     const orientation = raw.orientation
     if (typeof orientation !== 'string' || !FACADE_ORIENTATIONS.includes(orientation)) {
-      errors.push(`${label}.orientation 必须是 ${FACADE_ORIENTATIONS.join(' / ')} 之一`)
+      errors.push(t('archmass.0-orientation-must-be-one-of-1', { 0: label, 1: FACADE_ORIENTATIONS.join(' / ') }))
       valid = false
       continue
     }
     const from = raw.from
     if (!isFiniteNumber(from) || from < 0) {
-      errors.push(`${label}.from 必须是 ≥ 0 的有限数（mm）`)
+      errors.push(t('archmass.0-from-must-be-a-finite-number-0-mm', { 0: label }))
       valid = false
       continue
     }
     const to = raw.to
     if (!isFiniteNumber(to)) {
-      errors.push(`${label}.to 必须是有限数（mm）`)
+      errors.push(t('archmass.0-to-must-be-a-finite-number-mm', { 0: label }))
       valid = false
       continue
     }
     if (!(to > from)) {
-      errors.push(`${label}.to 必须大于 from（收到 from=${from}，to=${to}）`)
+      errors.push(t('archmass.0-to-must-be-greater-than-from-got-from-1-to-2', { 0: label, 1: from, 2: to }))
       valid = false
       continue
     }
     if (!isWwr(raw.wwr)) {
-      errors.push(`${label}.wwr 必须是 0–1 的有限数`)
+      errors.push(t('archmass.0-wwr-must-be-a-finite-number-within-0-1', { 0: label }))
       valid = false
       continue
     }
@@ -185,7 +186,7 @@ function normalizeFacades(input, errors) {
     const facade = { orientation, from, to, wwr: raw.wwr }
     if (raw.area !== undefined) {
       if (!isFiniteNumber(raw.area) || raw.area < 0) {
-        errors.push(`${label}.area 必须是 ≥ 0 的有限数（m²，人工测量值）`)
+        errors.push(t('archmass.0-area-must-be-a-finite-number-0-m-manually', { 0: label }))
         valid = false
         continue
       }
@@ -202,8 +203,8 @@ function normalizeFacades(input, errors) {
     for (let index = 1; index < list.length; index += 1) {
       if (list[index].from < list[index - 1].to) {
         errors.push(
-          `facades 朝向 ${orientation} 的区间重叠：` +
-            `[${list[index - 1].from}, ${list[index - 1].to}] 与 ` +
+          t('archmass.facades-for-orientation-0-have-overlapping', { 0: orientation }) +
+            t('archmass.0-1-and', { 0: list[index - 1].from, 1: list[index - 1].to }) +
             `[${list[index].from}, ${list[index].to}]（mm）`,
         )
         valid = false
@@ -228,10 +229,10 @@ export function normalizeBuildingSpec(input) {
   /** @type {string[]} */
   const errors = []
   if (!isRecord(input)) {
-    return { ok: false, errors: ['单体语义必须是对象'] }
+    return { ok: false, errors: [t('archmass.a-building-spec-must-be-an-object')] }
   }
   if (input.version !== BUILDING_SPEC_VERSION) {
-    errors.push(`version 必须是 ${BUILDING_SPEC_VERSION}`)
+    errors.push(t('archmass.version-must-be-0', { 0: BUILDING_SPEC_VERSION }))
   }
 
   /** @type {{version:1, name?:string, useType:string, counted?:boolean, grossFactor?:number, wwr?:number, wwrByOrientation?:object, facades?:object[], enableLevels?:boolean, sliceStep?:number}} */
@@ -239,7 +240,7 @@ export function normalizeBuildingSpec(input) {
 
   if (input.name !== undefined) {
     if (typeof input.name !== 'string' || input.name.trim() === '') {
-      errors.push('name 必须是非空字符串（不写则省略）')
+      errors.push(t('archmass.name-must-be-a-non-empty-string-omit-when-not'))
     } else {
       value.name = input.name.trim()
     }
@@ -249,7 +250,7 @@ export function normalizeBuildingSpec(input) {
   value.useType = DEFAULT_BUILDING_USE_TYPE
   if (input.useType !== undefined) {
     if (typeof input.useType !== 'string' || !BUILDING_USE_TYPES.includes(input.useType)) {
-      errors.push(`useType 必须是 ${BUILDING_USE_TYPES.join(' / ')} 之一`)
+      errors.push(t('archmass.usetype-must-be-one-of-0', { 0: BUILDING_USE_TYPES.join(' / ') }))
     } else {
       value.useType = input.useType
     }
@@ -257,7 +258,7 @@ export function normalizeBuildingSpec(input) {
 
   if (input.counted !== undefined) {
     if (typeof input.counted !== 'boolean') {
-      errors.push('counted 必须是布尔值')
+      errors.push(t('archmass.counted-must-be-a-boolean'))
     } else {
       value.counted = input.counted
     }
@@ -265,7 +266,7 @@ export function normalizeBuildingSpec(input) {
 
   if (input.grossFactor !== undefined) {
     if (!isFiniteNumber(input.grossFactor) || !(input.grossFactor > 0)) {
-      errors.push('grossFactor 必须是 > 0 的有限数')
+      errors.push(t('archmass.grossfactor-must-be-a-finite-number-0'))
     } else {
       value.grossFactor = input.grossFactor
     }
@@ -277,7 +278,7 @@ export function normalizeBuildingSpec(input) {
       input.wwr < 0 ||
       input.wwr > 1
     ) {
-      errors.push('wwr 必须是 0–1 的有限数')
+      errors.push(t('archmass.wwr-must-be-a-finite-number-within-0-1'))
     } else {
       value.wwr = input.wwr
     }
@@ -295,7 +296,7 @@ export function normalizeBuildingSpec(input) {
 
   if (input.enableLevels !== undefined) {
     if (typeof input.enableLevels !== 'boolean') {
-      errors.push('enableLevels 必须是布尔值')
+      errors.push(t('archmass.enablelevels-must-be-a-boolean'))
     } else {
       value.enableLevels = input.enableLevels
     }
@@ -303,7 +304,7 @@ export function normalizeBuildingSpec(input) {
 
   if (input.sliceStep !== undefined) {
     if (!isFiniteNumber(input.sliceStep) || !(input.sliceStep > 0)) {
-      errors.push('sliceStep 必须是 > 0 的有限数（mm）')
+      errors.push(t('archmass.slicestep-must-be-a-finite-number-0-mm'))
     } else {
       value.sliceStep = input.sliceStep
     }
@@ -324,7 +325,7 @@ export function normalizeBuildingSpec(input) {
 export function serializeBuildingSpec(value) {
   const normalized = normalizeBuildingSpec(value)
   if (!normalized.ok) {
-    throw new TypeError(`BuildingSpec 非法：${normalized.errors.join('；')}`)
+    throw new TypeError(t('archmass.invalid-buildingspec-0', { 0: normalized.errors.join('；') }))
   }
   return JSON.stringify(normalized.value)
 }
@@ -334,13 +335,13 @@ export function serializeBuildingSpec(value) {
  */
 export function parseBuildingSpec(text) {
   if (typeof text !== 'string') {
-    return { ok: false, reason: 'BuildingSpec 文本必须是字符串' }
+    return { ok: false, reason: t('archmass.buildingspec-text-must-be-a-string') }
   }
   let parsed
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    return { ok: false, reason: `BuildingSpec JSON 解析失败：${String(error)}` }
+    return { ok: false, reason: t('archmass.buildingspec-json-parse-failed-0', { 0: String(error) }) }
   }
   const normalized = normalizeBuildingSpec(parsed)
   if (!normalized.ok) {

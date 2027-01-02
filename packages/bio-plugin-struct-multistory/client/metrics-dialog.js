@@ -48,7 +48,7 @@ export function metricsCsvFileName(caseName, now = new Date()) {
     date.getDate(),
   ).padStart(2, '0')}`
   const safe = String(caseName ?? 'all').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'all'
-  return `楼层指标-${safe}-${stamp}.csv`
+  return `${t('multistory.metrics.file-prefix')}${safe}-${stamp}.csv`
 }
 
 function defaultDownload(fileName, text, doc) {
@@ -56,7 +56,7 @@ function defaultDownload(fileName, text, doc) {
   const location = doc?.defaultView ?? (typeof globalThis !== 'undefined' ? globalThis : null)
   const URLCtor = location?.URL ?? (typeof URL === 'function' ? URL : null)
   if (BlobCtor === null || URLCtor === null || doc === null || doc === undefined) {
-    return { ok: false, reason: '宿主没有 Blob / URL / document，无法触发下载' }
+    return { ok: false, reason: t('multistory.metrics.download-unavailable') }
   }
   try {
     const blob = new BlobCtor([text], { type: 'text/csv;charset=utf-8' })
@@ -80,7 +80,7 @@ function defaultDownload(fileName, text, doc) {
 
 async function requestJson(fetchImpl, url, init) {
   if (typeof fetchImpl !== 'function') {
-    return { ok: false, error: '宿主没有 fetch；无法读取楼层指标。' }
+    return { ok: false, error: t('multistory.metrics.fetch-missing') }
   }
   let response
   try {
@@ -96,13 +96,20 @@ async function requestJson(fetchImpl, url, init) {
     const text = await response.text()
     body = text === '' ? null : JSON.parse(text)
   } catch (error) {
-    return { ok: false, error: `响应不是合法 JSON：${messageOf(error)}` }
+    return { ok: false, error: t('multistory.metrics.invalid-json', { reason: messageOf(error) }) }
   }
   if (response.ok === true || (response.ok === undefined && response.status >= 200 && response.status < 300)) {
     return { ok: true, body }
   }
   const issues = Array.isArray(body?.issues)
-    ? body.issues.map((issue) => `${issue.field ?? '请求'}：${issue.message ?? '失败'}`).join('\n')
+    ? body.issues
+        .map((issue) =>
+          t('multistory.metrics.issue', {
+            field: issue.field ?? t('multistory.metrics.issue-field-default'),
+            message: issue.message ?? t('multistory.metrics.issue-message-default'),
+          }),
+        )
+        .join('\n')
     : body?.error?.message ?? `HTTP ${String(response.status)}`
   return { ok: false, error: String(issues) }
 }
@@ -291,7 +298,7 @@ export function openStoreyMetricsDialog(api, options = {}) {
     const body = result.body ?? {}
     if (body.ok !== true) {
       statusNode.textContent = ''
-      showError(body?.error?.message ?? '读取楼层指标失败')
+      showError(body?.error?.message ?? t('multistory.metrics.read-failed'))
       return
     }
     report = body.report ?? { storeys: [], cases: [], notes: [] }
@@ -323,7 +330,7 @@ export function openStoreyMetricsDialog(api, options = {}) {
     const csv = typeof body.csv === 'string' ? body.csv : null
     if (csv === null) {
       statusNode.textContent = ''
-      showError(t('multistory.metrics.export-failed', { reason: '服务端没有返回 CSV 文本' }))
+      showError(t('multistory.metrics.export-failed', { reason: t('multistory.metrics.no-csv') }))
       return
     }
     const fileName = metricsCsvFileName(caseName === '' ? 'all' : caseName, settings.now)
@@ -333,7 +340,7 @@ export function openStoreyMetricsDialog(api, options = {}) {
         : defaultDownload(fileName, csv, doc)
     if (outcome !== null && typeof outcome === 'object' && outcome.ok === false) {
       statusNode.textContent = ''
-      showError(t('multistory.metrics.export-failed', { reason: outcome.reason ?? '下载失败' }))
+      showError(t('multistory.metrics.export-failed', { reason: outcome.reason ?? t('multistory.metrics.download-failed') }))
       return
     }
     statusNode.textContent = t('multistory.metrics.exported', { name: fileName })

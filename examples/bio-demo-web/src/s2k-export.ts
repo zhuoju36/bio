@@ -82,8 +82,9 @@
  * （02 LINEAR / 03 MULTILINEAR / 04 DAMPER / …）；Link 构件写
  * `CONNECTIVITY - LINK` + `LINK PROPERTY ASSIGNMENTS`。1-joint 落地 Link 写
  * `LinkJoints=SingleJoint`（真实 SAP 导出的口径；导入端兼容 OneJoint /
- * SingleJoint），2-joint 写 `TwoJoint`。只有 `stiffness`、没有
- * `linkPropertyId` 的旧 Link 会合成一条 linear 属性导出。`coupled-linear`
+ * SingleJoint），2-joint 写 `TwoJoint`。Link 必须通过 `linkPropertyId` 引用
+ * `linkProperties`；没有引用、只有内联 `stiffness` 的 Link 不再合成 linear
+ * 属性，会被跳过并计入 skipped。`coupled-linear`
  * 的 6×6 矩阵写 `02 - LINEAR` 的 `U1U2` / `U1R1` 等耦合对行（与 SAP 导出同口径）。
  *
  * ## 行尾与时间戳
@@ -741,14 +742,6 @@ function linkDirectionsOf(def: LinkPropertyDef): readonly (readonly [LinkDof, Li
   return entries
 }
 
-function isSixNonnegative(value: unknown): value is readonly number[] {
-  return (
-    Array.isArray(value) &&
-    value.length === 6 &&
-    value.every((component) => typeof component === 'number' && Number.isFinite(component) && component >= 0)
-  )
-}
-
 /**
  * 文档 → `.s2k` 文本 + 统计（**只接受 v8**：joints 一等实体）。
  *
@@ -1054,64 +1047,23 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
   for (const member of members) {
     if (!isRecordMember(member)) continue
     if (member.kind === 'link') {
-      let property =
-        member.linkPropertyId === undefined ? undefined : linkPropertyById.get(member.linkPropertyId)
-      if (member.linkPropertyId !== undefined && property === undefined) {
+      if (member.linkPropertyId === undefined) {
+        collector.skip(
+          'link-property-missing',
+          'Link 没有 linkPropertyId：v10 的 Link 必须引用 linkProperties 中的连接属性；' +
+            '导出不再从内联 stiffness 合成 linear 属性，跳过该 Link。',
+          memberLabel(member),
+        )
+        continue
+      }
+      const property = linkPropertyById.get(member.linkPropertyId)
+      if (property === undefined) {
         collector.skip(
           'link-property-not-exported',
           'Link 引用的 linkPropertyId 不在可导出的 linkProperties 里（类型无 SAP 分表语义 / 属性被跳过）；该 Link 跳过。',
           `${memberLabel(member)} → ${member.linkPropertyId}`,
         )
         continue
-      }
-      if (property === undefined) {
-        // v10 兼容简写：只有 stiffness、没有 linkPropertyId 的手写 / 旧输入。
-        // 合成一条 linear 属性导出，保证重导入后仍有确定的本构。
-        if (
-          !isSixNonnegative(member.stiffness) ||
-          !member.stiffness.some((component) => component > 0)
-        ) {
-          collector.skip(
-            'link-property-missing',
-            'Link 既没有可导出的 linkPropertyId，也没有合法的 6 分量非负刚度 stiffness（全 0 等于不连接）；无法写出 Link 属性，跳过该 Link。',
-            memberLabel(member),
-          )
-          continue
-        }
-        const stiffness = member.stiffness
-        let syntheticId = `linkprop-member-${member.id}`
-        let suffix = 2
-        while (linkPropertyById.has(syntheticId)) {
-          syntheticId = `linkprop-member-${member.id}-${suffix}`
-          suffix += 1
-        }
-        const directions: Partial<Record<LinkDof, LinkDirectionalProps>> = {}
-        for (let index = 0; index < LINK_DOF_KEYS.length; index += 1) {
-          const dof = LINK_DOF_KEYS[index]
-          const value = stiffness[index]
-          if (dof === undefined || value === undefined) continue
-          directions[dof] = { effectiveStiffness: value }
-        }
-        const definition: LinkPropertyDef = {
-          id: syntheticId,
-          name: `Link ${member.id}`,
-          type: 'linear',
-          directions,
-        }
-        const label = uniqueLabel(
-          `Link ${member.id}`,
-          syntheticId,
-          usedLinkPropertyLabels,
-          (duplicate) =>
-            collector.warn(
-              'link-property-name-duplicate',
-              `Link 属性名「${duplicate}」重复；已给后出现的那条加「#id」后缀，避免 SAP 里两条属性互相覆盖。`,
-              duplicate,
-            ),
-        )
-        property = { def: definition, label, sapType: 'Linear', tableKind: 'linear' }
-        exportLinkProperties.push(property)
-        linkPropertyById.set(syntheticId, property)
       }
 
       const refs = member.joints

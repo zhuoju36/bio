@@ -20,7 +20,6 @@
 
 import { AI_PERMISSION_LEVELS } from '@building-in-one/bio-core'
 
-import { NO_TOOLS_TEXT } from './agent.js'
 import { formatContextUsage } from './context-budget.js'
 import { buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
@@ -76,12 +75,12 @@ const STATUS_PROBE_TIMEOUT = Symbol('ai-status-probe-timeout')
  * 当前状态；执行后再往对话区写一行提示，代替原来的按钮状态灯。
  */
 const SLASH_COMMANDS = Object.freeze([
-  { name: '/plan', label: '计划模式', description: '切换计划模式：先产出计划并审批' },
-  { name: '/steer', label: '入队模式', description: '切换下一条入队指令的投递方式' },
-  { name: '/stop', label: '停止', description: '停止当前 turn（已执行的写不回滚）' },
-  { name: '/clear', label: '清空', description: '清空当前会话（对话与队列）' },
-  { name: '/compact', label: '压缩上下文', description: '按当前上下文预算压缩（保留最近 2 轮）' },
-  { name: '/help', label: '帮助', description: '列出所有斜杠命令与键盘用法' },
+  { name: '/plan', labelKey: 'ai.slash.plan.label', descriptionKey: 'ai.slash.plan.description' },
+  { name: '/steer', labelKey: 'ai.slash.steer.label', descriptionKey: 'ai.slash.steer.description' },
+  { name: '/stop', labelKey: 'ai.slash.stop.label', descriptionKey: 'ai.slash.stop.description' },
+  { name: '/clear', labelKey: 'ai.slash.clear.label', descriptionKey: 'ai.slash.clear.description' },
+  { name: '/compact', labelKey: 'ai.slash.compact.label', descriptionKey: 'ai.slash.compact.description' },
+  { name: '/help', labelKey: 'ai.slash.help.label', descriptionKey: 'ai.slash.help.description' },
 ])
 
 /** 每个面板实例的下拉 id 不同：多面板同页时 aria-controls 不会指错元素。 */
@@ -90,7 +89,7 @@ let slashMenuSerial = 0
 /** 调一次服务端代理；密钥留在服务端。 */
 async function postChat(request, signal) {
   if (typeof fetch !== 'function') {
-    throw new Error('当前环境没有 fetch，无法调用 AI 代理')
+    throw new Error(t('ai.stream.no-fetch'))
   }
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
@@ -99,7 +98,9 @@ async function postChat(request, signal) {
     signal,
   })
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload.error ?? `AI 代理返回 ${response.status}`)
+  if (!response.ok) {
+    throw new Error(payload.error ?? t('ai.stream.http-fallback', { status: response.status }))
+  }
   return payload
 }
 
@@ -113,7 +114,7 @@ async function readStatusDefault(signal) {
 /** 把一段规范 WAV 交给服务端转写；密钥/引擎选择都不在浏览器。 */
 async function transcribeDefault(audio, signal, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') {
-    throw new Error('当前环境没有 fetch，无法调用语音识别代理')
+    throw new Error(t('ai.panel.no-fetch-transcribe'))
   }
   const response = await fetchImpl('/api/ai/transcribe', {
     method: 'POST',
@@ -128,11 +129,11 @@ async function transcribeDefault(audio, signal, fetchImpl = globalThis.fetch) {
         ? payload.error
         : typeof payload?.error?.message === 'string'
           ? payload.error.message
-          : `语音识别失败（HTTP ${response.status}）`
+          : t('ai.panel.transcribe-http', { status: response.status })
     throw new Error(message)
   }
   if (typeof payload?.text !== 'string') {
-    throw new Error('语音识别没有返回文本。')
+    throw new Error(t('ai.panel.transcribe-empty'))
   }
   return { text: payload.text }
 }
@@ -177,6 +178,49 @@ function defaultGetTools() {
 /** 默认选择来源：宿主可以把当前选择挂到 `__structSelection`（见 context.js）。 */
 function defaultGetSelection() {
   return globalThis.__structSelection
+}
+
+/**
+ * 服务端/权限管理器返回的原因串目前只有中文；这些是用户会直接看到的
+ * 图片、语音和项目权限禁用说明，显示前按当前语言重排。未知原因原样返回。
+ */
+const AI_REASON_KEYS = new Map([
+  ['「图片输入」已在设置中关闭。', 'ai.reason.image-disabled'],
+  ['配置模型 API Key 后才能上传图片。', 'ai.reason.image-key-required'],
+  [
+    '未配置语音识别 API Key：请在 设置 → 语音识别 填写，或设置 DEEPSEEK_API_KEY 环境变量。',
+    'ai.reason.speech-key-deepseek',
+  ],
+  [
+    '未配置语音识别 API Key：请在 设置 → 语音识别 填写，或设置 SPEECH_API_KEY 环境变量。',
+    'ai.reason.speech-key-speech',
+  ],
+  [
+    '没有打开磁盘项目；AI 保持默认 L1 安全编辑。项目权限只适用于磁盘项目。',
+    'ai.reason.permission-no-disk',
+  ],
+  [
+    '演示夹具不是磁盘项目，不支持项目级权限；AI 保持默认 L1 安全编辑。',
+    'ai.reason.permission-fixture',
+  ],
+  ['没有打开磁盘项目；AI 保持默认 L1 安全编辑。', 'ai.reason.permission-no-project'],
+])
+
+function localizeAiReason(reason) {
+  if (typeof reason !== 'string' || reason === '') return reason
+  const key = AI_REASON_KEYS.get(reason)
+  if (key !== undefined) return t(key)
+  let match = reason.match(/^当前 profile（(.+)）没有装配语音识别插件。$/)
+  if (match !== null) {
+    return t('ai.reason.profile-missing-speech', { profile: match[1] })
+  }
+  match = reason.match(/^当前 profile（(.+)）没有装配 AI 插件。$/)
+  if (match !== null) return t('ai.reason.profile-missing-ai', { profile: match[1] })
+  match = reason.match(/^接口地址不可用：(.+)$/)
+  if (match !== null) {
+    return t('ai.reason.invalid-base-url', { reason: match[1] })
+  }
+  return reason
 }
 
 /**
@@ -359,7 +403,9 @@ export function createAssistantPanel(options = {}) {
 
   const panelDescriptor = {
     id: 'bio-plugin-ai.assistant',
-    title: 'AI 助手',
+    get title() {
+      return t('ai.panel.title')
+    },
     slot: 'ai',
     order: 40,
     icon: '✦',
@@ -522,9 +568,23 @@ export function createAssistantPanel(options = {}) {
        * 外壳只读这个对象，不碰面板内部状态。
        */
       const dockBadgeNow = () => {
-        if (busy) return { kind: 'running', text: '运行中', title: 'AI 正在回复' }
-        if (unread) return { kind: 'unread', text: '未读', title: 'AI 有新内容，点开查看' }
-        if (barKind === 'failed') return { kind: 'error', text: '错误', title: barTitle || barText }
+        if (busy) {
+          return {
+            kind: 'running',
+            text: t('ai.badge.running.text'),
+            title: t('ai.badge.running.title'),
+          }
+        }
+        if (unread) {
+          return {
+            kind: 'unread',
+            text: t('ai.badge.unread.text'),
+            title: t('ai.badge.unread.title'),
+          }
+        }
+        if (barKind === 'failed') {
+          return { kind: 'error', text: t('ai.badge.error.text'), title: barTitle || barText }
+        }
         return { kind: 'idle' }
       }
       const notifyBadge = () => {
@@ -618,7 +678,7 @@ export function createAssistantPanel(options = {}) {
       slashMenu.id = `bio-ai-slash-menu-${(slashMenuSerial += 1)}`
       slashMenu.dataset['role'] = 'slash-menu'
       slashMenu.setAttribute('role', 'listbox')
-      slashMenu.setAttribute('aria-label', '斜杠命令')
+      slashMenu.setAttribute('aria-label', t('ai.slash.aria'))
       input.setAttribute('role', 'combobox')
       input.setAttribute('aria-autocomplete', 'list')
       input.setAttribute('aria-expanded', 'false')
@@ -739,14 +799,14 @@ export function createAssistantPanel(options = {}) {
       const legalNote = el(
         'div',
         'bio-ai-legal-note',
-        '/显示斜杠命令，AI输出可能错误，需人工复核；对话与图片会发送给模型提供方',
+        t('ai.legal-note'),
       )
       legalNote.dataset['role'] = 'ai-legal-note'
       legalNote.setAttribute('role', 'note')
       /** 上下文占用：字符口径（system + 保存中的历史），不是 tokenizer。 */
       const contextMeter = el('span', 'bio-ai-context-meter', '—')
       contextMeter.dataset['role'] = 'ai-context-meter'
-      contextMeter.title = '上下文占用估算（字符口径：system + 保存中的历史；不是 tokenizer）'
+      contextMeter.title = t('ai.context.meter-title')
       /** 当前模型（P311 从抽屉标题栏移到输入框下方脚注，位于上下文占用右侧）。 */
       const modelLabel = el('span', 'bio-ai-model', '')
       modelLabel.dataset['role'] = 'ai-model'
@@ -781,38 +841,38 @@ export function createAssistantPanel(options = {}) {
       const planCard = el('div', 'bio-ai-plan is-hidden')
       planCard.dataset['role'] = 'plan'
       planCard.setAttribute('role', 'dialog')
-      planCard.setAttribute('aria-label', '计划待审批')
+      planCard.setAttribute('aria-label', t('ai.plan.aria'))
       const planHead = el('div', 'bio-ai-plan-head')
-      const planTitle = el('span', 'bio-ai-plan-title', '计划')
-      const planStatusChip = el('span', 'bio-ai-plan-status', '待审批')
+      const planTitle = el('span', 'bio-ai-plan-title', t('ai.plan.title'))
+      const planStatusChip = el('span', 'bio-ai-plan-status', t('ai.plan.status.proposed'))
       planHead.append(planTitle, planStatusChip)
       const planGoal = el('input', 'bio-ai-plan-goal')
       planGoal.type = 'text'
-      planGoal.placeholder = '计划目标'
+      planGoal.placeholder = t('ai.plan.goal-placeholder')
       planGoal.dataset['field'] = 'goal'
       const planReview = el('div', 'bio-ai-plan-review is-hidden', '')
       const planReviews = el('div', 'bio-ai-plan-reviews is-hidden', '')
       const planTasks = el('div', 'bio-ai-plan-tasks', '')
       const planIssues = el('div', 'bio-ai-plan-issues is-hidden', '')
       const planActs = el('div', 'bio-ai-plan-acts')
-      const approvePlanButton = el('button', 'bio-ai-btn is-primary', '批准并执行')
+      const approvePlanButton = el('button', 'bio-ai-btn is-primary', t('ai.plan.approve'))
       approvePlanButton.type = 'button'
       approvePlanButton.dataset['act'] = 'plan-approve'
-      const returnPlanButton = el('button', 'bio-ai-btn', '退回')
+      const returnPlanButton = el('button', 'bio-ai-btn', t('ai.plan.return'))
       returnPlanButton.type = 'button'
       returnPlanButton.dataset['act'] = 'plan-return'
-      const resumePlanButton = el('button', 'bio-ai-btn', '继续')
+      const resumePlanButton = el('button', 'bio-ai-btn', t('ai.plan.resume'))
       resumePlanButton.type = 'button'
       resumePlanButton.dataset['act'] = 'plan-resume'
-      const revisePlanButton = el('button', 'bio-ai-btn', '按退回原因重生成')
+      const revisePlanButton = el('button', 'bio-ai-btn', t('ai.plan.revise'))
       revisePlanButton.type = 'button'
       revisePlanButton.dataset['act'] = 'plan-revise'
-      const exitPlanButton = el('button', 'bio-ai-btn is-ghost', '退出协作')
+      const exitPlanButton = el('button', 'bio-ai-btn is-ghost', t('ai.plan.exit'))
       exitPlanButton.type = 'button'
       exitPlanButton.dataset['act'] = 'plan-exit'
       const returnReason = el('input', 'bio-ai-plan-reason')
       returnReason.type = 'text'
-      returnReason.placeholder = '退回原因（必填：说明要改哪一条）'
+      returnReason.placeholder = t('ai.plan.return-reason-placeholder')
       returnReason.dataset['role'] = 'plan-return-reason'
       planActs.append(approvePlanButton, returnPlanButton, revisePlanButton, resumePlanButton, exitPlanButton)
       planCard.append(planHead, planGoal, planReview, planReviews, planTasks, planIssues, returnReason, planActs)
@@ -900,7 +960,10 @@ export function createAssistantPanel(options = {}) {
         if (!limits.enabled) {
           disabled = true
           // 服务端/设置关闭时给出真实原因；旧服务端没下发 images 时只禁用。
-          title = limits.reason !== '' ? limits.reason : t('ai.image.unavailable')
+          title =
+            limits.reason !== ''
+              ? localizeAiReason(limits.reason)
+              : t('ai.image.unavailable')
         } else if (runtime.planMode === true) {
           disabled = true
           title = t('ai.image.plan-mode')
@@ -950,7 +1013,11 @@ export function createAssistantPanel(options = {}) {
             thumb.alt = item.name
             row.append(thumb)
           } else {
-            const placeholder = el('span', 'bio-ai-pending-thumb is-placeholder', '图')
+            const placeholder = el(
+              'span',
+              'bio-ai-pending-thumb is-placeholder',
+              t('ai.image.placeholder'),
+            )
             placeholder.setAttribute('aria-hidden', 'true')
             row.append(placeholder)
           }
@@ -1059,7 +1126,12 @@ export function createAssistantPanel(options = {}) {
         }
         const limits = imageLimitsNow()
         if (!limits.enabled) {
-          appendNotice(limits.reason === '' ? t('ai.image.unavailable') : limits.reason, 'is-warn')
+          appendNotice(
+            limits.reason === ''
+              ? t('ai.image.unavailable')
+              : localizeAiReason(limits.reason),
+            'is-warn',
+          )
           return
         }
         const errors = []
@@ -1324,7 +1396,11 @@ export function createAssistantPanel(options = {}) {
 
       const appendBubble = (role, text, options = {}) => {
         const row = el('div', 'bio-ai-msg')
-        const avatar = el('div', `bio-ai-av ${role === 'user' ? 'is-me' : 'is-ai'}`, role === 'user' ? '我' : '✦')
+        const avatar = el(
+          'div',
+          `bio-ai-av ${role === 'user' ? 'is-me' : 'is-ai'}`,
+          role === 'user' ? t('ai.avatar.user') : '✦',
+        )
         const bubble = el('div', 'bio-ai-bubble')
         const safeText = typeof text === 'string' ? text : ''
         const attachments = role === 'user' ? normalizeImageAttachments(options.attachments) : []
@@ -1400,14 +1476,18 @@ export function createAssistantPanel(options = {}) {
         if (typeof val.appliedCount === 'number' && Number.isFinite(val.appliedCount)) {
           parts.push(
             totalOps !== null
-              ? `已应用 ${val.appliedCount} / ${totalOps} 条写操作`
-              : `已应用 ${val.appliedCount} 条写操作`,
+              ? t('ai.python.applied-count', { applied: val.appliedCount, total: totalOps })
+              : t('ai.python.applied-count-no-total', { applied: val.appliedCount }),
           )
         }
         const rejectedCount = Array.isArray(val.rejectedOps) ? val.rejectedOps.length : 0
-        if (rejectedCount > 0) parts.push(`被拒绝 ${rejectedCount} 条`)
-        if (val.rolledBack === true) parts.push('已回滚')
-        return parts.length > 0 ? `批量建模：${parts.join(' · ')}` : ''
+        if (rejectedCount > 0) {
+          parts.push(t('ai.python.rejected-count', { count: rejectedCount }))
+        }
+        if (val.rolledBack === true) parts.push(t('ai.python.rolled-back'))
+        return parts.length > 0
+          ? t('ai.python.batch-prefix', { summary: parts.join(' · ') })
+          : ''
       }
 
       /**
@@ -1439,13 +1519,13 @@ export function createAssistantPanel(options = {}) {
         const head = el('div', 'bio-ai-py-head')
         let titleText = ok
           ? isBatch
-            ? 'Python 批量建模'
-            : 'Python 计算'
+            ? t('ai.python.batch-title')
+            : t('ai.python.calc-title')
           : errCode === 'runtime-unavailable'
-            ? 'Python 沙箱未就绪'
+            ? t('ai.python.sandbox-unavailable')
             : isBatch
-              ? 'Python 批量建模失败'
-              : 'Python 计算失败'
+              ? t('ai.python.batch-failed')
+              : t('ai.python.calc-failed')
         if (durationMs !== null) titleText += ` · ${durationMs} ms`
         const titleEl = el('span', 'bio-ai-py-title', titleText)
         const chevron = el('span', 'bio-ai-py-chevron', ok ? '▸' : '▾')
@@ -1455,7 +1535,7 @@ export function createAssistantPanel(options = {}) {
 
         const actions = el('div', 'bio-ai-py-actions')
         if (code.trim() !== '') {
-          const copyBtn = el('button', 'bio-ai-py-copy', '复制脚本')
+          const copyBtn = el('button', 'bio-ai-py-copy', t('ai.python.copy'))
           copyBtn.type = 'button'
           copyBtn.dataset.role = 'py-copy-code'
           copyBtn.addEventListener('click', (event) => {
@@ -1464,13 +1544,13 @@ export function createAssistantPanel(options = {}) {
             if (clip && typeof clip.writeText === 'function') {
               void Promise.resolve(clip.writeText(code)).then(
                 () => {
-                  copyBtn.textContent = '已复制'
+                  copyBtn.textContent = t('ai.python.copied')
                   setTimeout(() => {
-                    copyBtn.textContent = '复制脚本'
+                    copyBtn.textContent = t('ai.python.copy')
                   }, 1500)
                 },
                 () => {
-                  copyBtn.textContent = '复制失败'
+                  copyBtn.textContent = t('ai.python.copy-failed')
                 },
               )
             }
@@ -1490,7 +1570,7 @@ export function createAssistantPanel(options = {}) {
         }
         head.setAttribute('role', 'button')
         head.tabIndex = 0
-        head.title = '点击展开 / 折叠详情'
+        head.title = t('ai.python.details-title')
         head.addEventListener('click', () => applyCollapsed(!collapsed))
         head.addEventListener('keydown', (event) => {
           if (event?.target !== undefined && event.target !== head) return
@@ -1516,7 +1596,7 @@ export function createAssistantPanel(options = {}) {
               ? val.error.message
               : typeof progress?.message === 'string'
                 ? progress.message
-                : 'Python 沙箱执行失败'
+                : t('ai.python.exec-failed')
           const errEl = el('div', 'bio-ai-py-err', errMsg)
           errEl.dataset.role = 'py-error'
           body.append(errEl)
@@ -1525,7 +1605,7 @@ export function createAssistantPanel(options = {}) {
             appendPyDetails(
               body,
               'py-traceback-details',
-              '查看异常堆栈',
+              t('ai.python.traceback'),
               val.error.traceback.trim(),
             )
           }
@@ -1540,7 +1620,7 @@ export function createAssistantPanel(options = {}) {
           appendPyDetails(
             body,
             'py-rejected-ops',
-            `查看被拒绝操作（${rejectedOps.length}）`,
+            t('ai.python.rejected-ops', { count: rejectedOps.length }),
             formatJsonPreview(rejectedOps),
           )
         }
@@ -1560,11 +1640,11 @@ export function createAssistantPanel(options = {}) {
         }
 
         if (val?.truncated === true) {
-          body.append(el('div', 'bio-ai-py-note', '提示：输出超过 8 KB 上限，已截断。'))
+          body.append(el('div', 'bio-ai-py-note', t('ai.python.truncated')))
         }
 
         if (code.trim() !== '') {
-          appendPyDetails(body, 'py-source-details', '查看源码', code, true)
+          appendPyDetails(body, 'py-source-details', t('ai.python.source'), code, true)
         }
 
         appendChat(card)
@@ -1646,7 +1726,7 @@ export function createAssistantPanel(options = {}) {
           disabled = true
           title =
             typeof speechStatus?.reason === 'string' && speechStatus.reason !== ''
-              ? speechStatus.reason
+              ? localizeAiReason(speechStatus.reason)
               : t('ai.voice.unavailable')
         } else if (pendingApproval !== null) {
           disabled = true
@@ -1748,7 +1828,7 @@ export function createAssistantPanel(options = {}) {
         if (speechStatus === null || speechStatus.available !== true) {
           showVoiceError(
             typeof speechStatus?.reason === 'string' && speechStatus.reason !== ''
-              ? speechStatus.reason
+              ? localizeAiReason(speechStatus.reason)
               : t('ai.voice.unavailable'),
           )
           refreshVoiceUi()
@@ -1901,21 +1981,32 @@ export function createAssistantPanel(options = {}) {
               : 'bio-ai-context-meter'
         const measuredSuffix =
           available && typeof usage.measuredPromptTokens === 'number' && usage.measuredPromptTokens > 0
-            ? `；最近实测 ${usage.measuredPromptTokens} prompt tokens` +
+            ? t('ai.context.measured', { tokens: usage.measuredPromptTokens }) +
               (typeof usage.cacheHitTokens === 'number' && typeof usage.cacheHitPercent === 'number'
-                ? `（KV-Cache 命中 ${usage.cacheHitTokens}，${usage.cacheHitPercent}%）`
+                ? t('ai.context.cache', {
+                    tokens: usage.cacheHitTokens,
+                    percent: usage.cacheHitPercent,
+                  })
                 : '') +
-              (usage.recommendCompact === true ? '（建议输入 /compact 压缩）' : '')
+              (usage.recommendCompact === true ? t('ai.context.compact-hint') : '')
             : ''
         const budgetDetail =
           typeof usage.budgetTokens === 'number' && usage.budgetTokens > 0
-            ? `最大上下文 ${usage.budgetTokens} tokens（按 4 字符 ≈ 1 token 估算为 ${usage.budgetChars} 字符预算）`
-            : `预算 ${usage.budgetChars} 字符`
+            ? t('ai.context.budget-tokens', {
+                budgetTokens: usage.budgetTokens,
+                budgetChars: usage.budgetChars,
+              })
+            : t('ai.context.budget-chars', { budgetChars: usage.budgetChars })
         contextMeter.title = available
-          ? `上下文占用 ${usage.chars} 字符（system ${usage.systemChars} + 历史 ${usage.historyChars}），` +
-            `${budgetDetail}；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）${measuredSuffix}。` +
-            '历史为保存中的未裁剪长度；发请求时按预算按轮裁剪，/compact 可主动压缩。'
-          : '上下文占用暂不可用'
+          ? t('ai.context.main', {
+              chars: usage.chars,
+              system: usage.systemChars,
+              history: usage.historyChars,
+              budget: budgetDetail,
+              tokens: usage.tokens,
+              measured: measuredSuffix,
+            })
+          : t('ai.context.unavailable')
       }
 
       /** 现取一次占用（挂载 / 轮末 / 压缩 / 清空后调用）；失败显示 `—`。 */
@@ -2016,9 +2107,10 @@ export function createAssistantPanel(options = {}) {
         input.dataset['planMode'] = planOn ? 'on' : 'off'
         input.dataset['queueMode'] = composeMode
         const hint =
-          `Enter 发送；输入 / 打开命令` +
-          `；计划模式${planOn ? '已开启' : '关闭'}` +
-          `；入队模式${composeMode === 'steer' ? '下一步注入' : '结束后发送'}`
+          t('ai.hint.input', {
+            plan: planOn ? t('ai.hint.plan-on') : t('ai.hint.plan-off'),
+            queue: composeMode === 'steer' ? t('ai.hint.queue-steer') : t('ai.hint.queue-followup'),
+          })
         input.setAttribute('aria-description', hint)
         input.title = hint
         refreshImageUi()
@@ -2040,7 +2132,11 @@ export function createAssistantPanel(options = {}) {
         setHidden(queueBar, false)
         const steer = summary?.steer ?? list.filter((item) => item.mode === 'steer').length
         const followup = summary?.followup ?? list.length - steer
-        queueSummary.textContent = `排队 ${list.length} 条（${steer} 条下步注入 / ${followup} 条结束后发送）`
+        queueSummary.textContent = t('ai.queue.summary', {
+          count: list.length,
+          steer,
+          followup,
+        })
         queueList.replaceChildren()
         for (const item of list) {
           const row = el('div', 'bio-ai-queue-item')
@@ -2048,7 +2144,7 @@ export function createAssistantPanel(options = {}) {
           const modeToggle = el(
             'button',
             item.mode === 'steer' ? 'bio-ai-queue-mode is-steer' : 'bio-ai-queue-mode',
-            item.mode === 'steer' ? '下步注入' : '结束后发送',
+            item.mode === 'steer' ? t('ai.queue.mode.steer') : t('ai.queue.mode.followup'),
           )
           modeToggle.type = 'button'
           modeToggle.dataset['act'] = 'queue-mode'
@@ -2062,11 +2158,11 @@ export function createAssistantPanel(options = {}) {
           content.addEventListener('change', () => {
             runtime.queue.update(item.id, { content: content.value })
           })
-          const up = el('button', 'bio-ai-queue-act', '置顶')
+          const up = el('button', 'bio-ai-queue-act', t('ai.queue.move-top'))
           up.type = 'button'
           up.dataset['act'] = 'queue-up'
           up.addEventListener('click', () => runtime.queue.moveTop(item.id))
-          const remove = el('button', 'bio-ai-queue-act is-warn', '删除')
+          const remove = el('button', 'bio-ai-queue-act is-warn', t('ai.queue.remove'))
           remove.type = 'button'
           remove.dataset['act'] = 'queue-del'
           remove.addEventListener('click', () => runtime.queue.remove(item.id))
@@ -2083,8 +2179,8 @@ export function createAssistantPanel(options = {}) {
           // 计划审批/执行期间不插普通对话：明确告诉用户，不静默吞掉这条消息。
           appendNotice(
             result.reason === 'plan-approval'
-              ? '计划正在审批或执行中，等这一轮结束再发送。'
-              : 'AI 正在处理，等当前这一轮结束再发送。',
+              ? t('ai.queue.busy-plan')
+              : t('ai.queue.busy-generic'),
             'is-warn',
           )
           return
@@ -2222,15 +2318,19 @@ export function createAssistantPanel(options = {}) {
 
       /* ────────────────────── 发送 / 停止 / 队列 / 计划 ────────────────────── */
 
-      const PLAN_STATUS_TEXT = {
-        proposed: '待审批',
-        returned: '已退回',
-        approved: '已批准',
-        running: '执行中',
-        paused: '已暂停',
-        halted: '已停止',
-        escalated: '需裁决',
-        done: '已完成',
+      const PLAN_STATUS_KEYS = {
+        proposed: 'ai.plan.status.proposed',
+        returned: 'ai.plan.status.returned',
+        approved: 'ai.plan.status.approved',
+        running: 'ai.plan.status.running',
+        paused: 'ai.plan.status.paused',
+        halted: 'ai.plan.status.halted',
+        escalated: 'ai.plan.status.escalated',
+        done: 'ai.plan.status.done',
+      }
+      const planStatusText = (status) => {
+        const key = PLAN_STATUS_KEYS[status]
+        return key === undefined ? String(status ?? '') : t(key)
       }
 
       /** 运行/协作中的提示行（不冒充模型原话）。 */
@@ -2281,7 +2381,7 @@ export function createAssistantPanel(options = {}) {
         if (!state.canSetLevel) {
           if (typeof state.error === 'string' && state.error !== '') return state.error
           return typeof state.reason === 'string' && state.reason !== ''
-            ? state.reason
+            ? localizeAiReason(state.reason)
             : t('ai.permission.project-only')
         }
         if (typeof state.error === 'string' && state.error !== '') return state.error
@@ -2572,7 +2672,10 @@ export function createAssistantPanel(options = {}) {
 
       const appendRoleLine = (role, taskId) => {
         const label = ROLE_LABELS[role] ?? role
-        const text = taskId === undefined ? `${label}（${role}）开始` : `${label}（${role}）· ${taskId}`
+        const text =
+          taskId === undefined
+            ? t('ai.role.start', { label, role })
+            : t('ai.role.task', { label, role, taskId })
         const row = el('div', 'bio-ai-role-line', text)
         row.dataset['role'] = 'role-line'
         appendChat(row)
@@ -2581,8 +2684,8 @@ export function createAssistantPanel(options = {}) {
 
       const appendSteer = (text) => {
         const row = el('div', 'bio-ai-msg is-steer')
-        row.append(el('div', 'bio-ai-av is-me', '我'))
-        row.append(el('div', 'bio-ai-bubble', `（用户中途补充）${text}`))
+        row.append(el('div', 'bio-ai-av is-me', t('ai.avatar.user')))
+        row.append(el('div', 'bio-ai-bubble', t('ai.steer.prefix', { text })))
         appendChat(row)
         markUnread()
       }
@@ -2593,20 +2696,28 @@ export function createAssistantPanel(options = {}) {
         const row = el(
           'div',
           `bio-ai-task-line${progress.status === 'failed' ? ' is-warn' : progress.status === 'done' ? ' is-ok' : ''}`,
-          `${progress.taskId} ${label}：${progress.status}${progress.note === undefined ? '' : `（${progress.note}）`}`,
+          t('ai.task.line', {
+            taskId: progress.taskId,
+            label,
+            status: progress.status,
+            note:
+              progress.note === undefined ? '' : t('ai.task.note-suffix', { note: progress.note }),
+          }),
         )
         appendChat(row)
         markUnread()
       }
 
       const appendReview = (progress) => {
-        const verdict = progress.verdict ?? (progress.review?.verdict ?? '无法判定')
-        const round = progress.round === undefined ? '' : `第 ${progress.round} 轮`
+        const verdict =
+          progress.verdict ?? (progress.review?.verdict ?? t('ai.review.undetermined'))
+        const round =
+          progress.round === undefined ? '' : t('ai.review.round', { round: progress.round })
         const row = el(
           'div',
           `bio-ai-review${verdict === 'pass' ? ' is-ok' : verdict === 'reject' ? ' is-error' : ' is-warn'}`,
         )
-        row.append(el('div', 'bio-ai-review-head', `复核 ${round}：${verdict}`))
+        row.append(el('div', 'bio-ai-review-head', t('ai.review.head', { round, verdict })))
         const findings = progress.findings ?? progress.review?.findings ?? []
         for (const finding of findings) {
           row.append(
@@ -2621,7 +2732,12 @@ export function createAssistantPanel(options = {}) {
         const row = el(
           'div',
           'bio-ai-mail',
-          `邮箱 ${progress.from} → ${progress.to}（${progress.kind}）：${progress.summary ?? ''}`,
+          t('ai.mailbox.line', {
+            from: progress.from,
+            to: progress.to,
+            kind: progress.kind,
+            summary: progress.summary ?? '',
+          }),
         )
         appendChat(row)
       }
@@ -2709,7 +2825,7 @@ export function createAssistantPanel(options = {}) {
           return
         }
         setHidden(planCard, false)
-        planStatusChip.textContent = PLAN_STATUS_TEXT[planStatusValue] ?? String(planStatusValue ?? '')
+        planStatusChip.textContent = planStatusText(planStatusValue)
         planStatusChip.className = `bio-ai-plan-status is-${planStatusValue ?? 'unknown'}`
         planGoal.value = planDraft.goal ?? ''
         planGoal.disabled = !planEditable()
@@ -2717,12 +2833,19 @@ export function createAssistantPanel(options = {}) {
         if (planReviewValue !== null) {
           setHidden(planReview, false)
           if (planReviewValue.ok === false) {
-            planReview.textContent = `reviewer 复核：无法判定（${planReviewValue.error ?? '输出不是 verdict JSON'}）`
+            planReview.textContent = t('ai.plan.review.invalid', {
+              error:
+                planReviewValue.error ?? t('ai.plan.review.invalid-fallback'),
+            })
           } else {
             const findings = Array.isArray(planReviewValue.findings) ? planReviewValue.findings : []
-            planReview.textContent =
-              `reviewer 复核：${planReviewValue.verdict}` +
-              (findings.length === 0 ? '' : `；${findings.map((item) => item.problem).join('；')}`)
+            planReview.textContent = t('ai.plan.review.head', {
+              verdict: planReviewValue.verdict,
+              findings:
+                findings.length === 0
+                  ? ''
+                  : `${t('ai.list.semicolon')}${findings.map((item) => item.problem).join(t('ai.list.semicolon'))}`,
+            })
           }
         } else {
           setHidden(planReview, true)
@@ -2738,10 +2861,14 @@ export function createAssistantPanel(options = {}) {
             const line = el(
               'div',
               `bio-ai-plan-review-round is-${entry.verdict}`,
-              `结果复核 第 ${entry.round} 轮：${entry.verdict}` +
-                (entry.findings.length === 0
-                  ? ''
-                  : `；${entry.findings.map((finding) => finding.problem).join('；')}`),
+              t('ai.plan.review.round', {
+                round: entry.round,
+                verdict: entry.verdict,
+                findings:
+                  entry.findings.length === 0
+                    ? ''
+                    : `${t('ai.list.semicolon')}${entry.findings.map((finding) => finding.problem).join(t('ai.list.semicolon'))}`,
+              }),
             )
             planReviews.append(line)
           }
@@ -2775,7 +2902,7 @@ export function createAssistantPanel(options = {}) {
           const deps = el('input', 'bio-ai-plan-field is-deps')
           deps.type = 'text'
           deps.value = (task.dependsOn ?? []).join(', ')
-          deps.placeholder = '依赖（逗号分隔）'
+          deps.placeholder = t('ai.plan.deps-placeholder')
           deps.dataset['field'] = 'dependsOn'
           deps.disabled = !planEditable()
           deps.addEventListener('input', () => {
@@ -2792,11 +2919,11 @@ export function createAssistantPanel(options = {}) {
           writes.addEventListener('change', () => {
             task.writes = writes.checked
           })
-          writesLabel.append(writes, el('span', '', '写'))
+          writesLabel.append(writes, el('span', '', t('ai.plan.writes')))
           const tools = el('input', 'bio-ai-plan-field is-tools')
           tools.type = 'text'
           tools.value = (task.tools ?? []).join(', ')
-          tools.placeholder = '工具（逗号分隔）'
+          tools.placeholder = t('ai.plan.tools-placeholder')
           tools.dataset['field'] = 'tools'
           tools.disabled = !planEditable()
           tools.addEventListener('input', () => {
@@ -2808,7 +2935,7 @@ export function createAssistantPanel(options = {}) {
           const acceptance = el('input', 'bio-ai-plan-field is-acceptance')
           acceptance.type = 'text'
           acceptance.value = (task.acceptance ?? []).join('；')
-          acceptance.placeholder = '验收（分号分隔）'
+          acceptance.placeholder = t('ai.plan.acceptance-placeholder')
           acceptance.dataset['field'] = 'acceptance'
           acceptance.disabled = !planEditable()
           acceptance.addEventListener('input', () => {
@@ -2840,7 +2967,14 @@ export function createAssistantPanel(options = {}) {
           planIssues.replaceChildren()
           for (const issue of issues) {
             planIssues.append(
-              el('div', 'bio-ai-plan-issue', `${issue.field ?? ''}：${issue.message ?? issue.code ?? '问题'}`),
+              el(
+                'div',
+                'bio-ai-plan-issue',
+                t('ai.plan.issue', {
+                  field: issue.field ?? '',
+                  message: issue.message ?? issue.code ?? t('ai.plan.issue-fallback'),
+                }),
+              ),
             )
           }
         }
@@ -2885,11 +3019,11 @@ export function createAssistantPanel(options = {}) {
       const returnPlanFromPanel = async () => {
         const reason = returnReason.value.trim()
         if (reason === '') {
-          appendError('退回计划必须写原因：说明要改哪一条、改成什么。')
+          appendError(t('ai.plan.return-reason-required'))
           return
         }
         const result = await runtime.returnPlan(reason)
-        if (result.ok !== true) appendError(result.error ?? '退回失败')
+        if (result.ok !== true) appendError(result.error ?? t('ai.plan.return-failed'))
         returnReason.value = ''
         refreshContext()
       }
@@ -2901,7 +3035,7 @@ export function createAssistantPanel(options = {}) {
         setInputBusy(true)
         try {
           const result = await runtime.resumePlan()
-          if (result.ok !== true) appendError(result.error ?? '恢复失败')
+          if (result.ok !== true) appendError(result.error ?? t('ai.plan.resume-failed'))
         } catch (error) {
           appendError(messageOf(error))
         } finally {
@@ -2978,8 +3112,8 @@ export function createAssistantPanel(options = {}) {
         const button = action.button
         if (button === null || button === undefined || button.disabled) return
         button.disabled = true
-        button.textContent = '撤销本轮（已过期）'
-        button.title = '之后又开始了新的 turn，这一轮不能再从这里撤销；请用 Ctrl+Z 手动撤销。'
+        button.textContent = t('ai.undo.expired')
+        button.title = t('ai.undo.expired-title')
       }
 
       /**
@@ -2995,7 +3129,9 @@ export function createAssistantPanel(options = {}) {
         const turnId = typeof progress.turnId === 'string' ? progress.turnId : ''
         const actionRow = el('div', 'bio-ai-turn-actions')
         const label =
-          progress.undoSteps > 1 ? `撤销本轮 (${progress.undoSteps} 步)` : '撤销本轮'
+          progress.undoSteps > 1
+            ? t('ai.undo.button-steps', { count: progress.undoSteps })
+            : t('ai.undo.button')
         const undoBtn = el('button', 'bio-ai-btn is-ghost bio-ai-inline-btn', label)
         undoBtn.type = 'button'
         const action = { row: actionRow, button: undoBtn, turnId }
@@ -3008,27 +3144,30 @@ export function createAssistantPanel(options = {}) {
             if (undoResult?.ok === true) {
               if (activeUndoAction === action) activeUndoAction = null
               actionRow.remove()
-              appendNotice(`已撤销本轮 ${undoResult.undoneSteps} 步修改。`, 'is-done')
+              appendNotice(t('ai.undo.done', { count: undoResult.undoneSteps }), 'is-done')
               refreshContext()
               return
             }
             if (undoResult?.code === 'stale-turn') {
               retireUndoAction()
-              appendNotice(undoResult.message ?? '撤销入口已过期。', 'is-warn')
+              appendNotice(undoResult.message ?? t('ai.undo.stale-fallback'), 'is-warn')
               return
             }
             const remaining =
               typeof undoResult?.remainingSteps === 'number' ? undoResult.remainingSteps : null
             if (remaining === 0) {
               undoBtn.disabled = true
-              undoBtn.textContent = '撤销本轮（已回退）'
+              undoBtn.textContent = t('ai.undo.reverted')
             } else if (remaining !== null && remaining > 0) {
               undoBtn.disabled = false
-              undoBtn.textContent = remaining > 1 ? `撤销本轮 (${remaining} 步)` : '撤销本轮'
+              undoBtn.textContent =
+                remaining > 1
+                  ? t('ai.undo.button-steps', { count: remaining })
+                  : t('ai.undo.button')
             } else {
               undoBtn.disabled = false
             }
-            appendNotice(undoResult?.message ?? '撤销本轮修改失败。', 'is-warn')
+            appendNotice(undoResult?.message ?? t('ai.undo.failed-fallback'), 'is-warn')
           })
         })
         actionRow.append(undoBtn)
@@ -3055,7 +3194,10 @@ export function createAssistantPanel(options = {}) {
             setInputBusy(true)
             resetStream()
             assistantTextSeen = false
-            const turnLabel = progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`
+            const turnLabel =
+              progress.role === undefined
+                ? t('ai.state.thinking')
+                : `${ROLE_LABELS[progress.role] ?? progress.role}…`
             setBar('busy', t('ai.state.thinking'))
             showThinkingRow(turnLabel)
             break
@@ -3067,7 +3209,7 @@ export function createAssistantPanel(options = {}) {
             break
           case 'step':
             setBar('busy', t('ai.state.thinking'))
-            showThinkingRow('思考中…')
+            showThinkingRow(t('ai.state.thinking'))
             break
           case 'delta':
             // planner / reviewer 的输出是结构化 JSON（计划 / verdict），
@@ -3095,7 +3237,7 @@ export function createAssistantPanel(options = {}) {
           case 'write_undo_missing':
             // 写成功但文档 store 没多一条 undo：这是安全边界被绕过，必须显式报错。
             openDrawer()
-            appendError(progress.message ?? '写操作没有产生 undo，无法撤销。')
+            appendError(progress.message ?? t('ai.event.write-undo-missing'))
             break
           case 'turn_summary':
             // 轮末只显示 diff 计数；不贴工具 JSON、不贴坐标。
@@ -3124,7 +3266,10 @@ export function createAssistantPanel(options = {}) {
           case 'context_overflow_recovery':
             if (progress.role === undefined) {
               appendNotice(
-                `上下文超出模型窗口，已自动收紧压缩（${progress.beforeChars} → ${progress.afterChars} 字符）并重试。`,
+                t('ai.event.context-overflow', {
+                  before: progress.beforeChars,
+                  after: progress.afterChars,
+                }),
                 'is-warn',
               )
             }
@@ -3138,7 +3283,9 @@ export function createAssistantPanel(options = {}) {
             if (dockMode && (progress.writesApplied > 0 || (progress.changed ?? 0) > 0)) {
               dockContext.activity.appendCommandMessage({
                 kind: 'info',
-                text: `AI 已完成：${progress.summary ?? '本轮未修改文档。'}`,
+                text: t('ai.event.ai-done', {
+                  summary: progress.summary ?? t('ai.event.not-modified'),
+                }),
               })
             }
             if (progress.status === 'done' || progress.status === 'limit') {
@@ -3154,13 +3301,13 @@ export function createAssistantPanel(options = {}) {
             removeThinkingRow()
             resolvePendingApproval(false, { notice: false, focus: false })
             appendNotice(
-              typeof progress.text === 'string' ? progress.text : '已停止。',
+              typeof progress.text === 'string' ? progress.text : t('ai.event.stopped'),
               'is-stopped',
             )
             setInputBusy(false)
-            setBar('done', '已停止')
+            setBar('done', t('ai.event.stopped-bar'))
             if (progress.planStatus === 'halted') {
-              appendNotice('计划已停止（halted）。未启动任务保持 pending，可以「继续」或「退出协作」。', 'is-warn')
+              appendNotice(t('ai.plan.stop-notice'), 'is-warn')
             }
             refreshContext()
             break
@@ -3178,7 +3325,7 @@ export function createAssistantPanel(options = {}) {
             reviewLog = []
             renderPlan()
             renderModeHints()
-            setBar('waiting', '计划待审批')
+            setBar('waiting', t('ai.plan.waiting-bar'))
             break
           case 'plan_review':
             planReviewValue = progress.review
@@ -3187,12 +3334,12 @@ export function createAssistantPanel(options = {}) {
           case 'plan_invalid':
             planIssuesValue = Array.isArray(progress.issues) ? progress.issues : []
             renderPlan()
-            appendError(progress.error ?? '计划没有通过校验')
+            appendError(progress.error ?? t('ai.plan.invalid'))
             break
           case 'plan_approved':
             planDraft = runtime.planCopy()
             planStatusValue = 'approved'
-            appendNotice('计划已批准，开始执行（写任务串行，写入自动应用，可用 undo 撤销）。', 'is-plan')
+            appendNotice(t('ai.plan.approved-notice'), 'is-plan')
             renderPlan()
             break
           case 'plan_status':
@@ -3201,11 +3348,17 @@ export function createAssistantPanel(options = {}) {
             renderPlan()
             if (progress.status === 'halted' || progress.status === 'paused') {
               appendNotice(
-                `计划${PLAN_STATUS_TEXT[progress.status] ?? progress.status}${progress.reason === undefined ? '' : `：${progress.reason}`}`,
+                t('ai.plan.status-line', {
+                  status: planStatusText(progress.status),
+                  reason:
+                    progress.reason === undefined
+                      ? ''
+                      : t('ai.plan.reason-suffix', { reason: progress.reason }),
+                }),
                 'is-warn',
               )
               setInputBusy(false)
-              setBar('waiting', '计划已暂停')
+              setBar('waiting', t('ai.plan.paused-bar'))
             }
             break
           case 'task_changed':
@@ -3227,30 +3380,44 @@ export function createAssistantPanel(options = {}) {
             break
           case 'repair_started':
             appendNotice(
-              `复核第 ${progress.round} 轮未通过，已生成修复任务 ${progress.taskId} 交 modeler。`,
+              t('ai.plan.repair-notice', {
+                round: progress.round,
+                taskId: progress.taskId,
+              }),
               'is-warn',
             )
             break
           case 'plan_paused':
-            appendNotice(`计划已暂停：${progress.reason ?? '任务失败'}`, 'is-warn')
-            setBar('failed', '计划已暂停')
+            appendNotice(
+              t('ai.plan.paused-notice', {
+                reason: progress.reason ?? t('ai.runtime.plan.task-failed'),
+              }),
+              'is-warn',
+            )
+            setBar('failed', t('ai.plan.paused-bar'))
             break
           case 'plan_escalated':
-            appendNotice(`计划升级，需要你裁决：${progress.reason ?? ''}`, 'is-error')
-            setBar('failed', '计划需裁决')
+            appendNotice(
+              t('ai.plan.escalated-notice', { reason: progress.reason ?? '' }),
+              'is-error',
+            )
+            setBar('failed', t('ai.plan.escalated-bar'))
             break
           case 'plan_done':
-            appendNotice(progress.summary ?? '计划已完成。', 'is-done')
+            appendNotice(progress.summary ?? t('ai.plan.done'), 'is-done')
             setBar('done', t('ai.state.done'))
             break
           case 'plan_returned':
             planStatusValue = 'returned'
-            appendNotice(`计划已退回：${progress.reason ?? ''}`, 'is-warn')
+            appendNotice(
+              t('ai.plan.returned-notice', { reason: progress.reason ?? '' }),
+              'is-warn',
+            )
             renderPlan()
             break
           case 'plan_resumed':
             planStatusValue = 'approved'
-            appendNotice('计划已恢复，从未完成的任务继续。', 'is-plan')
+            appendNotice(t('ai.plan.resumed-notice'), 'is-plan')
             renderPlan()
             break
           case 'plan_dismissed':
@@ -3268,7 +3435,7 @@ export function createAssistantPanel(options = {}) {
             break
           case 'interrupted':
             appendNotice(
-              '上次 turn 被中断（刷新 / 关闭页面或进程重启）；消息与计划已从服务端恢复。',
+              t('ai.event.interrupted'),
               'is-interrupted',
             )
             break
@@ -3282,18 +3449,18 @@ export function createAssistantPanel(options = {}) {
             }
             break
           case 'control_noop':
-            appendNotice(progress.message ?? '当前没有运行中的任务。', 'is-warn')
+            appendNotice(progress.message ?? t('ai.event.no-tasks'), 'is-warn')
             break
           case 'plan_error':
-            appendError(progress.error ?? '计划解析失败')
+            appendError(progress.error ?? t('ai.plan.parse-failed'))
             break
           case 'error':
             resolvePendingApproval(false, { notice: false, focus: false })
             // P354：保留服务端/供应商原文，只在后面补一句可操作提示（超时/限流/鉴权）。
-            appendError(describeChatError(progress.message ?? 'AI 出错'))
+            appendError(describeChatError(progress.message ?? t('ai.event.error-fallback')))
             break
           case 'no-tools':
-            appendError(NO_TOOLS_TEXT)
+            appendError(t('ai.no-tools.agent'))
             break
           default:
             break
@@ -3394,7 +3561,7 @@ export function createAssistantPanel(options = {}) {
         // 审批卡等待期间不允许发起新消息；用户只能拒绝/允许或停止当前 turn。
         if (pendingApproval !== null) return
         if (projectSwitching) {
-          appendNotice('正在切换工作区，请稍候再发送。', 'is-warn')
+          appendNotice(t('ai.project.switching'), 'is-warn')
           return
         }
         const text = input.value.trim()
@@ -3424,7 +3591,7 @@ export function createAssistantPanel(options = {}) {
             return
           }
           if (text !== '' && isControlCommand(text)) {
-            appendNotice('控制指令（如 stop / 取消）不能附带图片，请先移除图片或清空输入框后重试。', 'is-warn')
+            appendNotice(t('ai.control.with-images'), 'is-warn')
             return
           }
         }
@@ -3526,9 +3693,9 @@ export function createAssistantPanel(options = {}) {
               submitted.reason === 'plan-mode-images'
                 ? t('ai.image.plan-mode')
                 : submitted.reason === 'plan-approval'
-                  ? '当前有计划正在审批或执行，请稍后再发送。'
+                  ? t('ai.send.busy-plan-approval')
                   : submitted.reason === 'control-with-images'
-                    ? '控制指令不能附带图片，请先移除图片。'
+                    ? t('ai.send.control-with-images')
                     : t('ai.image.busy')
             appendNotice(reason, 'is-warn')
             return
@@ -3571,7 +3738,7 @@ export function createAssistantPanel(options = {}) {
         // 期间 `/stop` 仍然真的去 abort。
         if (!busy && runtime.status !== 'running') return
         try {
-          await runtime.stop('用户停止')
+          await runtime.stop(t('ai.runtime.stop-reason.user'))
         } catch (error) {
           appendError(messageOf(error))
         } finally {
@@ -3636,25 +3803,41 @@ export function createAssistantPanel(options = {}) {
 
       /** 下拉里每一行的描述：把当前模式拼进去，打开即看到状态。 */
       const slashDescriptionOf = (command) => {
+        const description = t(command.descriptionKey)
         if (command.name === '/plan') {
-          return `${command.description}（当前：${runtime.planMode === true ? '已开启' : '关闭'}）`
+          return (
+            description +
+            t('ai.slash.current', {
+              value: runtime.planMode === true ? t('ai.hint.plan-on') : t('ai.hint.plan-off'),
+            })
+          )
         }
         if (command.name === '/steer') {
-          return `${command.description}（当前：${composeMode === 'steer' ? '下一步注入' : '结束后发送'}）`
+          return (
+            description +
+            t('ai.slash.current', {
+              value:
+                composeMode === 'steer'
+                  ? t('ai.hint.queue-steer')
+                  : t('ai.hint.queue-followup'),
+            })
+          )
         }
-        if (command.name === '/stop') return busy ? command.description : '当前没有运行中的 turn'
+        if (command.name === '/stop') {
+          return busy ? description : t('ai.slash.stop-idle')
+        }
         if (command.name === '/compact') {
           // 打开下拉时就告诉用户"现在压不压得动"：占用不可用时只说命令用途。
           try {
             const usage = runtime.contextUsage()
             return usage.available === true
-              ? `${command.description}（当前：${formatContextUsage(usage)}）`
-              : command.description
+              ? description + t('ai.slash.current', { value: formatContextUsage(usage) })
+              : description
           } catch {
-            return command.description
+            return description
           }
         }
-        return command.description
+        return description
       }
 
       function renderSlashMenu() {
@@ -3763,8 +3946,8 @@ export function createAssistantPanel(options = {}) {
         if (busy || runtime.compacting === true) {
           appendNotice(
             runtime.compacting === true
-              ? '上下文压缩尚未完成，先等它结束再清空。'
-              : '运行中不能清空会话；先输入 /stop。',
+              ? t('ai.clear.compacting')
+              : t('ai.clear.running'),
             'is-warn',
           )
           return
@@ -3844,7 +4027,7 @@ export function createAssistantPanel(options = {}) {
           for (let attempt = 0; attempt < 3; attempt += 1) {
             if (runtime.status === 'running') {
               try {
-                await runtime.stop('切换工作区')
+                await runtime.stop(t('ai.runtime.stop-reason.switch-workspace'))
               } catch {
                 // 停止失败也继续等它收尾；工具守卫会阻止旧工作区的调用
               }
@@ -3856,7 +4039,7 @@ export function createAssistantPanel(options = {}) {
             if (cleared) break
           }
           if (!cleared) {
-            appendNotice('当前会话尚未收尾，暂时不能切换工作区，请稍后再试。', 'is-warn')
+            appendNotice(t('ai.project.switch-busy'), 'is-warn')
             return
           }
 
@@ -3884,7 +4067,7 @@ export function createAssistantPanel(options = {}) {
         input.value = ''
         resetRecall()
         if (!SLASH_COMMANDS.some((command) => command.name === name)) {
-          appendNotice(`未知命令：${name}。输入 /help 查看可用命令。`, 'is-warn')
+          appendNotice(t('ai.notice.unknown-command', { name }), 'is-warn')
           return
         }
         if (name === '/plan') {
@@ -3893,8 +4076,8 @@ export function createAssistantPanel(options = {}) {
           renderModeHints()
           appendNotice(
             next
-              ? '计划模式已开启：下一条指令先产出只读计划并审批；批准后执行，写入自动应用（仍可用 undo 撤销）。'
-              : '计划模式已关闭：下一条指令直接执行。',
+              ? t('ai.notice.plan-on')
+              : t('ai.notice.plan-off'),
             'is-plan',
           )
           return
@@ -3904,15 +4087,15 @@ export function createAssistantPanel(options = {}) {
           renderModeHints()
           appendNotice(
             composeMode === 'steer'
-              ? '入队模式：下一步注入（运行中提交将在下一个 step 边界注入）。'
-              : '入队模式：结束后发送（运行中提交将在当前 turn 结束后作为新 turn 发送）。',
+              ? t('ai.notice.steer-on')
+              : t('ai.notice.steer-off'),
             'is-plan',
           )
           return
         }
         if (name === '/stop') {
           if (!busy && runtime.status !== 'running') {
-            appendNotice('当前没有运行中的 turn。', 'is-warn')
+            appendNotice(t('ai.notice.no-running'), 'is-warn')
             return
           }
           await stopRun()
@@ -3977,39 +4160,54 @@ export function createAssistantPanel(options = {}) {
           if (result.status === 'busy') {
             appendNotice(
               result.reason === 'compacting'
-                ? '已有上下文压缩在进行，等它完成。'
-                : '运行中不能压缩上下文；先输入 /stop。',
+                ? t('ai.compact.busy-compacting')
+                : t('ai.compact.busy-running'),
               'is-warn',
             )
             return
           }
           if (result.status === 'empty') {
-            appendNotice('当前没有可压缩的对话历史（0 轮）。', 'is-warn')
+            appendNotice(t('ai.compact.empty'), 'is-warn')
             return
           }
           if (result.status === 'failed') {
-            appendNotice(`压缩失败：${result.message ?? '未知错误'}；上下文未改变。`, 'is-error')
+            appendNotice(
+              t('ai.compact.failed', { message: result.message ?? t('ai.model.unknown') }),
+              'is-error',
+            )
             return
           }
           if (result.status === 'noop') {
             appendNotice(
-              `无需压缩：当前历史 ${result.beforeChars} 字符（估算 ${result.beforeTokens} tokens）` +
-                `未超过 ${result.budgetChars} 字符预算，保留 ${result.keptTurns} 轮。`,
+              t('ai.compact.noop', {
+                chars: result.beforeChars,
+                tokens: result.beforeTokens,
+                budget: result.budgetChars,
+                kept: result.keptTurns,
+              }),
               'is-plan',
             )
             return
           }
           const toolNote =
             result.toolResultsTruncated > 0
-              ? `，另有 ${result.toolResultsTruncated} 条工具结果按 8192 字符预算裁剪`
+              ? t('ai.compact.tool-note', { count: result.toolResultsTruncated })
               : ''
-          const semanticNote = result.semanticSummary === true ? '（已生成语义摘要）' : ''
+          const semanticNote =
+            result.semanticSummary === true ? t('ai.compact.semantic-note') : ''
           appendNotice(
-            `已压缩上下文：${result.beforeChars} → ${result.afterChars} 字符` +
-              `（估算 ${result.beforeTokens} → ${result.afterTokens} tokens）；` +
-              `保留最近 ${result.keptTurns} 轮，压缩 ${result.droppedTurns} 轮` +
-              `（${result.beforeMessages} → ${result.afterMessages} 条消息）${toolNote}${semanticNote}。` +
-              '会话快照已同步：刷新后只恢复保留的轮次。',
+            t('ai.compact.success', {
+              before: result.beforeChars,
+              after: result.afterChars,
+              beforeTokens: result.beforeTokens,
+              afterTokens: result.afterTokens,
+              kept: result.keptTurns,
+              dropped: result.droppedTurns,
+              beforeMessages: result.beforeMessages,
+              afterMessages: result.afterMessages,
+              toolNote,
+              semanticNote,
+            }),
             'is-done',
           )
           refreshContextMeter()
@@ -4017,8 +4215,11 @@ export function createAssistantPanel(options = {}) {
         }
         if (name === '/help') {
           appendNotice(
-            `可用命令：${SLASH_COMMANDS.map((command) => `${command.name} ${command.label}`).join(' · ')}。` +
-              '输入 / 打开下拉，↑↓ 选择，Enter 执行，Esc 只关下拉；运行中按 Esc 停止（已执行的写不回滚）。',
+            t('ai.help.commands', {
+              commands: SLASH_COMMANDS.map(
+                (command) => `${command.name} ${t(command.labelKey)}`,
+              ).join(' · '),
+            }) + t('ai.help.usage'),
             'is-plan',
           )
         }
@@ -4052,7 +4253,7 @@ export function createAssistantPanel(options = {}) {
         closeSlashMenu()
         input.value = ''
         resetRecall()
-        appendNotice(`未知命令：${name}。输入 /help 查看可用命令。`, 'is-warn')
+        appendNotice(t('ai.notice.unknown-command', { name }), 'is-warn')
         return true
       }
 

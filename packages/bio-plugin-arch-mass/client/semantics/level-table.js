@@ -35,6 +35,7 @@
  * （若表里恰好有下一层），落在层间空缝时返回 `null`——**不猜最近层**。
  */
 
+import { t } from '../i18n.js'
 /** 标高表契约版本。 */
 export const LEVEL_TABLE_VERSION = 1
 
@@ -60,17 +61,17 @@ export function normalizeLevelTable(input) {
   /** @type {string[]} */
   const errors = []
   if (!isRecord(input)) {
-    return { ok: false, errors: ['层表必须是对象'] }
+    return { ok: false, errors: [t('archmass.the-level-table-must-be-an-object')] }
   }
   if (input.version !== LEVEL_TABLE_VERSION) {
-    errors.push(`version 必须是 ${LEVEL_TABLE_VERSION}`)
+    errors.push(t('archmass.version-must-be-0', { 0: LEVEL_TABLE_VERSION }))
   }
   if (!Array.isArray(input.levels)) {
-    errors.push('levels 必须是数组')
+    errors.push(t('archmass.levels-must-be-an-array'))
     return { ok: false, errors }
   }
   if (input.levels.length === 0) {
-    errors.push('levels 至少需要 1 条')
+    errors.push(t('archmass.levels-needs-at-least-1-entry'))
   }
 
   /** @type {Array<{id:string,name:string,elevation:number,height:number}>} */
@@ -82,7 +83,7 @@ export function normalizeLevelTable(input) {
     const label = `levels[${index}]`
     const raw = input.levels[index]
     if (!isRecord(raw)) {
-      errors.push(`${label} 必须是对象`)
+      errors.push(t('archmass.0-must-be-an-object', { 0: label }))
       continue
     }
 
@@ -90,10 +91,10 @@ export function normalizeLevelTable(input) {
 
     const id = typeof raw.id === 'string' ? raw.id.trim() : ''
     if (id === '') {
-      errors.push(`${label}.id 必须是非空字符串`)
+      errors.push(t('archmass.0-id-must-be-a-non-empty-string', { 0: label }))
       valid = false
     } else if (seenIds.has(id)) {
-      errors.push(`${label}.id 重复：${id}`)
+      errors.push(t('archmass.0-id-is-duplicated-1', { 0: label, 1: id }))
       valid = false
     } else {
       seenIds.add(id)
@@ -101,22 +102,22 @@ export function normalizeLevelTable(input) {
 
     const name = typeof raw.name === 'string' ? raw.name.trim() : ''
     if (name === '') {
-      errors.push(`${label}.name 必须是非空字符串`)
+      errors.push(t('archmass.0-name-must-be-a-non-empty-string', { 0: label }))
       valid = false
     }
 
     const elevation = raw.elevation
     if (!isFiniteNumber(elevation)) {
-      errors.push(`${label}.elevation 必须是有限数（mm，可为负）`)
+      errors.push(t('archmass.0-elevation-must-be-a-finite-number-mm-may-be', { 0: label }))
       valid = false
     }
 
     const height = raw.height
     if (!isFiniteNumber(height)) {
-      errors.push(`${label}.height 必须是有限数（mm）`)
+      errors.push(t('archmass.0-height-must-be-a-finite-number-mm', { 0: label }))
       valid = false
     } else if (!(height > 0)) {
-      errors.push(`${label}.height 必须 > 0（mm）`)
+      errors.push(t('archmass.0-height-must-be-0-mm', { 0: label }))
       valid = false
     }
 
@@ -128,11 +129,11 @@ export function normalizeLevelTable(input) {
     if (previous !== null) {
       if (!(elevation > previous.elevation)) {
         errors.push(
-          `${label}.elevation 必须严格大于上一层（${elevation} !> ${previous.elevation}，重叠/逆序）`,
+          t('archmass.0-elevation-must-be-strictly-greater-than-the', { 0: label, 1: elevation, 2: previous.elevation }),
         )
       } else if (elevation < previous.elevation + previous.height) {
         errors.push(
-          `${label}.elevation 与上一层重叠（${elevation} < ${previous.elevation + previous.height}）`,
+          t('archmass.0-elevation-overlaps-the-previous-level-1-2', { 0: label, 1: elevation, 2: previous.elevation + previous.height }),
         )
       }
     }
@@ -154,7 +155,7 @@ export function normalizeLevelTable(input) {
 export function serializeLevelTable(value) {
   const normalized = normalizeLevelTable(value)
   if (!normalized.ok) {
-    throw new TypeError(`LevelTable 非法：${normalized.errors.join('；')}`)
+    throw new TypeError(t('archmass.invalid-leveltable-0', { 0: normalized.errors.join('；') }))
   }
   return JSON.stringify(normalized.value)
 }
@@ -164,13 +165,13 @@ export function serializeLevelTable(value) {
  */
 export function parseLevelTable(text) {
   if (typeof text !== 'string') {
-    return { ok: false, reason: 'LevelTable 文本必须是字符串' }
+    return { ok: false, reason: t('archmass.leveltable-text-must-be-a-string') }
   }
   let parsed
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    return { ok: false, reason: `LevelTable JSON 解析失败：${String(error)}` }
+    return { ok: false, reason: t('archmass.leveltable-json-parse-failed-0', { 0: String(error) }) }
   }
   const normalized = normalizeLevelTable(parsed)
   if (!normalized.ok) {

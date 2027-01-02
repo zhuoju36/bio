@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 列式二进制编码（parcel）：JSON 之外的第二条通道。
  *
@@ -107,7 +108,7 @@ export function decodeBreak(buffer) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 
   if (bytes[0] !== 0x44 || bytes[1] !== 0x47 || bytes[2] !== 0x52 || bytes[3] !== 0x31) {
-    throw new Error('不是 DGR1 格式的切分结果')
+    throw new Error(t("cad.parcel.the-segmentation-result-is-not-in-dgr1-format"))
   }
   let offset = 4
   const readU32 = () => {
@@ -192,7 +193,7 @@ export function decodeSplits(buffer) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 
   if (bytes[0] !== 0x44 || bytes[1] !== 0x47 || bytes[2] !== 0x53 || bytes[3] !== 0x31) {
-    throw new Error('不是 DGS1 格式的切分结果')
+    throw new Error(t("cad.parcel.the-segmentation-result-is-not-in-dgs1-format"))
   }
   let offset = 4
   const readU32 = () => {

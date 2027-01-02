@@ -28,167 +28,168 @@ import {
   buildText,
 } from './annotate.js'
 import { arcFromThreePoints, distance, rectangleCorners } from './geometry.js'
+import { t } from './i18n.js'
 
 /** 工具定义。 */
 export const TOOLS = {
-  select: { id: 'select', label: '选择', hint: '点击选择图元' },
-  point: { id: 'point', label: '点', hint: '指定点位置', steps: ['指定点位置'] },
-  line: { id: 'line', label: '线段', hint: '指定起点与终点', steps: ['指定起点', '指定下一点'] },
+  select: { id: 'select', get label() { return t("cad.commands.select") }, get hint() { return t("cad.tools.click-to-select-an-entity") } },
+  point: { id: 'point', get label() { return t("cad.commands.point") }, get hint() { return t("cad.commands.specify-point") }, get steps() { return [t("cad.commands.specify-point")] } },
+  line: { id: 'line', get label() { return t("cad.commands.line") }, get hint() { return t("cad.commands.specify-start-and-end-points") }, get steps() { return [t("cad.tools.specify-start-point"), t("cad.tools.specify-next-point")] } },
   circle: {
     id: 'circle',
-    label: '圆',
-    hint: '指定圆心与半径（支持 [D] 直径）',
-    steps: ['指定圆心', '指定圆的半径或 [直径(D)]'],
+    get label() { return t("cad.commands.circle") },
+    get hint() { return t("cad.tools.specify-circle-center-and-radius-supports-d-diam") },
+    get steps() { return [t("cad.tools.specify-center"), t("cad.tools.specify-the-radius-or-diameter-d-of-the-circle")] },
   },
   arc: {
     id: 'arc',
-    label: '圆弧',
-    hint: '起点 → 弧上一点 → 终点',
-    steps: ['指定起点', '指定弧上一点 [放弃(U)]', '指定终点 [放弃(U)]'],
+    get label() { return t("cad.commands.arc") },
+    get hint() { return t("cad.commands.starting-point-point-on-arc-end-point") },
+    get steps() { return [t("cad.tools.specify-start-point"), t("cad.tools.specify-a-point-on-the-arc-give-up-u"), t("cad.tools.specify-end-point-give-up-u")] },
   },
   rectangle: {
     id: 'rectangle',
-    label: '矩形',
-    hint: '指定对角两点（支持 [D] 尺寸）',
-    steps: ['指定第一个角点', '指定对角点或 [尺寸(D)]'],
+    get label() { return t("cad.commands.rectangle") },
+    get hint() { return t("cad.tools.specify-two-diagonal-points-supports-d-size") },
+    get steps() { return [t("cad.tools.specify-first-corner"), t("cad.tools.specify-diagonal-point-or-dimension-d")] },
   },
   polyline: {
     id: 'polyline',
-    label: '多段线',
-    hint: '连续点击，[C] 闭合 / [U] 放弃 / 回车结束',
-    steps: ['指定起点', '指定下一点或 [闭合(C)/放弃(U)]'],
+    get label() { return t("cad.commands.polyline") },
+    get hint() { return t("cad.tools.click-continuously-c-close-u-give-up-press-enter") },
+    get steps() { return [t("cad.tools.specify-start-point"), t("cad.tools.specify-next-point-or-close-c-give-up-u")] },
   },
   blockInsert: {
     id: 'blockInsert',
-    label: '插入块',
-    hint: '指定块插入点',
-    steps: ['指定块插入点'],
+    get label() { return t("cad.commands.insert-block") },
+    get hint() { return t("cad.commands.specify-block-insertion-point") },
+    get steps() { return [t("cad.commands.specify-block-insertion-point")] },
     /** 命令型工具：点交给「插入块」命令，由它落真实 INSERT */
     command: true,
   },
   break: {
     id: 'break',
-    label: '打断',
-    hint: '第一断点 → 第二断点（同一点 = 只断不删）',
-    steps: ['指定第一断点', '指定第二断点'],
+    get label() { return t("cad.commands.break") },
+    get hint() { return t("cad.tools.first-breakpoint-second-breakpoint-same-point-on") },
+    get steps() { return [t("cad.tools.specify-first-break-point"), t("cad.tools.specify-second-break-point")] },
     /** 命令型工具：不产出图元，点交给编辑器处理 */
     command: true,
   },
   trim: {
     id: 'trim',
-    label: '修剪',
-    hint: '点击要删掉的那一段（边界 = 选中；未选中 = 全部可见）',
-    steps: ['点击要删掉的那一段'],
+    get label() { return t("cad.commands.trim") },
+    get hint() { return t("cad.tools.click-on-the-section-you-want-to-delete-border-s") },
+    get steps() { return [t("cad.commands.click-on-the-paragraph-you-want-to-delete")] },
     /** 指针型工具：点一次执行一次，不收集点序列，也不产出图元 */
     pointer: true,
   },
   extend: {
     id: 'extend',
-    label: '延伸',
-    hint: '点靠近要延长的那一端（边界 = 选中；未选中 = 全部可见）',
-    steps: ['点击要延长的那一端'],
+    get label() { return t("cad.commands.extend") },
+    get hint() { return t("cad.tools.point-close-to-the-end-you-want-to-extend-border") },
+    get steps() { return [t("cad.tools.click-on-the-end-you-want-to-extend")] },
     pointer: true,
   },
   fillet: {
     id: 'fillet',
-    label: '圆角',
-    hint: '依次点两条线（半径来自设置；0 = 只收角）',
-    steps: ['点击第一条线', '点击第二条线'],
+    get label() { return t("cad.commands.fillet") },
+    get hint() { return t("cad.tools.click-two-lines-in-sequence-radius-comes-from-se") },
+    get steps() { return [t("cad.tools.click-the-first-line"), t("cad.tools.click-the-second-line")] },
     pointer: true,
   },
   chamfer: {
     id: 'chamfer',
-    label: '倒角',
-    hint: '依次点两条线（距离来自设置）',
-    steps: ['点击第一条线', '点击第二条线'],
+    get label() { return t("cad.commands.chamfer") },
+    get hint() { return t("cad.commands.click-two-lines-in-turn-the-distance-comes-from") },
+    get steps() { return [t("cad.tools.click-the-first-line"), t("cad.tools.click-the-second-line")] },
     pointer: true,
   },
   arrayPolar: {
     id: 'arrayPolar',
-    label: '环形阵列',
-    hint: '点圆心（数量与张角来自设置）',
+    get label() { return t("cad.commands.polar-array") },
+    get hint() { return t("cad.commands.point-the-center-of-the-circle-the-number-and-op") },
     command: true,
   },
   array: {
     id: 'array',
-    label: '阵列',
-    hint: '选择对象 → 选择矩形/环形 → 逐项输入参数',
+    get label() { return t("cad.commands.array") },
+    get hint() { return t("cad.commands.select-object-select-rectangle-ring-enter-parame") },
     command: true,
   },
   erase: {
     id: 'erase',
-    label: '删除',
-    hint: '选择要删除的对象（Enter 确认，Esc 取消）',
+    get label() { return t("cad.commands.delete") },
+    get hint() { return t("cad.commands.select-objects-to-delete-enter-to-confirm-esc-to") },
     command: true,
   },
   explode: {
     id: 'explode',
-    label: '炸开',
-    hint: '选择多段线/块插入并炸开（Enter 确认，Esc 取消）',
+    get label() { return t("cad.commands.explode") },
+    get hint() { return t("cad.commands.select-the-polyline-block-to-insert-and-explode") },
     command: true,
   },
   move: {
     id: 'move',
-    label: '移动',
-    hint: '点基点 → 点目标点（先选中对象）',
-    steps: ['指定基点', '指定目标点'],
+    get label() { return t("cad.commands.move") },
+    get hint() { return t("cad.tools.point-base-point-point-target-point-select-the-o") },
+    get steps() { return [t("cad.tools.specify-base-point"), t("cad.tools.specify-target-point")] },
     command: true,
   },
   copy: {
     id: 'copy',
-    label: '复制',
-    hint: '点基点 → 点目标点（先选中对象）',
-    steps: ['指定基点', '指定目标点'],
+    get label() { return t("cad.commands.copy") },
+    get hint() { return t("cad.tools.point-base-point-point-target-point-select-the-o") },
+    get steps() { return [t("cad.tools.specify-base-point"), t("cad.tools.specify-target-point")] },
     command: true,
   },
   mirror: {
     id: 'mirror',
-    label: '镜像',
-    hint: '点镜像轴的两点（先选中对象）',
-    steps: ['指定镜像轴第一点', '指定镜像轴第二点'],
+    get label() { return t("cad.commands.mirror") },
+    get hint() { return t("cad.tools.point-two-points-of-the-mirror-axis-select-the-o") },
+    get steps() { return [t("cad.tools.specify-first-point-of-mirror-axis"), t("cad.tools.specify-second-point-of-mirror-axis")] },
     command: true,
   },
   rotate: {
     id: 'rotate',
-    label: '旋转',
-    hint: '点基点 → 点方向（角度 = 从基点指向该点的方向角）',
-    steps: ['指定基点', '指定方向点'],
+    get label() { return t("cad.commands.rotate") },
+    get hint() { return t("cad.tools.point-base-point-point-direction-angle-direction") },
+    get steps() { return [t("cad.tools.specify-base-point"), t("cad.tools.specify-direction-point")] },
     command: true,
   },
   scale: {
     id: 'scale',
-    label: '缩放',
-    hint: '点基点（比例来自设置）',
-    steps: ['指定基点'],
+    get label() { return t("cad.commands.scale") },
+    get hint() { return t("cad.commands.point-base-point-scale-comes-from-settings") },
+    get steps() { return [t("cad.tools.specify-base-point")] },
     command: true,
   },
   divide: {
     id: 'divide',
-    label: '定数等分',
-    hint: '点图元，按设置段数放置等分点',
-    steps: ['点击要等分的图元'],
+    get label() { return t("cad.commands.divide") },
+    get hint() { return t("cad.tools.click-the-entity-and-place-equal-points-accordin") },
+    get steps() { return [t("cad.tools.click-the-entity-to-divide")] },
     pointer: true,
   },
   measure: {
     id: 'measure',
-    label: '定距等分',
-    hint: '点图元，按设置距离放置等分点',
-    steps: ['点击要等分的图元'],
+    get label() { return t("cad.commands.measure") },
+    get hint() { return t("cad.tools.point-entities-and-place-equal-points-according") },
+    get steps() { return [t("cad.tools.click-the-entity-to-divide")] },
     pointer: true,
   },
   offset: {
     id: 'offset',
-    label: '偏移',
-    hint: '指定偏移距离或 [通过(T)]，再选图元并点偏移方向',
-    steps: ['指定偏移距离或 [通过(T)]', '选择要偏移的对象', '指定偏移一侧的点'],
+    get label() { return t("cad.commands.offset") },
+    get hint() { return t("cad.tools.specify-the-offset-distance-or-by-t-then-select") },
+    get steps() { return [t("cad.tools.specify-offset-distance-or-by-t"), t("cad.tools.select-objects-to-offset"), t("cad.tools.specify-the-offset-side-point")] },
     pointer: true,
   },
 
   // ── 注释（P314）：标注 / 文字 / 引线 ───────────────────────
   text: {
     id: 'text',
-    label: '单行文字',
-    hint: '点插入点 → 输入字高与旋转角（Enter 默认）→ 输入文字内容',
+    get label() { return t("cad.commands.single-line-text") },
+    get hint() { return t("cad.tools.point-the-insertion-point-enter-the-character-he") },
     annotation: true,
     /** 点在位后要等文字输入，不立即产出图元。 */
     awaitsText: true,
@@ -196,43 +197,43 @@ export const TOOLS = {
   },
   dimLinear: {
     id: 'dimLinear',
-    label: '线性标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置（Enter 点选单条线段）',
+    get label() { return t("cad.commands.linear-dimension") },
+    get hint() { return t("cad.tools.origin-of-two-extension-lines-dimension-line-pos") },
     annotation: true,
     steps: ANNOTATION_STEPS.dimLinear,
   },
   dimAligned: {
     id: 'dimAligned',
-    label: '对齐标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置（Enter 点选单条线段，尺寸线平行于两点连线）',
+    get label() { return t("cad.commands.aligned-dimension") },
+    get hint() { return t("cad.tools.origin-of-two-extension-lines-dimension-line-pos-2") },
     annotation: true,
     steps: ANNOTATION_STEPS.dimAligned,
   },
   dimRadius: {
     id: 'dimRadius',
-    label: '半径标注',
-    hint: '点击圆或圆弧',
+    get label() { return t("cad.commands.radius-dimension") },
+    get hint() { return t("cad.commands.click-a-circle-or-arc") },
     pointer: true,
     steps: ANNOTATION_STEPS.dimRadius,
   },
   dimDiameter: {
     id: 'dimDiameter',
-    label: '直径标注',
-    hint: '点击圆或圆弧',
+    get label() { return t("cad.commands.diameter-dimension") },
+    get hint() { return t("cad.commands.click-a-circle-or-arc") },
     pointer: true,
     steps: ANNOTATION_STEPS.dimDiameter,
   },
   dimAngular: {
     id: 'dimAngular',
-    label: '角度标注',
-    hint: '顶点 → 第一条边的方向点 → 第二条边的方向点',
+    get label() { return t("cad.commands.angular-dimension") },
+    get hint() { return t("cad.tools.vertex-direction-point-of-the-first-edge-directi") },
     annotation: true,
     steps: ANNOTATION_STEPS.dimAngular,
   },
   leader: {
     id: 'leader',
-    label: '引线标注',
-    hint: '起点 → 转折点 → 文字位置 → 字高/旋转角 → 文字内容',
+    get label() { return t("cad.commands.leader-2") },
+    get hint() { return t("cad.tools.starting-point-turning-point-text-position-chara") },
     annotation: true,
     awaitsText: true,
     steps: ANNOTATION_STEPS.leader,
@@ -441,7 +442,7 @@ export function createToolSession(toolId, layer, options = {}) {
       const [[x1, y1], [x2, y2]] = segmentPoints
       if (![x1, y1, x2, y2].every(Number.isFinite)) return { handled: false }
       if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) {
-        return { handled: false, message: '线段长度不足，无法作为尺寸界线' }
+        return { handled: false, message: t("cad.tools.the-line-is-not-long-enough-to-serve-as-an-exten") }
       }
       points = [
         [x1, y1],
@@ -476,7 +477,7 @@ export function createToolSession(toolId, layer, options = {}) {
         const undone = this.undoVertex()
         return {
           handled: undone.undone,
-          message: undone.undone ? '已放弃上一点' : '没有可放弃的点',
+          message: undone.undone ? t("cad.tools.undid-the-previous-point") : t("cad.tools.no-point-to-undo"),
         }
       }
       if (option === 'c' && toolId === 'polyline') {
@@ -486,17 +487,17 @@ export function createToolSession(toolId, layer, options = {}) {
       if (toolId === 'circle' && points.length === 1) {
         if (option === 'd') {
           circleMode = 'diameter'
-          return { handled: true, message: '已切换为直径输入' }
+          return { handled: true, message: t("cad.tools.switched-to-diameter-input") }
         }
         if (option === 'r') {
           circleMode = 'radius'
-          return { handled: true, message: '已切换为半径输入' }
+          return { handled: true, message: t("cad.tools.switched-to-radius-input") }
         }
       }
       if (toolId === 'rectangle' && points.length === 1 && option === 'd') {
         rectMode = 'dimensions'
         rectLength = null
-        return { handled: true, message: '矩形尺寸模式：输入 长度,宽度 或分步输入长度与宽度' }
+        return { handled: true, message: t("cad.tools.rectangle-size-mode-enter-length-width-or-enter") }
       }
       return { handled: false }
     },
@@ -513,9 +514,9 @@ export function createToolSession(toolId, layer, options = {}) {
 
     /** 闭合多段线（[C]）：至少需要 2 个点。 */
     close() {
-      if (toolId !== 'polyline') return { done: false, entities: [], reason: '当前工具不支持闭合' }
+      if (toolId !== 'polyline') return { done: false, entities: [], reason: t("cad.tools.the-current-tool-does-not-support-closing") }
       if (points.length < 2) {
-        return { done: false, entities: [], reason: '闭合多段线至少需要 2 个点' }
+        return { done: false, entities: [], reason: t("cad.tools.at-least-2-points-are-required-to-close-a-polyli") }
       }
       const first = points[0]
       const last = points[points.length - 1]
@@ -537,7 +538,7 @@ export function createToolSession(toolId, layer, options = {}) {
         return null
       }
       if (!Number.isFinite(width) || !Number.isFinite(height) || Math.abs(width) < 1e-9 || Math.abs(height) < 1e-9) {
-        return { done: false, entities: [], discardedReason: '矩形尺寸的长宽必须是非 0 数字' }
+        return { done: false, entities: [], discardedReason: t("cad.tools.the-length-and-width-of-the-rectangle-size-must") }
       }
       const [x1, y1] = points[0]
       const entities = buildEntities('rectangle', [[x1, y1], [x1 + width, y1 + height]], styles)
@@ -552,7 +553,7 @@ export function createToolSession(toolId, layer, options = {}) {
     /** 数值标量完成圆半径/直径或矩形尺寸（长/宽）。 */
     commitScalar(value, scalarOptions = {}) {
       if (!Number.isFinite(value) || value <= 0) {
-        return { done: false, entities: [], discardedReason: '请输入大于 0 的数值' }
+        return { done: false, entities: [], discardedReason: t("cad.tools.please-enter-a-value-greater-than-0") }
       }
       if (toolId === 'circle' && points.length === 1) {
         const [cx, cy] = points[0]
@@ -599,7 +600,7 @@ export function createToolSession(toolId, layer, options = {}) {
         points = []
         resetModes()
         if (r < 1e-9) {
-          return { done: true, entities: [], discardedReason: '这些点构不成有效图形' }
+          return { done: true, entities: [], discardedReason: t("cad.tools.these-points-do-not-form-a-valid-graph") }
         }
         return { done: true, entities: [{ kind: 'circle', layer, points: [cx, cy, r] }] }
       }
@@ -651,7 +652,7 @@ export function createToolSession(toolId, layer, options = {}) {
       return {
         done: true,
         entities: entities.map((entity) => ({ ...entity, layer })),
-        ...(discarded ? { discardedReason: '这些点构不成有效图形' } : {}),
+        ...(discarded ? { discardedReason: t("cad.tools.these-points-do-not-form-a-valid-graph") } : {}),
       }
     },
 
@@ -681,7 +682,7 @@ export function createToolSession(toolId, layer, options = {}) {
       return {
         done: true,
         entities: entities.map((entity) => ({ ...entity, layer })),
-        ...(count < 2 ? { discardedReason: '多段线至少要两个点' } : {}),
+        ...(count < 2 ? { discardedReason: t("cad.tools.a-polyline-must-have-at-least-two-points") } : {}),
       }
     },
 

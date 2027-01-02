@@ -50,8 +50,7 @@ import {
   PART_ROLE_LABELS,
   PART_SHAPE_LABELS,
   SURFACE_TEMPLATES,
-  blankMaterialDraft,
-  blankSectionDraft,
+  applyMaterialKindDefaults,
   copyMaterialDraft,
   copySectionDraft,
   definitionRowLabel,
@@ -60,8 +59,11 @@ import {
   formatSectionValue,
   framePreviewPartsOfDraft,
   libraryChoices,
+  fillSectionDefaultMaterials,
   materialDraftOf,
   materialsForRole,
+  newMaterialDraft,
+  newSectionDraft,
   parseLibraryChoice,
   parseNumberText,
   partFieldsOfShape,
@@ -69,6 +71,7 @@ import {
   templateOf,
   usageCount,
   validateMaterialDraft,
+  isSurfaceSectionAutoName,
   validateSectionDraft,
 } from './definitions-model.js'
 import { createDialogKit, onDocumentChanged } from './load-editor-dialog.js'
@@ -273,10 +276,10 @@ export function createDialogFrame(api, options) {
       if (!options.isDirty()) return true
       if (confirmFn === undefined) return true
       // 异步确认：onBeforeClose 支持 Promise，等待期间窗口保持打开。
-      return confirmFn('修改尚未应用，确定关闭？', {
-        title: '未应用的修改',
-        detail: '关闭会丢弃本次编辑；已经保存的内容不受影响。',
-        confirmLabel: '放弃修改',
+      return confirmFn(t('workbench.auto.11b9a8bdb0'), {
+        title: t('workbench.auto.136cebc3ef'),
+        detail: t('workbench.auto.6e4681b688'),
+        confirmLabel: t('workbench.auto.668fee0e66'),
       })
     },
     onClose: () => {
@@ -325,20 +328,20 @@ export function createDialogFrame(api, options) {
 
   const newButton = iconAction(
     'defs-new',
-    options.newLabel.replace(/^\+\s*/, '') || '新建',
+    options.newLabel.replace(/^\+\s*/, '') || t('workbench.auto.a3e991ac10'),
     '<path d="M12 5v14M5 12h14"/>',
     () => options.onNew(),
   )
   const copyButton = iconAction(
     'defs-copy',
-    '复制',
+    t('workbench.auto.619301080a'),
     '<rect x="9" y="9" width="11" height="11" rx="1.5"/>' +
       '<path d="M5 15V5.5A1.5 1.5 0 0 1 6.5 4H16"/>',
     () => options.onCopy(),
   )
   const deleteButton = iconAction(
     'defs-delete',
-    '删除',
+    t('workbench.auto.8b640daf84'),
     '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5"/>' +
       '<path d="M10 11v5M14 11v5"/>',
     () => options.onDelete(),
@@ -388,7 +391,7 @@ export function createDialogFrame(api, options) {
   )
 
   /** 标题旁的"未应用"标记；关掉时传 null。 */
-  const dirtyMark = kit.element('span', 'defs-dirty', '未应用')
+  const dirtyMark = kit.element('span', 'defs-dirty', t('workbench.auto.56ecb50370'))
 
   const frame = {
     handle,
@@ -493,7 +496,7 @@ function renderDefinitionList(frame, definitions, usage, kind, currentId, onSele
   const { kit } = frame
   frame.listNode.replaceChildren()
   if (!Array.isArray(definitions) || definitions.length === 0) {
-    frame.listNode.append(kit.note('defs-list-empty', '还没有定义，点「新建」创建。'))
+    frame.listNode.append(kit.note('defs-list-empty', t('workbench.auto.f5777f8f08')))
     return
   }
   for (const definition of definitions) {
@@ -547,8 +550,8 @@ export function openMaterialDialog(api, options = {}) {
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.definitions !== 'function' || typeof source.saveMaterial !== 'function') {
     api.notify?.(
-      '材料定义：结构工作台数据源没有定义编辑能力（缺 definitions / saveMaterial）。' +
-        '请确认宿主已升级 /api/struct/definitions，并给 api.structWorkbench 接上定义命令客户端。',
+      t('workbench.auto.a6c90176ee') +
+        t('workbench.auto.bb5dd0f028'),
       'error',
     )
     return undefined
@@ -556,7 +559,7 @@ export function openMaterialDialog(api, options = {}) {
 
   let snapshot = null
   let currentId = null
-  let draft = blankMaterialDraft()
+  let draft = newMaterialDraft('concrete')
   let dirty = false
   let saving = false
   let closed = false
@@ -564,10 +567,10 @@ export function openMaterialDialog(api, options = {}) {
 
   const frame = createDialogFrame(api, {
     id: DEFINITIONS_DIALOG_IDS.material,
-    title: '定义材料',
+    title: t('workbench.auto.6f9099f7e0'),
     ...MATERIAL_DIALOG_SIZE,
-    listTitle: '材料',
-    newLabel: '+ 新建',
+    listTitle: t('workbench.auto.c4da5b3b9d'),
+    newLabel: t('workbench.auto.1c512ee64a'),
     store: options.store,
     onLockChange: () => refresh(),
     confirm: options.confirm,
@@ -579,8 +582,12 @@ export function openMaterialDialog(api, options = {}) {
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
+      const preferredKind = draft.kind
+      const existingNames = Array.isArray(snapshot?.materials)
+        ? snapshot.materials.map((item) => item?.name)
+        : []
       currentId = null
-      draft = blankMaterialDraft()
+      draft = newMaterialDraft(preferredKind, { existingNames })
       dirty = false
       renderForm()
       renderList()
@@ -603,7 +610,7 @@ export function openMaterialDialog(api, options = {}) {
 
   const nameInput = kit.text({
     className: 'defs-name',
-    placeholder: '如 C30 / Q355',
+    placeholder: t('workbench.auto.4f12bad981'),
     width: MATERIAL_NAME_WIDTH,
   })
   const kindSelect = kit.select({
@@ -614,7 +621,7 @@ export function openMaterialDialog(api, options = {}) {
   })
   const gradeInput = kit.text({
     className: 'defs-grade',
-    placeholder: '如 C30 / Q355 / HRB400',
+    placeholder: t('workbench.auto.d025ce1103'),
     width: MATERIAL_NAME_WIDTH,
   })
   const eInput = kit.number({ className: 'defs-E', width: MATERIAL_NUMBER_WIDTH })
@@ -639,7 +646,7 @@ export function openMaterialDialog(api, options = {}) {
       unit: 'MPa',
       row: true,
       labelWidth: MATERIAL_LABEL_WIDTH,
-      help: '留空 = 规范插件按牌号 / 材料种类查表；填写时按显式设计强度覆盖。',
+      help: t('workbench.auto.7691da423e'),
     })
     designRows.set(key, row)
   }
@@ -659,7 +666,7 @@ export function openMaterialDialog(api, options = {}) {
   const usageText = kit.note('defs-usage', '')
 
   const importButton = kit.button({
-    label: '从库导入…',
+    label: t('workbench.auto.a199dc9806'),
     className: 'defs-import',
     size: 'sm',
     variant: 'secondary',
@@ -669,42 +676,42 @@ export function openMaterialDialog(api, options = {}) {
   })
   const importArea = kit.element('div', 'defs-import-area')
 
-  const physicalCard = kit.card({ title: '物理属性（驱动分析）', className: 'defs-group' })
+  const physicalCard = kit.card({ title: t('workbench.auto.78b18085cc'), className: 'defs-group' })
   physicalCard.body.append(
-    kit.field({ label: '弹性模量 E', control: eInput, unit: 'GPa', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
-    kit.field({ label: '泊松比 ν', control: nuInput, unit: '—', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
-    kit.field({ label: '密度 ρ', control: densityInput, unit: 'kN/m³', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: t('workbench.auto.c7fb8a4476'), control: eInput, unit: 'GPa', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: t('workbench.auto.b829dd608c'), control: nuInput, unit: '—', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: t('workbench.auto.aaf5c02777'), control: densityInput, unit: 'kN/m³', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
     kit.field({
-      label: '线膨胀系数 α',
+      label: t('workbench.auto.749c912e17'),
       control: alphaInput,
       unit: '1/℃',
       row: true,
       labelWidth: MATERIAL_LABEL_WIDTH,
-      help: '温度荷载缺省取这里的 α（1/℃）。留空 = 该材料不参与温度作用。',
+      help: t('workbench.auto.a0fb3bf014'),
     }).element,
   )
   const designCard = kit.card({
-    title: '设计强度（按材料种类显示；可选）',
+    title: t('workbench.auto.35c0e02ec5'),
     className: 'defs-group defs-design-card',
   })
   designCard.body.append(
     ...[...designRows.values()].map((row) => row.element),
     kit.note(
       'defs-design-note',
-      '设计强度只供规范验算使用；弹性求解不读它。留空时规范插件按 grade 查表。',
+      t('workbench.auto.399c297a0c'),
       'muted',
     ),
   )
 
   frame.formPane.append(
-    kit.field({ label: '名称', control: nameInput, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
-    kit.field({ label: '种类', control: kindSelect, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: t('workbench.auto.39eabc09a8'), control: nameInput, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: t('workbench.auto.c30e3dcff0'), control: kindSelect, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
     kit.field({
-      label: '牌号 grade',
+      label: t('workbench.auto.43d3bb2fea'),
       control: gradeInput,
       row: true,
       labelWidth: MATERIAL_LABEL_WIDTH,
-      help: '规范牌号（C30 / Q355 / HRB400）。设计规范按它查强度设计值；留空则验算按材料种类给默认口径。',
+      help: t('workbench.auto.7857db6eb9'),
     }).element,
     physicalCard.element,
     designCard.element,
@@ -720,10 +727,10 @@ export function openMaterialDialog(api, options = {}) {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
     return (
-      (await frame.confirm('修改尚未应用，确定丢弃？', {
-        title: '未应用的修改',
-        detail: '继续会丢弃当前表单里的改动。',
-        confirmLabel: '丢弃修改',
+      (await frame.confirm(t('workbench.auto.819aa95c75'), {
+        title: t('workbench.auto.136cebc3ef'),
+        detail: t('workbench.auto.84996bcbfb'),
+        confirmLabel: t('workbench.auto.8968277972'),
         tone: 'danger',
       })) === true
     )
@@ -739,9 +746,11 @@ export function openMaterialDialog(api, options = {}) {
     input.native.addEventListener('change', update)
   }
   kindSelect.element.addEventListener('change', () => {
+    const previousKind = draft.kind
     draft.kind = kindSelect.value
+    applyMaterialKindDefaults(draft, previousKind, draft.kind)
     dirty = true
-    refresh()
+    renderForm()
   })
 
   frame.cancelButton.addEventListener('click', () => {
@@ -794,10 +803,10 @@ export function openMaterialDialog(api, options = {}) {
       return
     }
     if (currentId === null) {
-      usageText.textContent = draft.name.trim() === '' ? '' : '新定义：保存后才会被截面引用。'
+      usageText.textContent = draft.name.trim() === '' ? '' : t('workbench.auto.9c934c6f90')
       return
     }
-    usageText.textContent = `被 ${usageCount(snapshot.usage, 'material', currentId)} 条截面 / 构件引用。`
+    usageText.textContent = t('workbench.auto.682f534c3b', { p0: usageCount(snapshot.usage, 'material', currentId) })
   }
 
   function renderForm() {
@@ -845,7 +854,13 @@ export function openMaterialDialog(api, options = {}) {
     if (closed) return
     if (!result?.ok) {
       frame.listNode.replaceChildren(
-        kit.note('defs-list-error', `读取定义失败：${result?.error?.message ?? '未知原因'}`, 'error'),
+        kit.note(
+          'defs-list-error',
+          t('workbench.defs.read-failed', {
+            message: result?.error?.message ?? t('workbench.defs.unknown-reason'),
+          }),
+          'error',
+        ),
       )
       return
     }
@@ -862,7 +877,7 @@ export function openMaterialDialog(api, options = {}) {
       selectMaterial(materials[0].id)
     } else {
       currentId = null
-      draft = blankMaterialDraft()
+      draft = newMaterialDraft('concrete', { existingNames: [] })
       dirty = false
       renderForm()
     }
@@ -907,7 +922,7 @@ export function openMaterialDialog(api, options = {}) {
     }
     saving = false
     if (!result?.ok) {
-      frame.footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.2884b41fca')
       refresh()
       return false
     }
@@ -915,7 +930,7 @@ export function openMaterialDialog(api, options = {}) {
     dirty = false
     await reload(result.id)
     frame.footerError.textContent = ''
-    api.setStatus?.(`已保存材料 ${draft.name || `#${result.id}`}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.727f9f2852', { p0: draft.name || `#${result.id}` }))
     if (closeAfter) frame.handle.close()
     return true
   }
@@ -925,10 +940,10 @@ export function openMaterialDialog(api, options = {}) {
     const name = draft.name || `#${currentId}`
     if (
       frame.confirm !== undefined &&
-      (await frame.confirm(`确定删除材料「${name}」？`, {
-        title: '删除材料',
-        detail: '被截面引用时服务端会拒绝并说明引用位置；可以用撤销恢复。',
-        confirmLabel: '删除',
+      (await frame.confirm(t('workbench.auto.312b1d1eac', { p0: name }), {
+        title: t('workbench.auto.d199fd3189'),
+        detail: t('workbench.auto.5b2c3df24b'),
+        confirmLabel: t('workbench.auto.8b640daf84'),
         tone: 'danger',
       })) !== true
     ) {
@@ -945,14 +960,14 @@ export function openMaterialDialog(api, options = {}) {
     }
     saving = false
     if (!result?.ok) {
-      frame.footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.14a763979b')
       refresh()
       return
     }
     dirty = false
     currentId = null
     await reload()
-    api.setStatus?.(`已删除材料 ${name}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.c38b5f7869', { p0: name }))
   }
 
   async function openLibraryPicker() {
@@ -961,19 +976,19 @@ export function openMaterialDialog(api, options = {}) {
     frame.footerError.textContent = ''
     if (typeof source.importDefinition !== 'function' || typeof source.libraries !== 'function') {
       frame.footerError.textContent =
-        '当前宿主没有提供库接口（缺 libraries / importDefinition），无法从库导入。'
+        t('workbench.auto.745c005480')
       return
     }
     const libraries = await source.libraries()
     if (!libraries?.ok) {
-      frame.footerError.textContent = libraries?.error?.message ?? '读取库清单失败。'
+      frame.footerError.textContent = libraries?.error?.message ?? t('workbench.auto.56d7246b91')
       return
     }
     const choices = libraryChoices(libraries.libraries, 'material')
     if (choices.length === 0) {
       api.notify?.(
-        '当前 profile 没有装配可用的材料库插件（如 @building-in-one/bio-plugin-library-cn），' +
-          '所以「从库导入」没有条目可选。',
+        t('workbench.auto.d21ffdcb6e') +
+          t('workbench.auto.28b79cd3dd'),
         'info',
       )
       return
@@ -984,7 +999,7 @@ export function openMaterialDialog(api, options = {}) {
       value: choices[0].value,
     })
     const confirmImport = kit.button({
-      label: '导入',
+      label: t('workbench.auto.ecc0279e06'),
       className: 'defs-import-confirm-material',
       size: 'sm',
       variant: 'primary',
@@ -1019,13 +1034,13 @@ export function openMaterialDialog(api, options = {}) {
     }
     saving = false
     if (!result?.ok) {
-      frame.footerError.textContent = result?.error?.message ?? '导入失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.01a36a9db7')
       refresh()
       return
     }
     importArea.replaceChildren()
     await reload(result.id)
-    api.setStatus?.(`已从库导入材料 #${result.id}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.bf0272b3d6', { p0: result.id }))
   }
 
   /* ── 初始化 ───────────────────────────────────────────── */
@@ -1036,13 +1051,13 @@ export function openMaterialDialog(api, options = {}) {
   })
 
   renderForm()
-  frame.listNode.append(kit.note('defs-list-loading', '正在读取定义…', 'muted'))
+  frame.listNode.append(kit.note('defs-list-loading', t('workbench.auto.0efda1de53'), 'muted'))
   void (async () => {
     try {
       await reload()
       if (options.openLibrary === true && !closed) await openLibraryPicker()
     } catch (error) {
-      frame.footerError.textContent = `读取定义失败：${messageOf(error)}`
+      frame.footerError.textContent = t('workbench.auto.1552353b21', { p0: messageOf(error) })
     }
   })()
 
@@ -1065,7 +1080,7 @@ export function loadSectionShapesFromVendor(specifier = '/vendor/bio-struct-anal
         if (typeof module.createBuiltinSectionShapeRegistry !== 'function') {
           throw new Error(
             '下发的 bio-struct-analysis 构建产物没有 createBuiltinSectionShapeRegistry：' +
-              '请确认 pnpm run build 之后重启演示服务。',
+              t('workbench.auto.60e080c239'),
           )
         }
         return module.createBuiltinSectionShapeRegistry().list()
@@ -1135,8 +1150,8 @@ export function openSectionDialog(api, options = {}) {
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.definitions !== 'function') {
     api.notify?.(
-      '截面定义：结构工作台数据源没有定义编辑能力（缺 definitions / saveSection）。' +
-        '请确认宿主已升级 /api/struct/definitions，并给 api.structWorkbench 接上定义命令客户端。',
+      t('workbench.auto.e5ff66ebd1') +
+        t('workbench.auto.bb5dd0f028'),
       'error',
     )
     return undefined
@@ -1169,7 +1184,7 @@ export function openSectionDialog(api, options = {}) {
         : 'frame-section'
   let snapshot = null
   let currentId = null
-  let draft = blankSectionDraft(category)
+  let draft = newSectionDraft(category)
   let dirty = false
   let saving = false
   let closed = false
@@ -1201,7 +1216,7 @@ export function openSectionDialog(api, options = {}) {
     title: dialogTitle,
     ...(surfaceMode ? SURFACE_DIALOG_SIZE : SECTION_DIALOG_SIZE),
     listTitle: t(sectionKindKey),
-    newLabel: '+ 新建',
+    newLabel: t('workbench.auto.1c512ee64a'),
     store: options.store,
     onLockChange: () => refresh(),
     confirm: options.confirm,
@@ -1216,7 +1231,11 @@ export function openSectionDialog(api, options = {}) {
       if (!(await confirmDiscard())) return
       frame.footerError.textContent = ''
       currentId = null
-      draft = blankSectionDraft(category)
+      const materials = Array.isArray(snapshot?.materials) ? snapshot.materials : []
+      const existingNames = Array.isArray(snapshot?.[collectionKey])
+        ? snapshot[collectionKey].map((item) => item?.name)
+        : []
+      draft = newSectionDraft(category, { materials, existingNames })
       dirty = false
       renderForm()
       renderList()
@@ -1244,12 +1263,12 @@ export function openSectionDialog(api, options = {}) {
   const nameInput = kit.text({
     className: 'defs-name',
     placeholder: solidMode
-      ? '如 基础体块'
+      ? t('workbench.auto.6aecd49979')
       : cableMode
-        ? '如 主索 φ50'
+        ? t('workbench.auto.3add02018f')
         : surfaceMode
-          ? '如 板 120'
-          : '如 KL-1 300×600',
+          ? t('workbench.auto.8d507e19f3')
+          : t('workbench.auto.7ff4107151'),
     width: SECTION_NAME_WIDTH,
   })
   const templateSelect = kit.select({
@@ -1261,13 +1280,13 @@ export function openSectionDialog(api, options = {}) {
     })),
   })
   const templateField = kit.field({
-    label: '模板',
+    label: t('workbench.auto.7253bb6d22'),
     control: templateSelect,
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
     help: solidMode || cableMode
       ? undefined
-      : '模板决定 part 的构成。uniform 模板只有一个 part；SRC / CFST 是固定组合，不能再增删 part。',
+      : t('workbench.auto.dca101113c'),
   })
 
   // 面截面：厚度（界面 mm）。
@@ -1277,10 +1296,10 @@ export function openSectionDialog(api, options = {}) {
   })
   surfaceThicknessInput.native.step = 'any'
   const surfaceThicknessField = kit.field({
-    label: '厚度 t',
+    label: t('workbench.auto.5121b511eb'),
     control: surfaceThicknessInput,
     unit: 'mm',
-    help: '壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。材料在下面的 part 里选。',
+    help: t('workbench.auto.19a3c72ce1'),
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
@@ -1294,11 +1313,11 @@ export function openSectionDialog(api, options = {}) {
   })
   surfacePrestrainXInput.native.step = 'any'
   const surfacePrestrainXField = kit.field({
-    label: '预张应变 εx',
+    label: t('workbench.auto.229bee535e'),
     control: surfacePrestrainXInput,
     unit: '—',
-    help: '面内无应力应变（无量纲），**负值 = 预张**；留空 = 0。只对「张拉膜（只拉）」生效。' +
-      '等双轴预张 εx = εy = −ε 时单位宽度预张力 N₀ = E·t·ε/(1−ν)。',
+    help: t('workbench.auto.6da7069d21') +
+      t('workbench.auto.bf15629300'),
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
@@ -1308,10 +1327,10 @@ export function openSectionDialog(api, options = {}) {
   })
   surfacePrestrainYInput.native.step = 'any'
   const surfacePrestrainYField = kit.field({
-    label: '预张应变 εy',
+    label: t('workbench.auto.44a25a2dd3'),
     control: surfacePrestrainYInput,
     unit: '—',
-    help: '同 εx：无量纲无应力应变，负值 = 预张；留空 = 0。',
+    help: t('workbench.auto.70d06d6d0b'),
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
@@ -1323,10 +1342,10 @@ export function openSectionDialog(api, options = {}) {
   })
   cableAreaInput.native.step = 'any'
   const cableAreaField = kit.field({
-    label: '面积 A',
+    label: t('workbench.auto.a9188b302b'),
     control: cableAreaInput,
     unit: 'mm²',
-    help: '索只受轴力，A 是唯一的几何量（无 I / J）。存储仍按 m²。',
+    help: t('workbench.auto.ebd336118b'),
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
@@ -1335,7 +1354,7 @@ export function openSectionDialog(api, options = {}) {
   const partsError = kit.note('defs-parts-error', '', 'error')
   const materialNote = kit.note(
     'defs-material',
-    'v8 的截面由 parts 组成：每个 part 自己引用材料，构件只引用截面（没有构件级材料）。',
+    t('workbench.auto.855b1c4cb1'),
     'muted',
   )
 
@@ -1345,14 +1364,14 @@ export function openSectionDialog(api, options = {}) {
   outlineBox.append(outlineTitle, outlineBody)
 
   const previewBox = kit.element('div', 'defs-preview')
-  const previewTitle = kit.element('div', 'defs-preview-title', '特性预览（parts 换算截面）')
+  const previewTitle = kit.element('div', 'defs-preview-title', t('workbench.auto.9335dea26e'))
   const previewBody = kit.element('div', 'defs-preview-body')
   const previewError = kit.element('div', 'defs-preview-error')
   previewError.hidden = true
   previewBox.append(previewTitle, previewBody, previewError)
 
   const importButton = kit.button({
-    label: '从库导入…',
+    label: t('workbench.auto.a199dc9806'),
     className: 'defs-import',
     size: 'sm',
     variant: 'secondary',
@@ -1366,7 +1385,7 @@ export function openSectionDialog(api, options = {}) {
   const usageText = kit.note('defs-usage', '')
 
   const nameField = kit.field({
-    label: '名称',
+    label: t('workbench.auto.39eabc09a8'),
     control: nameInput,
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
@@ -1383,52 +1402,52 @@ export function openSectionDialog(api, options = {}) {
   const compositeConfinement = kit.text({ className: 'defs-composite-confinement', width: 200 })
   const compositeSlip = kit.text({ className: 'defs-composite-slip', width: 200 })
   const compositeError = kit.note('defs-composite-error', '', 'error')
-  const compositeCard = kit.card({ title: '组合元数据', className: 'defs-group defs-composite-card' })
+  const compositeCard = kit.card({ title: t('workbench.auto.3986c57905'), className: 'defs-group defs-composite-card' })
   compositeCard.body.append(
     kit.field({
-      label: '组合类型',
+      label: t('workbench.auto.296a8ae457'),
       control: { element: compositeTypeText },
       row: true,
       labelWidth: SECTION_LABEL_WIDTH,
-      help: '类型由模板决定：SRC 型钢混凝土 / CFST 圆管或方管混凝土。本阶段不做规范验算。',
+      help: t('workbench.auto.2388e350d8'),
     }).element,
     kit.field({
-      label: '参考材料',
+      label: t('workbench.auto.50edbaeb9a'),
       control: compositeReference,
       row: true,
       labelWidth: SECTION_LABEL_WIDTH,
-      help: '换算截面以它的 E 为基准；留空 = 用混凝土 part 的材料。',
+      help: t('workbench.auto.91f43937d7'),
     }).element,
     kit.field({
-      label: '规范 code',
+      label: t('workbench.auto.790118865d'),
       control: compositeCode,
       row: true,
       labelWidth: SECTION_LABEL_WIDTH,
-      help: '仅作为标注保存（如 GB 50936 / JGJ 138），本阶段不据此做任何规则校验；可留空。',
+      help: t('workbench.auto.0b566b965f'),
     }).element,
     kit.field({
-      label: '约束 confinement',
+      label: t('workbench.auto.75cb320f24'),
       control: compositeConfinement,
       row: true,
       labelWidth: SECTION_LABEL_WIDTH,
-      help: '只保存文本（如 圆钢管约束 / 方钢管约束）；留空允许，本阶段不做规范判定。',
+      help: t('workbench.auto.2c576517f2'),
     }).element,
     kit.field({
-      label: '滑移 slip',
+      label: t('workbench.auto.53ed85160d'),
       control: compositeSlip,
       row: true,
       labelWidth: SECTION_LABEL_WIDTH,
-      help: '只保存文本（如 完全组合 / 滑移）；留空允许，本阶段不做规范判定。',
+      help: t('workbench.auto.6f9054f47a'),
     }).element,
     compositeError,
   )
 
-  const partsCard = kit.card({ title: 'parts（几何 + 材料）', className: 'defs-group defs-params-card' })
+  const partsCard = kit.card({ title: t('workbench.auto.624e9175ed'), className: 'defs-group defs-params-card' })
   // 尺寸按米输入、预览里的标注按毫米：口径必须写清楚。
-  const partsUnitNote = kit.note('defs-params-unit', '输入单位：m；预览中的尺寸标注为 mm。', 'muted')
+  const partsUnitNote = kit.note('defs-params-unit', t('workbench.auto.894b06fa08'), 'muted')
   partsUnitNote.hidden = solidMode || cableMode
   partsCard.body.append(partsUnitNote, partsHost, partsError)
-  const previewCard = kit.card({ title: '特性', className: 'defs-group' })
+  const previewCard = kit.card({ title: t('workbench.auto.83ae186a4b'), className: 'defs-group' })
   previewCard.body.append(outlineBox, previewBox)
 
   const formColumns = kit.element('div', 'defs-form-columns')
@@ -1464,10 +1483,10 @@ export function openSectionDialog(api, options = {}) {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
     return (
-      (await frame.confirm('修改尚未应用，确定丢弃？', {
-        title: '未应用的修改',
-        detail: '继续会丢弃当前表单里的改动。',
-        confirmLabel: '丢弃修改',
+      (await frame.confirm(t('workbench.auto.819aa95c75'), {
+        title: t('workbench.auto.136cebc3ef'),
+        detail: t('workbench.auto.84996bcbfb'),
+        confirmLabel: t('workbench.auto.8968277972'),
         tone: 'danger',
       })) === true
     )
@@ -1506,8 +1525,8 @@ export function openSectionDialog(api, options = {}) {
     // 面截面的自动名：空名或自动名 `面 <t>` 随厚度走。
     const mm = parseNumberText(surfaceThicknessInput.value)
     if (Number.isFinite(mm) && mm > 0) {
-      const auto = `面 ${formatNumber(mm)}`
-      if (draft.name.trim() === '' || /^面\s*\d+(?:\.\d+)?$/.test(draft.name.trim())) {
+      const auto = t('workbench.auto.3b59a7d9eb', { p0: formatNumber(mm) })
+      if (draft.name.trim() === '' || isSurfaceSectionAutoName(draft.name)) {
         draft.name = auto
         nameInput.setValue(auto)
       }
@@ -1526,6 +1545,12 @@ export function openSectionDialog(api, options = {}) {
   })
   templateSelect.element.addEventListener('change', () => {
     draft = draftWithTemplate(draft, templateSelect.value)
+    if (currentId === null) {
+      fillSectionDefaultMaterials(
+        draft,
+        Array.isArray(snapshot?.materials) ? snapshot.materials : [],
+      )
+    }
     dirty = true
     renderParts()
     refresh()
@@ -1555,7 +1580,7 @@ export function openSectionDialog(api, options = {}) {
   /** 体块 / 索的材料下拉：空值有占位项；引用不存在的材料时显式标出。 */
   function materialSelectionOptions(withKind) {
     const materials = materialsOfSnapshot()
-    const options = [{ value: '', label: '请选择材料…' }]
+    const options = [{ value: '', label: t('workbench.auto.f0381791dd') }]
     for (const material of materials) {
       options.push({
         value: material.id,
@@ -1566,7 +1591,7 @@ export function openSectionDialog(api, options = {}) {
     }
     const current = typeof draft.materialId === 'string' ? draft.materialId : ''
     if (current !== '' && !materials.some((material) => String(material.id) === current)) {
-      options.push({ value: current, label: `已缺失（#${current}）` })
+      options.push({ value: current, label: t('workbench.auto.b20b046f79', { p0: current }) })
     }
     return options
   }
@@ -1669,8 +1694,8 @@ export function openSectionDialog(api, options = {}) {
     const layers = Math.round(parseNumberText(draftPart?.fields?.layers ?? ''))
     const bars = Math.round(parseNumberText(draftPart?.fields?.barCount ?? ''))
     return Number.isFinite(layers) && layers > 0 && Number.isFinite(bars) && bars > 0
-      ? `共 ${String(layers * bars)} 根（${String(layers)} 层 × 每层 ${String(bars)} 根），positions 自动生成。`
-      : '填写层数 / 每层根数 / 直径 / 保护层后自动生成钢筋位置。'
+      ? t('workbench.auto.776870d12e', { p0: String(layers * bars), p1: String(layers), p2: String(bars) })
+      : t('workbench.auto.07ea27ff23')
   }
 
   function renderParts() {
@@ -1692,11 +1717,11 @@ export function openSectionDialog(api, options = {}) {
       partControls.push({ select: materialSelect, fields: new Map() })
       partsHost.append(
         kit.field({
-          label: '材料',
+          label: t('workbench.auto.c4da5b3b9d'),
           control: materialSelect,
           row: true,
           labelWidth: SECTION_LABEL_WIDTH,
-          help: '体块截面只有材料引用：E / ν / density 全部来自这块材料，没有 A/Iv/Iw。',
+          help: t('workbench.auto.9da08b9aff'),
         }).element,
       )
       return
@@ -1717,11 +1742,11 @@ export function openSectionDialog(api, options = {}) {
       partControls.push({ select: materialSelect, fields: new Map() })
       partsHost.append(
         kit.field({
-          label: '材料',
+          label: t('workbench.auto.c4da5b3b9d'),
           control: materialSelect,
           row: true,
           labelWidth: SECTION_LABEL_WIDTH,
-          help: '索的 E / density 全部来自这块材料；截面本身只有面积 A（无 I / J）。',
+          help: t('workbench.auto.def9e672e8'),
         }).element,
       )
       return
@@ -1739,11 +1764,11 @@ export function openSectionDialog(api, options = {}) {
         refresh()
       })
       const row = kit.field({
-        label: '材料',
+        label: t('workbench.auto.c4da5b3b9d'),
         control: materialSelect,
         row: true,
         labelWidth: SECTION_LABEL_WIDTH,
-        help: '面截面的 part 用这块材料；构件不再另选材料。',
+        help: t('workbench.auto.03c4fbe3d5'),
       })
       partControls.push({ select: materialSelect, fields: new Map() })
       partsHost.append(row.element)
@@ -1782,14 +1807,14 @@ export function openSectionDialog(api, options = {}) {
       let bottomLinkedControl
       const nodes = [
         kit.field({
-          label: '材料',
+          label: t('workbench.auto.c4da5b3b9d'),
           control: materialSelect,
           row: true,
           labelWidth: SECTION_LABEL_WIDTH,
           help:
             role === null
-              ? `角色按材料种类自动判断（${MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ')}）。`
-              : `这个 part 的 role = ${role}（${PART_ROLE_LABELS[role] ?? role}），只列出兼容的材料。`,
+              ? t('workbench.auto.a9eb96ce8b', { p0: MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ') })
+              : t('workbench.auto.0fc9fafe42', { p0: role, p1: PART_ROLE_LABELS[role] ?? role }),
         }).element,
       ]
       for (const field of partFieldsOfShape(descriptor.shape)) {
@@ -1803,7 +1828,7 @@ export function openSectionDialog(api, options = {}) {
         if (field.key === 'bottomFlangeWidth' && descriptor.shape === 'I') {
           bottomLinkedControl = kit.checkbox({
             className: `defs-part-${String(index)}-bottom-linked`,
-            label: '下翼缘与上翼缘相同（联动）',
+            label: t('workbench.auto.68ccdc3c21'),
             checked: draftPart.bottomLinked !== false,
             onChange: (checked) => {
               const nextFields = { ...(draft.parts[index].fields ?? {}) }
@@ -1827,11 +1852,11 @@ export function openSectionDialog(api, options = {}) {
           })
           nodes.push(
             kit.field({
-              label: '翼缘联动',
+              label: t('workbench.auto.d0a359986d'),
               control: bottomLinkedControl,
               row: true,
               labelWidth: SECTION_LABEL_WIDTH,
-              help: '勾选时下翼缘宽 / 厚自动等于上翼缘；取消后可分别输入（v10 腹板净高 = h − 上翼缘厚 − 下翼缘厚）。',
+              help: t('workbench.auto.90279d0e11'),
             }).element,
           )
         }
@@ -1906,12 +1931,12 @@ export function openSectionDialog(api, options = {}) {
           help:
             descriptor.shape === 'rebar-layer'
               ? field.key === 'cover'
-                ? '保护层从混凝土边缘量到最外排钢筋表面；层数 × 每层根数沿内缩矩形网格自动布置。'
+                ? t('workbench.auto.654a69c5e9')
                 : field.key === 'layers'
-                  ? '层数 ≥ 2（上下排钢筋）；「－ / ＋」即删 / 加一层，positions 自动重算。'
+                  ? t('workbench.auto.8175dbc585')
                   : field.key === 'barCount'
-                    ? '每层根数；层数 × 每层根数 = 总根数（positions.length = barCount）。'
-                    : '纵筋直径；截面面积与惯性矩按每根钢筋的圆截面累加。'
+                    ? t('workbench.auto.3d67031ef2')
+                    : t('workbench.auto.4c9e29c6a0')
               : undefined,
         })
         nodes.push(fieldHandle.element)
@@ -1954,20 +1979,20 @@ export function openSectionDialog(api, options = {}) {
         }
         nodes.push(
           kit.field({
-            label: '偏置 y',
+            label: t('workbench.auto.e4d7f11ae3'),
             control: offsetY,
             unit: 'm',
             row: true,
             labelWidth: SECTION_LABEL_WIDTH,
-            help: '型钢形心相对混凝土形心的横向偏置（m，可正可负）；0 = 形心重合。',
+            help: t('workbench.auto.b2966e5e66'),
           }).element,
           kit.field({
-            label: '偏置 z',
+            label: t('workbench.auto.b4f816a945'),
             control: offsetZ,
             unit: 'm',
             row: true,
             labelWidth: SECTION_LABEL_WIDTH,
-            help: '型钢形心相对混凝土形心的竖向偏置（m，可正可负）；0 = 形心重合。',
+            help: t('workbench.auto.bbed694d4b'),
           }).element,
         )
       }
@@ -1975,7 +2000,7 @@ export function openSectionDialog(api, options = {}) {
         nodes.push(
           kit.note(
             'defs-part-no-material',
-            `没有可用于 role=${role ?? 'part'} 的材料；请先在「定义 → 材料」新建（种类要匹配）。`,
+            t('workbench.auto.dc63f37908', { p0: role ?? 'part' }),
             'error',
           ),
         )
@@ -2062,12 +2087,12 @@ export function openSectionDialog(api, options = {}) {
   function renderPreview(preview) {
     setFormSectionVisible(outlineBox, !solidMode && !cableMode)
     previewTitle.textContent = solidMode
-      ? '体块截面'
+      ? t('workbench.auto.b02244fe6a')
       : cableMode
-        ? '索截面（材料 + 面积）'
+        ? t('workbench.auto.1947fc51cc')
         : surfaceMode
-          ? '面截面（只认厚度）'
-          : '特性预览（parts 换算截面）'
+          ? t('workbench.auto.a27696b729')
+          : t('workbench.auto.9335dea26e')
     if (!solidMode && !cableMode) renderOutline()
     previewBody.replaceChildren()
     previewError.hidden = true
@@ -2083,7 +2108,7 @@ export function openSectionDialog(api, options = {}) {
       return
     }
     previewError.hidden = false
-    previewError.textContent = preview?.message ?? '参数不完整，无法计算截面特性。'
+    previewError.textContent = preview?.message ?? t('workbench.auto.448d4e80d5')
   }
 
   function updateUsage() {
@@ -2092,10 +2117,10 @@ export function openSectionDialog(api, options = {}) {
       return
     }
     if (currentId === null) {
-      usageText.textContent = draft.name.trim() === '' ? '' : '新定义：保存后才会被构件引用。'
+      usageText.textContent = draft.name.trim() === '' ? '' : t('workbench.auto.cb00f20387')
       return
     }
-    usageText.textContent = `被 ${usageCount(snapshot.usage, usageKind, currentId)} 根构件引用。`
+    usageText.textContent = t('workbench.auto.2d9b7fe933', { p0: usageCount(snapshot.usage, usageKind, currentId) })
   }
 
   function renderForm() {
@@ -2108,7 +2133,7 @@ export function openSectionDialog(api, options = {}) {
     // 参考材料下拉：留空 = 默认混凝土；其余按材料清单列（不按 role 过滤——
     // 参考材料只需要一个 E，明细见组合元数据说明）。
     compositeReference.setOptions([
-      { value: '', label: '默认（混凝土 part 的材料）' },
+      { value: '', label: t('workbench.auto.143cea39d5') },
       ...materialsOfSnapshot().map((material) => ({
         value: String(material.id),
         label: `${String(material.name ?? material.id)}（${materialKindLabel(material.kind)}）`,
@@ -2160,13 +2185,13 @@ export function openSectionDialog(api, options = {}) {
     } catch (error) {
       result = { ok: false, error: { code: 'read-failed', message: messageOf(error) } }
     }
-    if (closed) return { ok: false, message: '对话框已关闭' }
+    if (closed) return { ok: false, message: t('workbench.auto.a9bc5b5dcd') }
     if (!result?.ok) {
-      const message = result?.error?.message ?? '未知原因'
+      const message = result?.error?.message ?? t('workbench.auto.e6d32643a8')
       frame.listNode.replaceChildren(
-        kit.note('defs-list-error', `读取定义失败：${message}`, 'error'),
+        kit.note('defs-list-error', t('workbench.auto.1552353b21', { p0: message }), 'error'),
       )
-      frame.footerError.textContent = `读取定义失败：${message}`
+      frame.footerError.textContent = t('workbench.auto.1552353b21', { p0: message })
       return { ok: false, message }
     }
     snapshot = result.definitions
@@ -2182,7 +2207,10 @@ export function openSectionDialog(api, options = {}) {
       selectSection(sections[0].id)
     } else {
       currentId = null
-      draft = blankSectionDraft(category)
+      draft = newSectionDraft(category, {
+        materials: Array.isArray(snapshot?.materials) ? snapshot.materials : [],
+        existingNames: [],
+      })
       dirty = false
       renderForm()
     }
@@ -2198,7 +2226,9 @@ export function openSectionDialog(api, options = {}) {
     }
     if (closed || saving) return
     if (!result?.ok) {
-      frame.footerError.textContent = `读取定义失败：${result?.error?.message ?? '未知原因'}`
+      frame.footerError.textContent = t('workbench.defs.read-failed', {
+        message: result?.error?.message ?? t('workbench.defs.unknown-reason'),
+      })
       return
     }
     snapshot = result.definitions
@@ -2232,8 +2262,7 @@ export function openSectionDialog(api, options = {}) {
         if (typeof source.saveSolidSection !== 'function') {
           saving = false
           frame.footerError.textContent =
-            '当前宿主没有提供体块截面编辑接口（缺 /api/struct/definitions/solid-section）。' +
-            '体块截面只有材料引用，请先在宿主桥接 saveSolidSection 后再保存。'
+            t('workbench.defs.solid-section-unavailable') + t('workbench.auto.ceb8dba036')
           refresh()
           return false
         }
@@ -2246,7 +2275,7 @@ export function openSectionDialog(api, options = {}) {
     }
     if (!result?.ok) {
       saving = false
-      frame.footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.2884b41fca')
       refresh()
       return false
     }
@@ -2260,13 +2289,13 @@ export function openSectionDialog(api, options = {}) {
     }
     saving = false
     if (!loaded.ok) {
-      frame.footerError.textContent = `已保存，但读取定义失败：${loaded.message}`
+      frame.footerError.textContent = t('workbench.auto.e174713527', { p0: loaded.message })
       refresh()
       return false
     }
     frame.footerError.textContent = ''
     refresh()
-    api.setStatus?.(`已保存截面 ${draft.name || `#${result.id}`}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.9ea325a399', { p0: draft.name || `#${result.id}` }))
     if (closeAfter) frame.handle.close()
     return true
   }
@@ -2276,10 +2305,10 @@ export function openSectionDialog(api, options = {}) {
     const name = draft.name || `#${currentId}`
     if (
       frame.confirm !== undefined &&
-      (await frame.confirm(`确定删除截面「${name}」？`, {
-        title: '删除截面',
-        detail: '被构件引用时服务端会拒绝并说明引用位置；可以用撤销恢复。',
-        confirmLabel: '删除',
+      (await frame.confirm(t('workbench.auto.a1260caeac', { p0: name }), {
+        title: t('workbench.auto.73651d3ab0'),
+        detail: t('workbench.auto.bfa808c6cc'),
+        confirmLabel: t('workbench.auto.8b640daf84'),
         tone: 'danger',
       })) !== true
     ) {
@@ -2300,7 +2329,7 @@ export function openSectionDialog(api, options = {}) {
     }
     if (!result?.ok) {
       saving = false
-      frame.footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.14a763979b')
       refresh()
       return
     }
@@ -2313,38 +2342,38 @@ export function openSectionDialog(api, options = {}) {
     }
     saving = false
     if (!loaded.ok) {
-      frame.footerError.textContent = `已删除，但读取定义失败：${loaded.message}`
+      frame.footerError.textContent = t('workbench.auto.f658d7ac63', { p0: loaded.message })
       refresh()
       return
     }
     frame.footerError.textContent = ''
     refresh()
-    api.setStatus?.(`已删除截面 ${name}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.a9e18759a0', { p0: name }))
   }
 
   async function openLibraryPicker() {
     if (saving) return
     if (!canImportFromLibrary) {
-      frame.footerError.textContent = '当前截面类别不支持从库导入。'
+      frame.footerError.textContent = t('workbench.auto.8e9a49caad')
       return
     }
     importArea.replaceChildren()
     frame.footerError.textContent = ''
     if (typeof source.importDefinition !== 'function' || typeof source.libraries !== 'function') {
       frame.footerError.textContent =
-        '当前宿主没有提供库接口（缺 libraries / importDefinition），无法从库导入。'
+        t('workbench.auto.745c005480')
       return
     }
     const libraries = await source.libraries()
     if (!libraries?.ok) {
-      frame.footerError.textContent = libraries?.error?.message ?? '读取库清单失败。'
+      frame.footerError.textContent = libraries?.error?.message ?? t('workbench.auto.56d7246b91')
       return
     }
     const choices = libraryChoices(libraries.libraries, 'section')
     if (choices.length === 0) {
       api.notify?.(
-        '当前 profile 没有装配可用的截面库插件（如 @building-in-one/bio-plugin-library-cn），' +
-          '所以「从库导入」没有条目可选。',
+        t('workbench.auto.41902b7efe') +
+          t('workbench.auto.28b79cd3dd'),
         'info',
       )
       return
@@ -2355,7 +2384,7 @@ export function openSectionDialog(api, options = {}) {
       value: choices[0].value,
     })
     const confirmImport = kit.button({
-      label: '导入',
+      label: t('workbench.auto.ecc0279e06'),
       className: 'defs-import-confirm',
       size: 'sm',
       variant: 'primary',
@@ -2390,7 +2419,7 @@ export function openSectionDialog(api, options = {}) {
     }
     if (!result?.ok) {
       saving = false
-      frame.footerError.textContent = result?.error?.message ?? '导入失败，但服务端没有给出原因。'
+      frame.footerError.textContent = result?.error?.message ?? t('workbench.auto.01a36a9db7')
       refresh()
       return
     }
@@ -2402,19 +2431,19 @@ export function openSectionDialog(api, options = {}) {
     }
     saving = false
     if (!loaded.ok) {
-      frame.footerError.textContent = `已导入，但读取定义失败：${loaded.message}`
+      frame.footerError.textContent = t('workbench.auto.68fa7f1921', { p0: loaded.message })
       refresh()
       return
     }
     frame.footerError.textContent = ''
     refresh()
-    api.setStatus?.(`已从库导入截面 #${result.id}（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.ce9cacf740', { p0: result.id }))
   }
 
   /* ── 初始化 ───────────────────────────────────────────── */
 
   renderForm()
-  frame.listNode.append(kit.note('defs-list-loading', '正在读取定义…', 'muted'))
+  frame.listNode.append(kit.note('defs-list-loading', t('workbench.auto.0efda1de53'), 'muted'))
 
   disposeDocumentChanged = onDocumentChanged(source, () => {
     if (closed || saving) return
@@ -2428,7 +2457,11 @@ export function openSectionDialog(api, options = {}) {
       try {
         await prepareSectionShapes(options.shapes ?? loadSectionShapesFromVendor)
       } catch (error) {
-        if (!closed) frame.footerError.textContent = `截面形状注册表不可用：${messageOf(error)}`
+        if (!closed) {
+          frame.footerError.textContent = t('workbench.defs.shape-registry-unavailable', {
+            message: messageOf(error),
+          })
+        }
       }
       if (closed) return
     }
@@ -2442,9 +2475,9 @@ export function openSectionDialog(api, options = {}) {
     } catch (error) {
       if (closed) return
       const message = messageOf(error)
-      frame.footerError.textContent = `读取定义失败：${message}`
+      frame.footerError.textContent = t('workbench.auto.1552353b21', { p0: message })
       frame.listNode.replaceChildren(
-        kit.note('defs-list-error', `读取定义失败：${message}`, 'error'),
+        kit.note('defs-list-error', t('workbench.auto.1552353b21', { p0: message }), 'error'),
       )
     }
   })()

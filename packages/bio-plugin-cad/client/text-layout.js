@@ -15,6 +15,7 @@
  * 字体：浏览器缺字体时由 `fontStackOf` 的通用族兜底；本模块不伪造 SHX 字形。
  */
 import { DEFAULT_TEXT_HEIGHT, findTextStyle } from './styles.js'
+import { t } from './i18n.js'
 
 /** TEXT 的水平对齐（DXF 组码 72）。 */
 export const TEXT_HALIGN = Object.freeze(['left', 'center', 'right', 'aligned', 'middle', 'fit'])
@@ -28,15 +29,15 @@ export const TEXT_VALIGN = Object.freeze(['baseline', 'bottom', 'middle', 'top']
  * 只用于文档/属性面板显示；真正定位由 `attachment = (row, col)` 直接算。
  */
 export const MTEXT_ATTACHMENT_LABELS = Object.freeze([
-  '左上',
-  '中上',
-  '右上',
-  '左中',
-  '正中',
-  '右中',
-  '左下',
-  '中下',
-  '右下',
+  t("cad.properties.upper-left"),
+  t("cad.properties.upper-middle"),
+  t("cad.properties.upper-right"),
+  t("cad.properties.middle-left"),
+  t("cad.properties.middle-3"),
+  t("cad.properties.middle-right"),
+  t("cad.properties.lower-left"),
+  t("cad.properties.middle-to-lower"),
+  t("cad.properties.lower-right"),
 ])
 
 function finite(value, fallback) {

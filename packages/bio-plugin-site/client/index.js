@@ -38,6 +38,7 @@
  * 面板共用同一个 `site-session`，所以 AI 写完后已打开的面板会立刻看到新值。
  */
 
+import { t } from './i18n.js'
 import {
   SITE_CONTEXT_SERVICE_ID,
   SITE_ROLES,
@@ -111,19 +112,19 @@ export { SITE_PANEL_ID, SITE_SCENE_PROVIDER_ID, SITE_TOOL_NAMES }
 /** 「场地」页签描述；`order: 92` 是 ADR-0065 §3 的产品位次。 */
 export const SITE_TAB = Object.freeze({
   id: 'site',
-  title: () => '场地',
+  title: () => t("site.site"),
   order: 92,
   empty: {
-    title: () => '暂无可用场地命令',
-    hint: () => '当前宿主没有功能区命令 API；场地参数面板仍可打开。',
+    title: () => t("site.no-site-commands-available"),
+    hint: () => t("site.this-host-has-no-ribbon-command-api-the-site"),
   },
 })
 
 /** 功能区分组（稳定 id；标题是函数，便于将来接 i18n）。 */
 export const SITE_GROUPS = Object.freeze({
-  location: Object.freeze({ id: 'site-location', label: () => '定位与朝向' }),
-  boundary: Object.freeze({ id: 'site-redline', label: () => '红线与退距' }),
-  envelope: Object.freeze({ id: 'site-envelope', label: () => '控高' }),
+  location: Object.freeze({ id: 'site-location', label: () => t("site.location-and-orientation") }),
+  boundary: Object.freeze({ id: 'site-redline', label: () => t("site.boundary-and-setbacks") }),
+  envelope: Object.freeze({ id: 'site-envelope', label: () => t("site.height-limit") }),
 })
 
 /** 命令 id（验收/测试按它取按钮）。 */
@@ -159,7 +160,7 @@ const plugin = {
           api.shell.openPanel(SITE_PANEL_ID)
         } catch (error) {
           notify(
-            `打开场地面板失败：${error instanceof Error ? error.message : String(error)}`,
+            t("site.failed-to-open-the-site-panel-0", { 0: error instanceof Error ? error.message : String(error) }),
             'warn',
           )
         }
@@ -171,7 +172,7 @@ const plugin = {
       typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null
     if (fetchImpl === null) {
       notify(
-        '当前运行环境没有 fetch：场地插件无法读写文档级 SiteContext，面板与命令未注册。',
+        t("site.this-environment-has-no-fetch-the-site-plugin"),
         'error',
       )
       return () => {}
@@ -190,8 +191,8 @@ const plugin = {
     if (!canProvideService) {
       // 旧宿主：面板/命令仍然可用，但其它插件（日照/指标）收不到场地上下文。
       notify(
-        '宿主没有 api.services（旧宿主）：场地插件无法发布 SiteContext 只读服务；' +
-          '面板与命令仍可使用，但日照/指标等订阅方拿不到场地基准。',
+        t("site.the-host-has-no-api-services-old-host-the-site") +
+          t("site.the-panel-and-commands-still-work-but-sunlight"),
         'warn',
       )
     }
@@ -209,12 +210,12 @@ const plugin = {
       disposers.push(viewport.registerSceneProvider(provider))
     } else if (viewport === null) {
       notify(
-        '宿主没有 api.viewport：控高包络、超界高亮与退界线不会出现在视口里；场地参数仍可写回文档。',
+        t("site.the-host-has-no-api-viewport-the-height"),
         'warn',
       )
     } else {
       notify(
-        'api.viewport 没有 registerSceneProvider：控高包络与超界高亮不会出现在视口里。',
+        t("site.api-viewport-has-no-registersceneprovider-the"),
         'warn',
       )
     }
@@ -235,7 +236,7 @@ const plugin = {
         ),
       )
     } else {
-      notify('宿主没有 api.registerPanel（旧宿主）：「场地参数」面板未注册。', 'warn')
+      notify(t("site.the-host-has-no-api-registerpanel-old-host-the"), 'warn')
     }
 
     /* ── AI 客户端工具（M2）───────────────────────────────────── */
@@ -252,7 +253,7 @@ const plugin = {
       for (const tool of tools) disposers.push(api.tools.register(tool))
     } else {
       console.warn(
-        '[bio-plugin-site] 宿主没有 api.tools（旧宿主），site.* AI 工具未注册；面板与命令不受影响。',
+        t('site.bio-plugin-site-the-host-has-no-api-tools-old'),
       )
     }
 
@@ -271,7 +272,7 @@ const plugin = {
       disposers.push(api.registerRibbonTab(SITE_TAB))
     } else {
       notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「场地」页签未注册；场地参数面板仍可用。',
+        t("site.the-host-has-no-api-registerribbontab-old-host"),
         'warn',
       )
     }
@@ -288,8 +289,8 @@ const plugin = {
         tab: SITE_TAB.id,
         group: SITE_GROUPS.location.id,
         groupLabel: SITE_GROUPS.location.label,
-        title: () => '场地参数',
-        hint: '打开场地参数面板：城市库、经纬度、海拔与真北罗盘',
+        title: () => t("site.site-parameters"),
+        hint: t("site.open-the-site-parameters-panel-city-presets"),
         icon: ICON_LOCATE,
         order: 10,
         size: 'small',
@@ -300,8 +301,8 @@ const plugin = {
         tab: SITE_TAB.id,
         group: SITE_GROUPS.boundary.id,
         groupLabel: SITE_GROUPS.boundary.label,
-        title: () => '绑红线',
-        hint: '在面板里选一条文档闭合曲线作为用地红线，并显示净用地面积',
+        title: () => t("site.bind-boundary"),
+        hint: t("site.choose-a-closed-curve-in-the-document-as-the"),
         icon: ICON_BOUNDARY,
         order: 20,
         size: 'small',
@@ -312,8 +313,8 @@ const plugin = {
         tab: SITE_TAB.id,
         group: SITE_GROUPS.boundary.id,
         groupLabel: SITE_GROUPS.boundary.label,
-        title: () => '生成退界线',
-        hint: '按默认退距或逐边退距把红线向内偏移，生成退界控制线（自交/尖角有校验）',
+        title: () => t("site.generate-setback-line"),
+        hint: t("site.offset-the-boundary-inward-by-the-default-or"),
         icon: ICON_SETBACK,
         order: 30,
         size: 'small',
@@ -326,9 +327,9 @@ const plugin = {
         groupLabel: SITE_GROUPS.envelope.label,
         title: () => {
           const on = state.get().envelopeVisible === true
-          return `控高包络：${on ? '开' : '关'}`
+          return t("site.height-envelope-0", { 0: on ? t('site.on') : t('site.off') })
         },
-        hint: '显示/隐藏控高包络半透明参考体（需要红线与规划控高）',
+        hint: t("site.show-hide-the-translucent-height-envelope"),
         icon: ICON_ENVELOPE,
         order: 40,
         size: 'small',
@@ -339,7 +340,7 @@ const plugin = {
           if (next) {
             const context = state.get().context
             if (!Number.isFinite(context?.constraints?.maxHeight)) {
-              notify('包络需要规划控高：在「控高与包络」里填写控高（mm）并回车。', 'warn')
+              notify(t("site.the-envelope-needs-a-planned-height-limit-enter-2"), 'warn')
             }
             openPanel()
           }
@@ -351,15 +352,15 @@ const plugin = {
         tab: SITE_TAB.id,
         group: SITE_GROUPS.location.id,
         groupLabel: SITE_GROUPS.location.label,
-        title: () => '场地摘要',
-        hint: '只读：城市/经纬度/真北/用地面积/控高/超界体块',
+        title: () => t("site.site-summary"),
+        hint: t("site.read-only-city-latitude-longitude-true-north"),
         icon: ICON_REPORT,
         order: 50,
         size: 'small',
         run: () => {
           const summary = describeSiteState(state.get())
           if (summary.ok !== true) {
-            notify(summary.reason ?? '还没有场地上下文', 'warn')
+            notify(summary.reason ?? t("site.no-site-context-yet"), 'warn')
             return
           }
           if (typeof api.setStatus === 'function') api.setStatus(summary.lines[0] ?? '')
@@ -372,7 +373,7 @@ const plugin = {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
     } else {
       notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：五条场地命令未注册；面板仍可用。',
+        t("site.the-host-has-no-api-registerribboncommand-old"),
         'warn',
       )
     }
@@ -384,7 +385,7 @@ const plugin = {
       },
       subscribe(listener) {
         if (typeof listener !== 'function') {
-          throw new TypeError('site.context.v1 subscribe(listener) 需要函数')
+          throw new TypeError(t("site.site-context-v1-subscribe-listener-needs-a"))
         }
         let closed = false
         const deliver = (value) => {
@@ -413,9 +414,7 @@ const plugin = {
       } catch (error) {
         // 同 id 被别的插件占用 / 服务注册表坏了：如实告警，不假装已发布。
         notify(
-          `场地插件发布 ${SITE_CONTEXT_SERVICE_ID} 失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('site.the-site-plugin-failed-to-publish-0-1', { 0: SITE_CONTEXT_SERVICE_ID, 1: error instanceof Error ? error.message : String(error) }),
           'error',
         )
       }

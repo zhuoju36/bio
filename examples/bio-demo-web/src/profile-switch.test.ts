@@ -84,7 +84,6 @@ const STRUCT_REPORT = report([
   'bio-plugin-aluminum-design',
   'bio-plugin-timber-design',
   'bio-plugin-struct-drawings',
-  'bio-plugin-struct-material-takeoff',
   'bio-plugin-struct-quantity-takeoff',
   'bio-plugin-files',
 ])
@@ -641,7 +640,6 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
     'bio-plugin-aluminum-design',
     'bio-plugin-timber-design',
     'bio-plugin-struct-drawings',
-    'bio-plugin-struct-material-takeoff',
     'bio-plugin-struct-quantity-takeoff',
     'bio-plugin-files',
   ])
@@ -1127,7 +1125,6 @@ test('切换专业按目标 profile 的插件开关过滤：切回被禁用插�
       'bio-plugin-aluminum-design',
       'bio-plugin-timber-design',
       'bio-plugin-struct-drawings',
-      'bio-plugin-struct-material-takeoff',
       'bio-plugin-struct-quantity-takeoff',
       'bio-plugin-files',
     ],

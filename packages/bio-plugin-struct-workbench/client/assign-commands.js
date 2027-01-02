@@ -1,9 +1,11 @@
 /**
- * P349：对象页签（节点 / 框架 / 面 / 体块 / 连接）的**指定命令**。
+ * P349：对象页签（节点 / 框架 / 面 / 体块）的**指定命令**。
  *
- * 这些命令原来集中在「指定」（assign）页的五组里。P349 把「指定」页拆成五个
+ * 这些命令原来集中在「指定」（assign）页的五组里。P349 把「指定」页拆成多个
  * 对象页签：每组命令保持自己的稳定 id、组标题、可用性、选择过滤、run 与图标，
- * 只改 `tab` 与同页内 `order`（面 30–33，体块 40–41，连接 50）。
+ * 只改 `tab` 与同页内 `order`（面 30–33，体块 40–41）。
+ * v10 的连接只能引用连接属性库，不再提供「指定连接刚度」命令，也不保留
+ * 「指定」命令里空的 links 分组。
  *
  * P14：框架 / 面的「指定截面」并入「指定」组并排第一、放大（见 `groupFor`
  * 与 `add`）；「截面」组只剩框架 / 面截面定义。
@@ -33,7 +35,6 @@ import { ASSIGN_GROUP_ORDER } from './object-tab-order.js'
 import {
   openFrameSectionAssignDialog,
   openFrameTaperAssignDialog,
-  openLinkStiffnessAssignDialog,
   openSolidSectionAssignDialog,
   openCableSectionAssignDialog,
   openCablePrestrainAssignDialog,
@@ -54,13 +55,13 @@ import {
 } from './assign-dialogs.js'
 import { guardDialogEntry } from './lock-rules.js'
 import { blockedNotice, blockedSolvingNotice, guardModelEdit } from './model-lock.js'
-import { documentNodesOf, membersById } from './nodes.js'
+import { documentNodesOf } from './nodes.js'
 import { idListKey } from './selection-key.js'
 
 /**
  * 对象页签 id（P349）：与 `bio-ui` 的 `PLATFORM_RIBBON_TABS` 一一对应。
  *
- * 用复数 `frames` / `surfaces` / `solids` / `links` 是为了不与 CAD 插件的
+ * 用复数 `frames` / `surfaces` / `solids` 是为了不与 CAD 插件的
  * `surface` / `solid` 页签 id 冲突（同一个 shell 可能同时装配两套插件）。
  */
 export const OBJECT_TABS = Object.freeze({
@@ -68,11 +69,10 @@ export const OBJECT_TABS = Object.freeze({
   frames: 'frames',
   surfaces: 'surfaces',
   solids: 'solids',
-  links: 'links',
 })
 
 /**
- * 组顺序：节点 → 框架 → 面 → 体块 → 连接（按对象由点到体）。
+ * 组顺序：节点 → 框架 → 面 → 体块（按对象由点到体）。
  *
  * 每个组现在独占一个页签，`order` 只用于命令在页签内的先后；组 id（`assign.*`）
  * 保持稳定，避免切语言/改布局时把命令拆错组。
@@ -86,7 +86,6 @@ const GROUPS = Object.freeze({
   frames: { id: 'assign.frames', tab: OBJECT_TABS.frames, order: ASSIGN_GROUP_ORDER },
   surfaces: { id: 'assign.surfaces', tab: OBJECT_TABS.surfaces, order: ASSIGN_GROUP_ORDER },
   solids: { id: 'assign.solids', tab: OBJECT_TABS.solids, order: 40 },
-  links: { id: 'assign.links', tab: OBJECT_TABS.links, order: 50 },
 })
 
 function groupLabelOf(group) {
@@ -193,12 +192,8 @@ export function assignSelectionOf(store) {
     }
   }
   const members = Array.isArray(document?.members) ? document.members : []
-  // v7 把 Link 并入 `members`（`kind: 'link'`）；编辑端点仍按同一 id 工作。
-  const selectedLink =
-    selection?.kind === 'link' ? membersById(document).get(Number(selection.id)) : undefined
-  const link = selectedLink?.kind === 'link' ? selectedLink : undefined
   /**
-   * 结点列表按需计算，**按文档身份缓存**：构件 / 连接命令与 ribbon 的每次
+   * 结点列表按需计算，**按文档身份缓存**：构件命令与 ribbon 的每次
    * refresh 都会问节点列表；v7 直接取 `document.joints`（`documentNodesOf` 只
    * 补反向引用），同一份文档只建一次索引。
    */
@@ -252,7 +247,6 @@ export function assignSelectionOf(store) {
     get nodes() {
       return nodesOf()
     },
-    link,
   }
   if (selectionSetIsObject) {
     assignSelectionCache.set(selectionSet, {
@@ -316,8 +310,6 @@ export function assignDisabledReason(store, kind, options = {}) {
     if (selection.selectedNodes().length !== 1) {
       return t('workbench.assign.disabled.node-coordinate-missing')
     }
-  } else if (kind === 'link') {
-    if (selection.link === undefined) return t('workbench.assign.disabled.link')
   }
   if (solving) return blockedSolvingNotice(EDIT_ACTION)
   // 设置 / 指定类对话框允许在锁定态打开查看；只有会立即写文档的即时动作
@@ -394,10 +386,6 @@ export function createAssignCommands({ api, source, store }) {
     }
     if (kind === 'node-coordinate') {
       open({ ...options, node: selection.selectedNodes()[0] })
-      return
-    }
-    if (kind === 'link') {
-      open({ ...options, link: selection.link })
       return
     }
     context?.notify?.(t('workbench.assign.unknown-kind'), 'info')
@@ -675,18 +663,6 @@ export function createAssignCommands({ api, source, store }) {
     open: (options) => {
       void openSolidAnalysisHint(api, options)
     },
-  })
-
-  /* ── 连接 ─────────────────────────────────────────────────────── */
-  add({
-    id: 'struct.assign.link-stiffness',
-    titleKey: 'workbench.assign.command.link-stiffness',
-    group: GROUPS.links,
-    groupKey: 'links',
-    order: 50,
-    icon: ASSIGN_ICONS.linkStiffness,
-    kind: 'link',
-    open: (options) => openLinkStiffnessAssignDialog(api, options),
   })
 
   /**

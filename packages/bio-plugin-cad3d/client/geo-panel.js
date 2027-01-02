@@ -43,6 +43,7 @@ import {
   objectUserDataModel,
   userDataSizeText,
 } from './geo-userdata.js'
+import { subscribeLocale, t } from './i18n.js'
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
 function isGeneratedSurfaceKind(kind) {
@@ -488,14 +489,14 @@ function setText(element, text) {
  */
 function surfaceAreaText(summary) {
   if (Number.isFinite(summary.area)) return formatArea(summary.area)
-  if (summary.surfaceStatus === 'loading') return '未就绪（加载中…）'
-  return '未就绪'
+  if (summary.surfaceStatus === 'loading') return t('cad3d.panel.not-ready-loading')
+  return t('cad3d.panel.not-ready')
 }
 
 function appendProps(doc, root, summary, options = {}) {
   const title = doc.createElement('p')
   title.className = 'bio-geo-props-title'
-  setText(title, '选中对象')
+  setText(title, t('cad3d.panel.selected-object'))
   root.append(title)
 
   const list = doc.createElement('dl')
@@ -530,146 +531,146 @@ function appendProps(doc, root, summary, options = {}) {
   }
 
   add('ID', summary.id)
-  add('类型', summary.kindLabel)
-  add('名称', summary.name === '' ? '—' : summary.name)
-  add('图层', summary.layerName === '' ? '—' : summary.layerName)
+  add(t('cad3d.panel.type'), summary.kindLabel)
+  add(t('cad3d.panel.name'), summary.name === '' ? '—' : summary.name)
+  add(t('cad3d.panel.layer'), summary.layerName === '' ? '—' : summary.layerName)
   // 用户编组（P212）：空串是“无组”，显式显示「—」而不是藏起整行。
-  add('组', typeof summary.group === 'string' && summary.group !== '' ? summary.group : '—')
-  add('可见', summary.visible ? '是' : '否')
-  add('锁定', summary.locked ? '是' : '否')
+  add(t('cad3d.panel.group'), typeof summary.group === 'string' && summary.group !== '' ? summary.group : '—')
+  add(t('cad3d.panel.visible'), summary.visible ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
+  add(t('cad3d.panel.locked'), summary.locked ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
 
   if (summary.kind === 'block-definition') {
     // 定义只在浏览器/属性面板里出现，不占模型空间：给“它是库”而不是一排「—」。
-    add('块名', summary.blockName === '' ? '—' : summary.blockName)
-    add('定义 ID', summary.id)
-    add('局部对象', `${summary.definitionObjectCount ?? 0} 个`)
-    add('实例数', `${summary.instanceCount ?? 0} 个`)
-    add('嵌套', summary.nested === true ? '是（内含块实例）' : '否')
-    add('嵌套深度', `${summary.nestingDepth ?? 0} 层（向下；0 = 平块）`)
+    add(t('cad3d.panel.block-name'), summary.blockName === '' ? '—' : summary.blockName)
+    add(t('cad3d.panel.definition-id'), summary.id)
+    add(t('cad3d.panel.local-objects'), t('cad3d.panel.p0', { p0: summary.definitionObjectCount ?? 0 }))
+    add(t('cad3d.panel.instances'), t('cad3d.panel.p0', { p0: summary.instanceCount ?? 0 }))
+    add(t('cad3d.panel.nested'), summary.nested === true ? t('cad3d.panel.yes-contains-block-instances') : t('cad3d.panel.no'))
+    add(t('cad3d.panel.nesting-depth'), t('cad3d.panel.p0-levels-down-0-flat-block', { p0: summary.nestingDepth ?? 0 }))
     if (Array.isArray(summary.objectKinds) && summary.objectKinds.length > 0) {
-      add('对象类型', summary.objectKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join('、'))
+      add(t('cad3d.panel.object-types'), summary.objectKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join('、'))
     }
-    add('显示', '定义不直接显示：插入实例后才在模型空间出现')
+    add(t('cad3d.panel.display'), t('cad3d.panel.definitions-are-not-displayed-directly-they'))
   } else if (summary.kind === 'block-instance') {
-    add('块名', summary.blockName === '' ? '—' : summary.blockName)
-    add('定义 ID', summary.definitionId === '' ? '—' : summary.definitionId)
-    add('插入点', Array.isArray(summary.insert) ? `(${formatVec3(summary.insert)}) m` : '—')
+    add(t('cad3d.panel.block-name'), summary.blockName === '' ? '—' : summary.blockName)
+    add(t('cad3d.panel.definition-id'), summary.definitionId === '' ? '—' : summary.definitionId)
+    add(t('cad3d.panel.insertion-point'), Array.isArray(summary.insert) ? `(${formatVec3(summary.insert)}) m` : '—')
     add(
-      '旋转',
-      `${formatAngleDegrees(summary.rotation ?? 0)}（${formatNumber(summary.rotation ?? 0, 4)} rad，绕世界 Z 轴）`,
+      t('cad3d.panel.rotation'),
+      t('cad3d.panel.p0-p1-rad-about-world-z', { p0: formatAngleDegrees(summary.rotation ?? 0), p1: formatNumber(summary.rotation ?? 0, 4) }),
     )
-    add('缩放', Array.isArray(summary.scale) ? summary.scale.map((value) => formatNumber(value, 4)).join(' × ') : '—')
-    add('定义内对象数', `${summary.definitionObjectCount ?? 0} 个`)
-    add('显示图元', `${summary.primitiveCount ?? 0} 个（已展开定义几何）`)
-    add('嵌套', summary.nested === true ? '是（定义内含块实例）' : '否')
-    add('嵌套深度', `${summary.nestingDepth ?? 1} 层（含本实例；1 = 平块）`)
+    add(t('cad3d.panel.scale'), Array.isArray(summary.scale) ? summary.scale.map((value) => formatNumber(value, 4)).join(' × ') : '—')
+    add(t('cad3d.panel.objects-in-definition'), t('cad3d.panel.p0', { p0: summary.definitionObjectCount ?? 0 }))
+    add(t('cad3d.panel.display-primitives'), t('cad3d.panel.p0-expanded-definition-geometry', { p0: summary.primitiveCount ?? 0 }))
+    add(t('cad3d.panel.nested'), summary.nested === true ? t('cad3d.panel.yes-definition-contains-block-instances') : t('cad3d.panel.no'))
+    add(t('cad3d.panel.nesting-depth'), t('cad3d.panel.p0-levels-including-this-instance-1-flat-block', { p0: summary.nestingDepth ?? 1 }))
     if (summary.userStringCount > 0) {
-      add('块属性（用户字符串）', `${summary.userStringCount} 条（只读，见下方用户数据）`)
+      add(t('cad3d.panel.block-attributes-user-strings'), t('cad3d.panel.p0-read-only-see-user-data-below', { p0: summary.userStringCount }))
     }
     if (Array.isArray(summary.blockWarnings) && summary.blockWarnings.length > 0) {
-      add('展开告警', summary.blockWarnings.join('；'))
+      add(t('cad3d.panel.expansion-warnings'), summary.blockWarnings.join('；'))
     }
-    add('编辑', '变换走块实例变换；内部几何只读，需炸开后编辑')
+    add(t('cad3d.panel.edit'), t('cad3d.panel.transform-the-block-instance-internal-geometry'))
   } else if (summary.kind === 'point') {
-    add('坐标', summary.position === undefined ? '—' : `(${formatVec3(summary.position)}) m`)
+    add(t('cad3d.panel.coordinates'), summary.position === undefined ? '—' : `(${formatVec3(summary.position)}) m`)
   } else if (isAnnotationKind(summary.kind)) {
     // 注释（P217）：类型/测量值/精度/文本/字高全部只读；编辑入口是下面的
     // 「编辑标注…」按钮（走 session.update，一条 undo）。
-    add('参考点', `${summary.pointCount ?? 0} 个`)
+    add(t('cad3d.panel.reference-points'), t('cad3d.panel.p0', { p0: summary.pointCount ?? 0 }))
     if (Number.isFinite(summary.measurement)) {
-      add('测量值', formatLength(summary.measurement))
+      add(t('cad3d.panel.measured-value'), formatLength(summary.measurement))
     } else if (summary.kind === 'level') {
-      add('标高值', summary.annotationText ?? '—')
+      add(t('cad3d.panel.elevation'), summary.annotationText ?? '—')
     }
-    add('显示文字', summary.annotationText === undefined ? '—' : summary.annotationText)
-    add('精度', String(summary.precision ?? 3))
-    if (Number.isFinite(summary.height)) add('字高', formatLength(summary.height))
-    if (Number.isFinite(summary.rotation)) add('旋转角', formatAngleDegrees(summary.rotation))
+    add(t('cad3d.panel.displayed-text'), summary.annotationText === undefined ? '—' : summary.annotationText)
+    add(t('cad3d.panel.precision'), String(summary.precision ?? 3))
+    if (Number.isFinite(summary.height)) add(t('cad3d.panel.text-height'), formatLength(summary.height))
+    if (Number.isFinite(summary.rotation)) add(t('cad3d.panel.rotation-angle'), formatAngleDegrees(summary.rotation))
     if (Array.isArray(summary.offset)) {
-      add('尺寸线偏移', `(${formatVec3(summary.offset)}) m`)
+      add(t('cad3d.panel.dimension-offset'), `(${formatVec3(summary.offset)}) m`)
     }
     if (typeof summary.textOverride === 'string' && summary.textOverride !== '') {
-      add('覆盖文字', summary.textOverride)
+      add(t('cad3d.panel.override-text'), summary.textOverride)
     }
     if (Array.isArray(summary.pointRefs)) {
-      add('引线顶点', summary.pointRefs.join(' → '))
+      add(t('cad3d.panel.leader-vertices'), summary.pointRefs.join(' → '))
     } else if (typeof summary.startRef === 'string') {
-      add('测量点', `${summary.startRef} → ${summary.endRef}`)
+      add(t('cad3d.panel.measurement-points'), `${summary.startRef} → ${summary.endRef}`)
     } else if (typeof summary.positionRef === 'string') {
-      add('锚点', summary.positionRef)
+      add(t('cad3d.panel.anchor'), summary.positionRef)
     }
     // 让“为什么变换/控制点按钮不适用”在属性区也有答案，而不是只靠禁用提示。
-    add('变换', '不适用：移动被引用点后注释自动跟随')
-    add('控制点', '不适用：注释由引用点与参数生成')
+    add(t('cad3d.panel.transform'), t('cad3d.panel.not-applicable-annotations-follow-referenced'))
+    add(t('cad3d.panel.control-points'), t('cad3d.panel.not-applicable-annotations-are-generated-from'))
   } else if (summary.kind === 'line') {
-    add('起点', Array.isArray(summary.start) ? `(${formatVec3(summary.start)}) m` : '—')
-    add('终点', Array.isArray(summary.end) ? `(${formatVec3(summary.end)}) m` : '—')
-    add('长度', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(t('cad3d.panel.start'), Array.isArray(summary.start) ? `(${formatVec3(summary.start)}) m` : '—')
+    add(t('cad3d.panel.end'), Array.isArray(summary.end) ? `(${formatVec3(summary.end)}) m` : '—')
+    add(t('cad3d.panel.length'), Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
     add(
-      '角度',
+      t('cad3d.panel.angle'),
       Number.isFinite(summary.angle)
-        ? `${formatAngleDegrees(summary.angle)}（XY 平面内，逆时针为正）`
+        ? t('cad3d.panel.p0-in-the-xy-plane-counterclockwise-is-positive', { p0: formatAngleDegrees(summary.angle) })
         : '—',
     )
   } else if (summary.kind === 'arc') {
-    add('圆心', Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
-    add('半径', Number.isFinite(summary.radius) ? formatLength(summary.radius) : '—')
+    add(t('cad3d.panel.center'), Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
+    add(t('cad3d.panel.radius'), Number.isFinite(summary.radius) ? formatLength(summary.radius) : '—')
     add(
-      '起始角',
+      t('cad3d.panel.start-angle'),
       Number.isFinite(summary.startAngle) ? formatAngleDegrees(summary.startAngle) : '—',
     )
-    add('终止角', Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
-    add('圆心角', Number.isFinite(summary.sweep) ? formatAngleDegrees(summary.sweep) : '—')
-    add('法向', Array.isArray(summary.normal) ? `(${formatVec3(summary.normal)})` : '—')
-    add('整圆', summary.fullCircle === true ? '是（扫角 2π）' : '否')
-    add('弧长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(t('cad3d.panel.end-angle'), Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
+    add(t('cad3d.panel.central-angle'), Number.isFinite(summary.sweep) ? formatAngleDegrees(summary.sweep) : '—')
+    add(t('cad3d.panel.normal'), Array.isArray(summary.normal) ? `(${formatVec3(summary.normal)})` : '—')
+    add(t('cad3d.panel.full-circle'), summary.fullCircle === true ? t('cad3d.panel.yes-sweep-2') : t('cad3d.panel.no'))
+    add(t('cad3d.panel.arc-length'), Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
   } else if (summary.kind === 'ellipse') {
-    add('中心', Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
-    add('长半轴', Number.isFinite(summary.majorRadius) ? formatLength(summary.majorRadius) : '—')
-    add('短半轴', Number.isFinite(summary.minorRadius) ? formatLength(summary.minorRadius) : '—')
-    add('长轴 xAxis', Array.isArray(summary.xAxis) ? `(${formatVec3(summary.xAxis)})` : '—')
+    add(t('cad3d.panel.center-2'), Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
+    add(t('cad3d.panel.semi-major-axis'), Number.isFinite(summary.majorRadius) ? formatLength(summary.majorRadius) : '—')
+    add(t('cad3d.panel.semi-minor-axis'), Number.isFinite(summary.minorRadius) ? formatLength(summary.minorRadius) : '—')
+    add(t('cad3d.panel.major-axis-xaxis'), Array.isArray(summary.xAxis) ? `(${formatVec3(summary.xAxis)})` : '—')
     add(
-      '起始角',
+      t('cad3d.panel.start-angle'),
       Number.isFinite(summary.startAngle) ? formatAngleDegrees(summary.startAngle) : '—',
     )
-    add('终止角', Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
-    add('整周', summary.fullEllipse === true ? '是（扫角 2π）' : '否')
+    add(t('cad3d.panel.end-angle'), Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
+    add(t('cad3d.panel.full-ellipse'), summary.fullEllipse === true ? t('cad3d.panel.yes-sweep-2') : t('cad3d.panel.no'))
     add(
-      '周长（数值积分）',
+      t('cad3d.panel.perimeter-numerical-integration'),
       Number.isFinite(summary.circumference) ? formatLength(summary.circumference) : '—',
     )
-    add('弧长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(t('cad3d.panel.arc-length'), Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
   } else if (summary.kind === 'polyline') {
-    add('顶点数', `${summary.vertexCount ?? 0} 个`)
-    add('闭合', summary.closed === true ? '是' : '否')
-    add('长度', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(t('cad3d.panel.vertex-count'), t('cad3d.panel.p0', { p0: summary.vertexCount ?? 0 }))
+    add(t('cad3d.panel.closed'), summary.closed === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
+    add(t('cad3d.panel.length'), Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
     if (Array.isArray(summary.vertices) && summary.vertices.length > 0) {
       const preview = summary.vertices
         .slice(0, 4)
         .map((point) => `(${formatVec3(point)})`)
         .join(' → ')
       add(
-        '顶点',
-        summary.vertices.length > 4 ? `${preview} → …（共 ${summary.vertices.length} 点）` : preview,
+        t('cad3d.panel.vertex'),
+        summary.vertices.length > 4 ? t('cad3d.panel.p0-p1-points-total', { p0: preview, p1: summary.vertices.length }) : preview,
       )
     }
   } else if (summary.kind === 'polycurve') {
-    add('段数', `${summary.segmentCount ?? 0} 段`)
+    add(t('cad3d.panel.segment-count'), t('cad3d.panel.p0-2', { p0: summary.segmentCount ?? 0 }))
     const histogram = summary.segmentTypes ?? {}
     const histogramText = Object.entries(histogram)
       .filter(([, count]) => count > 0)
       .map(([kind, count]) => `${GEO_KIND_LABELS[kind] ?? kind} ${count}`)
       .join(' · ')
-    add('类型直方图', histogramText === '' ? '—' : histogramText)
-    add('continuity', summary.continuity === 'g1' ? 'G1（切向连续）' : 'G0（位置连续）')
-    add('闭合', summary.closed === true ? '是' : '否')
-    add('总长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(t('cad3d.panel.type-histogram'), histogramText === '' ? '—' : histogramText)
+    add('continuity', summary.continuity === 'g1' ? t('cad3d.panel.g1-tangent-continuous') : t('cad3d.panel.g0-position-continuous'))
+    add(t('cad3d.panel.closed'), summary.closed === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
+    add(t('cad3d.panel.total-length'), Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
     if (Array.isArray(summary.segmentKinds)) {
-      add('分段', summary.segmentKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join(' → '))
+      add(t('cad3d.panel.segments'), summary.segmentKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join(' → '))
     }
     if (Array.isArray(summary.segmentDomains)) {
       add(
-        '段参数域',
+        t('cad3d.panel.segment-domain'),
         summary.segmentDomains
           .map((entry) => `[${formatNumber(entry[0], 3)}, ${formatNumber(entry[1], 3)}]`)
           .join(' '),
@@ -679,113 +680,113 @@ function appendProps(doc, root, summary, options = {}) {
     // 初等提示：面板先回答“这条 NURBS 其实是线/圆/弧/…”，再列 NURBS 字段。
     const primitiveKind = summary.primitiveKind
     const primitiveLabels = {
-      line: '直线',
-      polyline: '多段线',
-      circle: '圆',
-      arc: '弧',
-      ellipse: '椭圆',
-      spline: '样条',
+      line: t('cad3d.panel.line'),
+      polyline: t('cad3d.panel.polyline'),
+      circle: t('cad3d.panel.circle'),
+      arc: t('cad3d.panel.arc'),
+      ellipse: t('cad3d.panel.ellipse'),
+      spline: t('cad3d.panel.spline'),
     }
     if (primitiveKind !== undefined) {
-      add('曲线类型', primitiveLabels[primitiveKind] ?? primitiveKind)
+      add(t('cad3d.panel.curve-type'), primitiveLabels[primitiveKind] ?? primitiveKind)
     }
     if (primitiveKind === 'line') {
       if (Array.isArray(summary.start) && Array.isArray(summary.end)) {
-        add('起点', `(${formatVec3(summary.start)}) m`)
-        add('终点', `(${formatVec3(summary.end)}) m`)
+        add(t('cad3d.panel.start'), `(${formatVec3(summary.start)}) m`)
+        add(t('cad3d.panel.end'), `(${formatVec3(summary.end)}) m`)
       }
     } else if (primitiveKind === 'polyline') {
-      add('顶点', `${summary.vertexCount ?? 0} 个`)
-      add('闭合', summary.closed === true ? '是' : '否')
+      add(t('cad3d.panel.vertex'), t('cad3d.panel.p0', { p0: summary.vertexCount ?? 0 }))
+      add(t('cad3d.panel.closed'), summary.closed === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
     } else if (primitiveKind === 'circle') {
-      if (Array.isArray(summary.center)) add('中心', `(${formatVec3(summary.center)}) m`)
-      if (summary.radius !== undefined) add('半径', formatLength(summary.radius))
+      if (Array.isArray(summary.center)) add(t('cad3d.panel.center-2'), `(${formatVec3(summary.center)}) m`)
+      if (summary.radius !== undefined) add(t('cad3d.panel.radius'), formatLength(summary.radius))
     } else if (primitiveKind === 'arc') {
-      if (Array.isArray(summary.start)) add('起点', `(${formatVec3(summary.start)}) m`)
-      if (Array.isArray(summary.through)) add('经过点', `(${formatVec3(summary.through)}) m`)
-      if (Array.isArray(summary.end)) add('终点', `(${formatVec3(summary.end)}) m`)
-      if (summary.radius !== undefined) add('半径', formatLength(summary.radius))
-      if (summary.sweep !== undefined) add('圆心角', formatAngleDegrees(summary.sweep))
+      if (Array.isArray(summary.start)) add(t('cad3d.panel.start'), `(${formatVec3(summary.start)}) m`)
+      if (Array.isArray(summary.through)) add(t('cad3d.panel.through-points'), `(${formatVec3(summary.through)}) m`)
+      if (Array.isArray(summary.end)) add(t('cad3d.panel.end'), `(${formatVec3(summary.end)}) m`)
+      if (summary.radius !== undefined) add(t('cad3d.panel.radius'), formatLength(summary.radius))
+      if (summary.sweep !== undefined) add(t('cad3d.panel.central-angle'), formatAngleDegrees(summary.sweep))
     } else if (primitiveKind === 'ellipse') {
-      if (Array.isArray(summary.center)) add('中心', `(${formatVec3(summary.center)}) m`)
-      if (summary.majorRadius !== undefined) add('长半轴', formatLength(summary.majorRadius))
-      if (summary.minorRadius !== undefined) add('短半轴', formatLength(summary.minorRadius))
-      if (summary.rotation !== undefined) add('旋转角', formatAngleDegrees(summary.rotation))
+      if (Array.isArray(summary.center)) add(t('cad3d.panel.center-2'), `(${formatVec3(summary.center)}) m`)
+      if (summary.majorRadius !== undefined) add(t('cad3d.panel.semi-major-axis'), formatLength(summary.majorRadius))
+      if (summary.minorRadius !== undefined) add(t('cad3d.panel.semi-minor-axis'), formatLength(summary.minorRadius))
+      if (summary.rotation !== undefined) add(t('cad3d.panel.rotation-angle'), formatAngleDegrees(summary.rotation))
     } else if (primitiveKind === 'spline') {
-      add('拟合点', `${summary.fitPointCount ?? 0} 个`)
-      add('闭合', summary.closed === true ? '是' : '否')
+      add(t('cad3d.panel.fit-points'), t('cad3d.panel.p0', { p0: summary.fitPointCount ?? 0 }))
+      add(t('cad3d.panel.closed'), summary.closed === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
     }
-    add('次数', summary.degree === undefined ? '—' : String(summary.degree))
-    add('极点', `${summary.poleCount ?? 0} 个`)
+    add(t('cad3d.panel.degree'), summary.degree === undefined ? '—' : String(summary.degree))
+    add(t('cad3d.panel.poles'), t('cad3d.panel.p0', { p0: summary.poleCount ?? 0 }))
     const knots = Array.isArray(summary.knots) ? summary.knots : []
     const multiplicities = Array.isArray(summary.multiplicities) ? summary.multiplicities : []
-    add('节点', `${knots.length} 个（内部 ${Math.max(0, knots.length - 2)} 个）`)
+    add(t('cad3d.panel.knots'), t('cad3d.panel.p0-p1-internal', { p0: knots.length, p1: Math.max(0, knots.length - 2) }))
     add('knots', knots.length === 0 ? '—' : `[${knots.map((knot) => formatNumber(knot, 4)).join(', ')}]`)
     add(
-      '重数',
+      t('cad3d.panel.multiplicity'),
       multiplicities.length === 0 ? '—' : `[${multiplicities.join(', ')}]`,
     )
-    add('有理', summary.rational === true ? '是' : '否（权重默认 1）')
-    add('周期', summary.periodic === true ? '是（显示暂不支持周期采样）' : '否')
+    add(t('cad3d.panel.rational'), summary.rational === true ? t('cad3d.panel.yes') : t('cad3d.panel.no-weights-default-to-1'))
+    add(t('cad3d.panel.periodic'), summary.periodic === true ? t('cad3d.panel.yes-periodic-sampling-is-not-yet-supported-for') : t('cad3d.panel.no'))
     add(
-      '控制点组',
-      `${summary.controlPointGroups?.[0]?.pointCount ?? summary.poleCount ?? 0} 个极点（1 组，不可增删）`,
+      t('cad3d.panel.control-point-groups'),
+      t('cad3d.panel.p0-poles-1-group-cannot-add-or-remove', { p0: summary.controlPointGroups?.[0]?.pointCount ?? summary.poleCount ?? 0 }),
     )
     add(
-      '权重',
+      t('cad3d.panel.weights'),
       Array.isArray(summary.weights)
         ? summary.weights.map((weight) => formatNumber(weight, 4)).join(' / ')
-        : '—（非有理）',
+        : t('cad3d.panel.non-rational'),
     )
     // 采样近似值：精确长度以内核 createGeoNurbsCurve 的 B-Rep 为准。
-    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
+    add(t('cad3d.panel.length-approximate'), summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'trimmed-curve') {
-    add('源曲线', summary.source === undefined || summary.source === '' ? '—' : summary.source)
-    add('起始参数', summary.start === undefined ? '—' : formatNumber(summary.start, 4))
-    add('结束参数', summary.end === undefined ? '—' : formatNumber(summary.end, 4))
+    add(t('cad3d.panel.source-curve'), summary.source === undefined || summary.source === '' ? '—' : summary.source)
+    add(t('cad3d.panel.start-parameter'), summary.start === undefined ? '—' : formatNumber(summary.start, 4))
+    add(t('cad3d.panel.end-parameter'), summary.end === undefined ? '—' : formatNumber(summary.end, 4))
     // 采样近似值：精确端点/长度以内核 trimGeoCurve 的 B-Rep 结果为准。
-    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
+    add(t('cad3d.panel.length-approximate'), summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'offset-curve') {
-    add('源曲线', summary.source === undefined || summary.source === '' ? '—' : summary.source)
-    add('偏移距离', summary.distance === undefined ? '—' : formatLength(summary.distance))
+    add(t('cad3d.panel.source-curve'), summary.source === undefined || summary.source === '' ? '—' : summary.source)
+    add(t('cad3d.panel.offset-distance'), summary.distance === undefined ? '—' : formatLength(summary.distance))
     // 采样近似值：精确长度以内核 offsetGeoCurve 的 B-Rep 结果为准。
-    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
+    add(t('cad3d.panel.length-approximate'), summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'mesh') {
     // 顶点/边/三角/边界边/非流形边是文档几何的离散统计（P240）；体积/面积
     // 优先内核 measure（同口径），未测量时用客户端离散值兜底，避免一片「—」。
-    add('顶点', `${summary.vertexCount ?? 0} 个`)
-    add('边', `${summary.edgeCount ?? 0} 条`)
-    add('三角', `${summary.triangleCount ?? 0} 个`)
+    add(t('cad3d.panel.vertex'), t('cad3d.panel.p0', { p0: summary.vertexCount ?? 0 }))
+    add(t('cad3d.panel.edge'), t('cad3d.panel.p0-3', { p0: summary.edgeCount ?? 0 }))
+    add(t('cad3d.panel.triangle'), t('cad3d.panel.p0', { p0: summary.triangleCount ?? 0 }))
     if (summary.poly !== undefined) {
       add(
-        '多边形面',
-        `${summary.poly.faceCount ?? 0} 个（四边 ${summary.poly.quadCount ?? 0} / N边 ${summary.poly.nGonCount ?? 0} / 三角 ${summary.poly.triangleFaceCount ?? 0}）`,
+        t('cad3d.panel.polygon-face'),
+        t('cad3d.panel.p0-quads-p1-n-gons-p2-triangles-p3', { p0: summary.poly.faceCount ?? 0, p1: summary.poly.quadCount ?? 0, p2: summary.poly.nGonCount ?? 0, p3: summary.poly.triangleFaceCount ?? 0 }),
         {
           role: 'mesh-poly-faces',
-          title: 'ADR-0069 原生多边形面表统计（3..=N 边一等公民）',
+          title: t('cad3d.panel.adr-0069-native-polygon-table-statistics-3-n'),
         },
       )
-      add('多边形边', `${summary.poly.polyEdgeCount ?? 0} 条`, {
+      add(t('cad3d.panel.polygon-edges'), t('cad3d.panel.p0-3', { p0: summary.poly.polyEdgeCount ?? 0 }), {
         role: 'mesh-poly-edges',
-        title: '真实多边形轮廓边数（不包含内部三角剖分对角线）',
+        title: t('cad3d.panel.real-polygon-outline-edge-count-excluding'),
       })
       if (summary.poly.hasCornerNormals === true) {
-        add('折痕法向', '有（面角法向保留）', {
+        add(t('cad3d.panel.crease-normals'), t('cad3d.panel.yes-face-corner-normals-preserved'), {
           role: 'mesh-poly-corner-normals',
-          title: '折痕存储于 poly.cornerNormalsBase64，不撕裂拓扑顶点索引',
+          title: t('cad3d.panel.creases-are-stored-in-poly-cornernormalsbase64'),
         })
       }
     }
     const boundaryCount = Number.isFinite(summary.boundaryEdgeCount)
       ? summary.boundaryEdgeCount
       : 0
-    add('边界边', `${boundaryCount} 条`, {
+    add(t('cad3d.panel.boundary-edges'), t('cad3d.panel.p0-3', { p0: boundaryCount }), {
       role: 'mesh-boundary-edges',
       count: boundaryCount,
       title:
         boundaryCount > 0
-          ? '单击在视口高亮全部边界边（只高亮，不改几何）'
-          : '没有边界边（每条边都恰好被 2 个三角形使用）',
+          ? t('cad3d.panel.click-to-highlight-all-boundary-edges-in-the')
+          : t('cad3d.panel.no-boundary-edges-every-edge-is-used-by-exactly'),
       ...(boundaryCount > 0 && typeof options.onMeshEdgeHighlight === 'function'
         ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'boundary') }
         : {}),
@@ -793,70 +794,70 @@ function appendProps(doc, root, summary, options = {}) {
     const boundaryLoopCount = Number.isFinite(summary.boundaryLoopCount)
       ? summary.boundaryLoopCount
       : 0
-    add('边界环', `${boundaryLoopCount} 个`, {
+    add(t('cad3d.panel.boundary-loops'), t('cad3d.panel.p0', { p0: boundaryLoopCount }), {
       role: 'mesh-boundary-loops',
       count: boundaryLoopCount,
       title:
         boundaryLoopCount > 0
-          ? '边界边首尾相连形成的封闭环数（补洞可一次闭合一个环）'
-          : '没有边界环（网格闭合或边界不是封闭环）',
+          ? t('cad3d.panel.number-of-closed-loops-formed-by-connected')
+          : t('cad3d.panel.no-boundary-loops-the-mesh-is-closed-or-its'),
     })
     const watertight = summary.watertight === true
-    add('水密', watertight ? '是' : '否', {
+    add(t('cad3d.panel.watertight'), watertight ? t('cad3d.panel.yes') : t('cad3d.panel.no'), {
       role: 'mesh-watertight',
       count: watertight ? 1 : 0,
       title: watertight
-        ? '每条边恰好被 2 个三角形使用且朝向一致（闭合实体）'
-        : '有边界边/非流形边或朝向不一致；布尔与边界修剪通常给出水密结果，' +
-          '平面切割/修剪默认不封口',
+        ? t('cad3d.panel.every-edge-is-used-by-exactly-2-triangles-with')
+        : t('cad3d.panel.has-boundary-non-manifold-edges-or-inconsistent') +
+          t('cad3d.panel.planar-cuts-trims-are-not-capped-by-default'),
     })
     const nonManifoldCount = Number.isFinite(summary.nonManifoldEdgeCount)
       ? summary.nonManifoldEdgeCount
       : 0
-    add('非流形边', `${nonManifoldCount} 条`, {
+    add(t('cad3d.panel.non-manifold-edges'), t('cad3d.panel.p0-3', { p0: nonManifoldCount }), {
       role: 'mesh-non-manifold-edges',
       count: nonManifoldCount,
       title:
         nonManifoldCount > 0
-          ? '单击在视口高亮全部非流形边（被 3 个及以上三角形使用）'
-          : '没有非流形边',
+          ? t('cad3d.panel.click-to-highlight-all-non-manifold-edges-in')
+          : t('cad3d.panel.no-non-manifold-edges'),
       ...(nonManifoldCount > 0 && typeof options.onMeshEdgeHighlight === 'function'
         ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'nonManifold') }
         : {}),
     })
-    add('平均边长', summary.averageEdgeLength === undefined ? '—' : formatLength(summary.averageEdgeLength), {
-      title: '去重无向边长的平均值（M2/P248）：减面/重建后据此判断网格实际变粗还是变细；重网格对话框的默认目标边长同口径',
+    add(t('cad3d.panel.average-edge-length'), summary.averageEdgeLength === undefined ? '—' : formatLength(summary.averageEdgeLength), {
+      title: t('cad3d.panel.average-unique-undirected-edge-length-m2-p248'),
     })
-    add('体积', summary.volume === undefined ? '—' : formatVolume(summary.volume))
+    add(t('cad3d.panel.volume'), summary.volume === undefined ? '—' : formatVolume(summary.volume))
     const bounds = summary.kernelBounds ?? summary.meshBounds
     if (
       bounds !== undefined &&
       Array.isArray(bounds.min) &&
       Array.isArray(bounds.max)
     ) {
-      add('包围盒', `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
+      add(t('cad3d.panel.bounding-box'), `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
     } else {
-      add('包围盒', '—')
+      add(t('cad3d.panel.bounding-box'), '—')
     }
     const area = Number.isFinite(summary.kernelArea)
       ? summary.kernelArea
       : Number.isFinite(summary.meshArea)
         ? summary.meshArea
         : undefined
-    add('面积', area === undefined ? '—' : formatArea(area))
+    add(t('cad3d.panel.area'), area === undefined ? '—' : formatArea(area))
     // 流形优先用内核判定；内核未测量时用客户端边界边/非流形边推导（不冒充内核）。
     const manifold =
       typeof summary.manifold === 'boolean'
         ? summary.manifold
-          ? '是'
-          : '否'
+          ? t('cad3d.panel.yes')
+          : t('cad3d.panel.no')
         : Number.isFinite(summary.boundaryEdgeCount) &&
             Number.isFinite(summary.nonManifoldEdgeCount)
           ? boundaryCount === 0 && nonManifoldCount === 0
-            ? '是（客户端）'
-            : '否（客户端）'
+            ? t('cad3d.panel.yes-client')
+            : t('cad3d.panel.no-client')
           : '—'
-    add('流形', manifold)
+    add(t('cad3d.panel.manifold'), manifold)
     // M5/P253：只读分析入口与结果。未分析时是可点击的「点击计算」，分析后
     // 显示内核数字；分析本身不写文档、不占 undo（面板只是缓存展示）。
     const analysis = summary.analysis !== null && typeof summary.analysis === 'object'
@@ -871,87 +872,87 @@ function appendProps(doc, root, summary, options = {}) {
         ? { onClick: () => options.onMeshAnalyze(summary.id, kind) }
         : {}
     add(
-      '曲率',
+      t('cad3d.panel.curvature'),
       analysisCurvature === null
-        ? '点击计算（高斯，离散近似）'
-        : `${analysisCurvature.curvature === 'mean' ? '平均' : '高斯'}：` +
+        ? t('cad3d.panel.click-to-calculate-gaussian-discrete')
+        : `${analysisCurvature.curvature === 'mean' ? t('cad3d.panel.mean') : t('cad3d.panel.gaussian')}：` +
           `${formatNumber(analysisCurvature.min, 4)} … ${formatNumber(analysisCurvature.max, 4)} ` +
           `${analysisCurvature.curvature === 'mean' ? '1/m' : '1/m²'}` +
-          `（均值 ${formatNumber(analysisCurvature.mean, 4)}）`,
+          t('cad3d.panel.mean-p0', { p0: formatNumber(analysisCurvature.mean, 4) }),
       {
         role: 'mesh-curvature',
-        title: '高斯用角亏、平均用余切 Laplace（离散近似）；点击重新计算并在视口着色（只读）',
+        title: t('cad3d.panel.gaussian-uses-angle-defect-and-mean-uses'),
         ...runAnalysis('curvature'),
       },
     )
     add(
-      '拔模角',
+      t('cad3d.panel.draft-angle'),
       analysisDraft === null
-        ? '点击计算（+Z 拉拔，只读）'
+        ? t('cad3d.panel.click-to-calculate-z-pull-read-only')
         : `${formatNumber(analysisDraft.min, 2)}° … ${formatNumber(analysisDraft.max, 2)}°；` +
-          `倒扣 ${analysisDraft.undercutFaces ?? 0} 面、竖直 ${analysisDraft.verticalFaces ?? 0} 面`,
+          t('cad3d.panel.p0-undercut-faces-p1-vertical-faces', { p0: analysisDraft.undercutFaces ?? 0, p1: analysisDraft.verticalFaces ?? 0 }),
       {
         role: 'mesh-draft',
-        title: '按拉拔方向的面法向夹角（负值=倒扣）；点击重新计算并在视口着色（只读）',
+        title: t('cad3d.panel.angle-between-face-normal-and-pull-direction'),
         ...runAnalysis('draft'),
       },
     )
     add(
-      '边分析',
+      t('cad3d.panel.edge-analysis'),
       analysisEdges === null
-        ? '点击显示边界边/非流形边'
-        : `边界边 ${analysisEdges.boundaryEdges ?? 0}、非流形边 ${analysisEdges.nonManifoldEdges ?? 0}`,
+        ? t('cad3d.panel.click-to-show-boundary-non-manifold-edges')
+        : t('cad3d.panel.p0-boundary-edges-p1-non-manifold-edges', { p0: analysisEdges.boundaryEdges ?? 0, p1: analysisEdges.nonManifoldEdges ?? 0 }),
       {
         role: 'mesh-edge-analysis',
-        title: '在视口同时高亮边界边（黄）与非流形边（红），只读',
+        title: t('cad3d.panel.highlight-boundary-edges-yellow-and-non'),
         ...runAnalysis('edges'),
       },
     )
     add(
-      '网格统计',
+      t('cad3d.panel.mesh-statistics'),
       analysisStats === null
-        ? '点击统计体积/面积/质心/惯性矩'
-        : `体积 ${formatVolume(analysisStats.absVolume)}、面积 ${formatArea(analysisStats.area)}`,
+        ? t('cad3d.panel.click-to-compute-volume-area-centroid-inertia')
+        : t('cad3d.panel.volume-p0-area-p1', { p0: formatVolume(analysisStats.absVolume), p1: formatArea(analysisStats.area) }),
       {
         role: 'mesh-statistics',
-        title: '内核离散统计（体积/面积/质心/惯性矩，密度 1）；只读，不写文档',
+        title: t('cad3d.panel.kernel-discrete-statistics-volume-area-centroid'),
         ...runAnalysis('statistics'),
       },
     )
     if (analysisStats !== null) {
       const centroid = analysisStats.massProperties?.centroid ?? analysisStats.areaCentroid
       if (Array.isArray(centroid)) {
-        add('质心', `(${formatVec3(centroid)}) m`, { role: 'mesh-centroid' })
+        add(t('cad3d.panel.centroid'), `(${formatVec3(centroid)}) m`, { role: 'mesh-centroid' })
       }
       const inertia = analysisStats.massProperties?.inertia
       if (inertia !== null && inertia !== undefined) {
         add(
-          '惯性矩（密度 1）',
+          t('cad3d.panel.inertia-density-1'),
           `Ixx ${formatNumber(inertia.xx, 4)}、Iyy ${formatNumber(inertia.yy, 4)}、` +
             `Izz ${formatNumber(inertia.zz, 4)} kg·m²`,
           {
             role: 'mesh-inertia',
-            title: '绕质心的惯性矩（四面体分解，密度 1 kg/m³）；只对闭合水密网格代表实体',
+            title: t('cad3d.panel.inertia-about-the-centroid-tetrahedral'),
           },
         )
       }
       const warnings = Array.isArray(analysisStats.warnings) ? analysisStats.warnings : []
       if (warnings.length > 0) {
-        add('统计提示', warnings[0], { role: 'mesh-statistics-warning' })
+        add(t('cad3d.panel.statistics-note'), warnings[0], { role: 'mesh-statistics-warning' })
       }
     }
-    if (typeof summary.meshId === 'string') add('内核网格', summary.meshId)
-    if (typeof summary.meshError === 'string') add('内核错误', summary.meshError)
+    if (typeof summary.meshId === 'string') add(t('cad3d.panel.kernel-mesh'), summary.meshId)
+    if (typeof summary.meshError === 'string') add(t('cad3d.panel.kernel-error'), summary.meshError)
   } else if (summary.kind === 'polysurface') {
     // 多重曲面（P259）：面积/面数/边数/网格都随文档保存，不等内核。
-    add('面积', Number.isFinite(summary.area) ? formatArea(summary.area) : '—')
-    add('面数 / 边数', `${summary.faceCount ?? 0} 面 / ${summary.edgeCount ?? 0} 边`)
-    add('显示网格', `${summary.vertexCount ?? 0} 顶点 / ${summary.triangleCount ?? 0} 三角`)
-    add('封闭实体', summary.solid === true ? '是' : '否（开放壳/复合体）')
-    add('BRep 有效', summary.valid === true ? '是' : '否')
+    add(t('cad3d.panel.area'), Number.isFinite(summary.area) ? formatArea(summary.area) : '—')
+    add(t('cad3d.panel.faces-edges'), t('cad3d.panel.p0-faces-p1-edges', { p0: summary.faceCount ?? 0, p1: summary.edgeCount ?? 0 }))
+    add(t('cad3d.panel.display-mesh'), t('cad3d.panel.p0-vertices-p1-triangles', { p0: summary.vertexCount ?? 0, p1: summary.triangleCount ?? 0 }))
+    add(t('cad3d.panel.closed-solid'), summary.solid === true ? t('cad3d.panel.yes') : t('cad3d.panel.no-open-shell-compound'))
+    add(t('cad3d.panel.brep-valid'), summary.valid === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
     if (Array.isArray(summary.bounds?.min) && Array.isArray(summary.bounds?.max)) {
       add(
-        '包围盒',
+        t('cad3d.panel.bounding-box'),
         `(${formatVec3(summary.bounds.min)}) ~ (${formatVec3(summary.bounds.max)}) m`,
       )
     }
@@ -959,25 +960,25 @@ function appendProps(doc, root, summary, options = {}) {
     // 中性 B-Rep（M1-B2）：计数来自拓扑表；显示网格/三角化是 M2，M1 只给
     // bbox 线框占位，不拿估计值冒充面积/体积。
     add(
-      '面 / 边 / 顶点',
-      `${summary.faceCount ?? 0} 面 / ${summary.edgeCount ?? 0} 边 / ${summary.vertexCount ?? 0} 顶点`,
+      t('cad3d.panel.faces-edges-vertices'),
+      t('cad3d.panel.p0-faces-p1-edges-p2-vertices', { p0: summary.faceCount ?? 0, p1: summary.edgeCount ?? 0, p2: summary.vertexCount ?? 0 }),
       { role: 'brep-topology' },
     )
     add(
-      'trim / loop / 壳',
-      `${summary.trimCount ?? 0} trim / ${summary.loopCount ?? 0} loop / ${summary.shellCount ?? 0} 壳`,
+      t('cad3d.panel.trim-loop-shells'),
+      t('cad3d.panel.p0-trims-p1-loops-p2-shells', { p0: summary.trimCount ?? 0, p1: summary.loopCount ?? 0, p2: summary.shellCount ?? 0 }),
       { role: 'brep-trims' },
     )
-    add('曲面 / 曲线', `${summary.surfaceCount ?? 0} 曲面 / ${summary.curveCount ?? 0} 曲线`)
+    add(t('cad3d.panel.surfaces-curves'), t('cad3d.panel.p0-surfaces-p1-curves', { p0: summary.surfaceCount ?? 0, p1: summary.curveCount ?? 0 }))
     add(
-      '拓扑完整',
-      summary.topologyComplete === true ? '是（edges/vertices/shells 齐全）' : '否（旧 faces-only）',
+      t('cad3d.panel.topology-complete'),
+      summary.topologyComplete === true ? t('cad3d.panel.yes-edges-vertices-shells-present') : t('cad3d.panel.no-legacy-faces-only'),
       { role: 'brep-topology-complete' },
     )
-    add('封闭实体', summary.solid === true ? '是' : '否（开放壳/复合体）')
+    add(t('cad3d.panel.closed-solid'), summary.solid === true ? t('cad3d.panel.yes') : t('cad3d.panel.no-open-shell-compound'))
     if (Array.isArray(summary.bounds?.min) && Array.isArray(summary.bounds?.max)) {
       add(
-        '包围盒',
+        t('cad3d.panel.bounding-box'),
         `(${formatVec3(summary.bounds.min)}) ~ (${formatVec3(summary.bounds.max)}) m`,
         { role: 'brep-bounds' },
       )
@@ -987,66 +988,66 @@ function appendProps(doc, root, summary, options = {}) {
     const tessellationStatus = summary.brepTessellationStatus ?? 'idle'
     const tierLabel =
       summary.brepTessellationTier === 'coarse'
-        ? '粗档'
+        ? t('cad3d.panel.coarse')
         : summary.brepTessellationTier === 'fine'
-          ? '细档'
+          ? t('cad3d.panel.fine')
           : null
     const displayText =
       summary.brepDisplay === 'mesh'
-        ? `真实网格${tierLabel === null ? '' : `（${tierLabel}）`}（${summary.triangleCount ?? 0} 三角 / ${summary.meshVertexCount ?? '—'} 顶点）`
+        ? t('cad3d.panel.real-mesh-p0-p1-triangles-p2-vertices', { p0: tierLabel === null ? '' : `（${tierLabel}）`, p1: summary.triangleCount ?? 0, p2: summary.meshVertexCount ?? '—' })
         : tessellationStatus === 'queued'
-          ? 'bbox 线框占位（已排队，等待三角化）'
+          ? t('cad3d.panel.bbox-wireframe-placeholder-queued-waiting-for')
           : tessellationStatus === 'running'
-            ? 'bbox 线框占位（三角化中…）'
+            ? t('cad3d.panel.bbox-wireframe-placeholder-tessellating')
             : tessellationStatus === 'error'
-              ? 'bbox 线框占位（三角化失败，见下方原因）'
-              : 'bbox 线框占位（可见后自动三角化）'
-    add('显示', displayText, { role: 'brep-display' })
+              ? t('cad3d.panel.bbox-wireframe-placeholder-tessellation-failed')
+              : t('cad3d.panel.bbox-wireframe-placeholder-tessellates')
+    add(t('cad3d.panel.display'), displayText, { role: 'brep-display' })
     if (tierLabel !== null) {
-      add('LOD 档位', `${tierLabel}（${tierLabel === '细档' ? 'deflection 0.01' : 'deflection 0.1'}）`, {
+      add(t('cad3d.panel.lod-level'), `${tierLabel}（${tierLabel === t('cad3d.panel.fine') ? 'deflection 0.01' : 'deflection 0.1'}）`, {
         role: 'brep-tessellation-tier',
       })
     }
     add(
-      '三角化',
+      t('cad3d.panel.tessellation'),
       {
-        idle: '未调度（等待可见/缩放后入队）',
-        queued: '排队中',
-        running: '进行中',
-        done: '完成',
-        error: '失败（保留 bbox）',
+        idle: t('cad3d.panel.not-scheduled-queued-once-visible-zoomed'),
+        queued: t('cad3d.panel.queued'),
+        running: t('cad3d.panel.in-progress'),
+        done: t('cad3d.panel.done'),
+        error: t('cad3d.panel.failed-bbox-kept'),
       }[tessellationStatus] ?? tessellationStatus,
       { role: 'brep-tessellation-status' },
     )
     if (summary.meshLoaded) {
-      add('三角形数', String(summary.triangleCount ?? 0), {
+      add(t('cad3d.panel.triangle-count'), String(summary.triangleCount ?? 0), {
         role: 'brep-triangle-count',
-        title: '显示网格的三角形数（geom-sidecar 三角化结果；不写文档）',
+        title: t('cad3d.panel.display-mesh-triangle-count-geom-sidecar'),
       })
     }
     if (typeof summary.brepTessellationError === 'string') {
-      add('三角化错误', summary.brepTessellationError, {
+      add(t('cad3d.panel.tessellation-error'), summary.brepTessellationError, {
         role: 'brep-tessellation-error',
-        title: '失败时保留 bbox 占位；可修复后重试/等待下次调度',
+        title: t('cad3d.panel.bbox-placeholder-is-kept-on-failure-fix-and'),
       })
     }
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
-      add('角点', `${summary.corners.length} 个`)
+      add(t('cad3d.panel.corner-count'), t('cad3d.panel.p0', { p0: summary.corners.length }))
       add('origin', `(${formatVec3(summary.corners[0])}) m`)
     }
-    add('面积', summary.area === undefined ? '—' : formatArea(summary.area))
+    add(t('cad3d.panel.area'), summary.area === undefined ? '—' : formatArea(summary.area))
     if (Array.isArray(summary.normal)) {
-      add('法向', `(${formatVec3(summary.normal)})`)
+      add(t('cad3d.panel.normal'), `(${formatVec3(summary.normal)})`)
     }
     appendSurfaceAnalysisRows(doc, list, summary, options, add)
   } else if (isGeneratedSurfaceKind(summary.kind)) {
     // 生成曲面（P172）：轮廓点数/面积来自文档引用与内核 info；内核未就绪时
     // 显示「未就绪」而不是 0 或模型估计值。
-    add('轮廓点数', `${summary.profileCount ?? 0} 个`)
-    add('面积', surfaceAreaText(summary))
-    if (Number.isFinite(summary.faceCount)) add('内核面数', String(summary.faceCount))
-    if (typeof summary.surfaceId === 'string') add('内核曲面', summary.surfaceId)
+    add(t('cad3d.panel.outline-point-count'), t('cad3d.panel.p0', { p0: summary.profileCount ?? 0 }))
+    add(t('cad3d.panel.area'), surfaceAreaText(summary))
+    if (Number.isFinite(summary.faceCount)) add(t('cad3d.panel.kernel-face-count'), String(summary.faceCount))
+    if (typeof summary.surfaceId === 'string') add(t('cad3d.panel.kernel-surface'), summary.surfaceId)
     // 包围盒只用内核 B-Rep 的 bounds：生成曲面的引用点包围盒不含扫掠/旋转后的
     // 范围，拿来显示会误导，未就绪时如实写「未就绪」。
     const bounds = summary.kernelBounds
@@ -1055,11 +1056,11 @@ function appendProps(doc, root, summary, options = {}) {
       Array.isArray(bounds.min) &&
       Array.isArray(bounds.max)
     ) {
-      add('包围盒', `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
+      add(t('cad3d.panel.bounding-box'), `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
     } else {
-      add('包围盒', '未就绪')
+      add(t('cad3d.panel.bounding-box'), t('cad3d.panel.not-ready'))
     }
-    if (typeof summary.surfaceError === 'string') add('内核错误', summary.surfaceError)
+    if (typeof summary.surfaceError === 'string') add(t('cad3d.panel.kernel-error'), summary.surfaceError)
     appendSurfaceAnalysisRows(doc, list, summary, options, add)
   }
 
@@ -1088,7 +1089,7 @@ function appendUserDataSection(doc, root, summary) {
   section.setAttribute('data-role', 'geo-userdata')
   const title = doc.createElement('p')
   title.className = 'bio-geo-userdata-title'
-  setText(title, '用户数据（只读）')
+  setText(title, t('cad3d.panel.user-data-read-only'))
   section.append(title)
 
   if (model.userStrings.length > 0) {
@@ -1118,11 +1119,11 @@ function appendUserDataSection(doc, root, summary) {
         setText(dd, value)
         entry.append(dt, dd)
       }
-      add('插件 ID', row.pluginId)
-      if (row.className !== '') add('类名', row.className)
-      if (row.classId !== '') add('类 ID', row.classId)
-      add('大小', userDataSizeText(row))
-      if (row.archiveVersion !== null) add('归档版本', String(row.archiveVersion))
+      add(t('cad3d.panel.plugin-id'), row.pluginId)
+      if (row.className !== '') add(t('cad3d.panel.class-name'), row.className)
+      if (row.classId !== '') add(t('cad3d.panel.class-id'), row.classId)
+      add(t('cad3d.panel.size'), userDataSizeText(row))
+      if (row.archiveVersion !== null) add(t('cad3d.panel.archive-version'), String(row.archiveVersion))
       list.append(entry)
     }
     section.append(list)
@@ -1133,8 +1134,8 @@ function appendUserDataSection(doc, root, summary) {
   setText(
     hint,
     model.userData.length > 0
-      ? '不透明用户数据来自 3dm 插件私有格式：只展示类/字节大小，不解释、不可编辑。'
-      : '用户字符串来自 3dm；当前为只读展示（R5 未提供通用写入口）。',
+      ? t('cad3d.panel.opaque-user-data-comes-from-the-3dm-plugin-s')
+      : t('cad3d.panel.user-strings-come-from-3dm-currently-read-only'),
   )
   section.append(hint)
   root.append(section)
@@ -1153,7 +1154,7 @@ function appendBrepResults(doc, root, brepState) {
   const heading = doc.createElement('div')
   heading.className = 'bio-geo-group-title'
   const title = doc.createElement('span')
-  setText(title, 'B-rep 结果')
+  setText(title, t('cad3d.panel.b-rep-results'))
   const count = doc.createElement('span')
   count.className = 'bio-geo-group-count'
   setText(count, String(results.length))
@@ -1170,31 +1171,31 @@ function appendBrepResults(doc, root, brepState) {
     if (attribute !== undefined) dd.setAttribute(attribute, value)
     list.append(dt, dd)
   }
-  add('最近结果', latest.brepId)
-  add('类型', BREP_KIND_LABELS[latest.kind] ?? latest.kind, 'data-brep-kind')
+  add(t('cad3d.panel.latest-result'), latest.brepId)
+  add(t('cad3d.panel.type'), BREP_KIND_LABELS[latest.kind] ?? latest.kind, 'data-brep-kind')
   add(
-    '体积',
+    t('cad3d.panel.volume'),
     Number.isFinite(latest.volume)
       ? formatVolume(latest.volume)
-      : '—（面/边结果无体积）',
+      : t('cad3d.panel.face-edge-results-have-no-volume'),
     'data-brep-volume',
   )
   add(
-    '面积',
+    t('cad3d.panel.area'),
     Number.isFinite(latest.area) ? formatArea(latest.area) : '—',
     'data-brep-area',
   )
   add(
-    '面数',
-    Number.isInteger(latest.faceCount) ? `${latest.faceCount} 面` : '—',
+    t('cad3d.panel.faces'),
+    Number.isInteger(latest.faceCount) ? t('cad3d.panel.p0-faces', { p0: latest.faceCount }) : '—',
     'data-brep-face-count',
   )
-  add('有效', latest.valid === true ? '是' : '否', 'data-brep-valid')
+  add(t('cad3d.panel.valid'), latest.valid === true ? t('cad3d.panel.yes') : t('cad3d.panel.no'), 'data-brep-valid')
   if (Number.isFinite(latest.edgeCount) && latest.edgeCount > 0) {
-    add('交线', `${latest.edgeCount} 条`)
+    add(t('cad3d.panel.intersection'), t('cad3d.panel.p0-3', { p0: latest.edgeCount }))
   }
   if (typeof latest.meshError === 'string' && latest.meshError !== '') {
-    add('网格错误', latest.meshError)
+    add(t('cad3d.panel.mesh-error'), latest.meshError)
   }
   section.append(list)
 
@@ -1202,8 +1203,8 @@ function appendBrepResults(doc, root, brepState) {
   mode.className = 'bio-geo-props-hint'
   setText(
     mode,
-    `显示：${BREP_DISPLAY_LABELS[brepState.displayMode] ?? brepState.displayMode}；` +
-      '命令「切换显示源/结果」循环切换。',
+    t('cad3d.panel.display-p0', { p0: BREP_DISPLAY_LABELS[brepState.displayMode] ?? brepState.displayMode }) +
+      t('cad3d.panel.the-toggle-display-source-result-command-cycles'),
   )
   section.append(mode)
   root.append(section)
@@ -1212,11 +1213,11 @@ function appendBrepResults(doc, root, brepState) {
 function appendPropsHint(doc, root) {
   const title = doc.createElement('p')
   title.className = 'bio-geo-props-title'
-  setText(title, '选中对象')
+  setText(title, t('cad3d.panel.selected-object'))
   root.append(title)
   const hint = doc.createElement('p')
   hint.className = 'bio-geo-props-hint'
-  setText(hint, '点击视口对象或左栏对象行查看属性。')
+  setText(hint, t('cad3d.panel.click-an-object-in-the-viewport-or-a-row-in-the'))
   root.append(hint)
 }
 
@@ -1266,10 +1267,10 @@ function appendControlNetProps(doc, root, state) {
   const heading = doc.createElement('div')
   heading.className = 'bio-geo-group-title'
   const title = doc.createElement('span')
-  setText(title, '原生控制网')
+  setText(title, t('cad3d.panel.native-control-net'))
   const badge = doc.createElement('span')
   badge.className = 'bio-geo-group-count'
-  setText(badge, available ? '可用' : '不可用')
+  setText(badge, available ? t('cad3d.panel.available') : t('cad3d.panel.unavailable'))
   heading.append(title, badge)
   section.append(heading)
 
@@ -1289,26 +1290,26 @@ function appendControlNetProps(doc, root, state) {
     list.append(dt, dd)
     return dd
   }
-  add('能力', available ? '原生 sidecar 可用' : '不可用', {
+  add(t('cad3d.panel.capability'), available ? t('cad3d.panel.native-sidecar-available') : t('cad3d.panel.unavailable'), {
     role: 'control-net-availability',
   })
   const reason = controlNetReason(status)
-  if (reason !== null) add('不可用原因', reason, { role: 'control-net-reason' })
-  add('曲面', state.net === null || state.net === undefined ? '未创建' : controlNetSummary(state.net), {
+  if (reason !== null) add(t('cad3d.panel.unavailable-reason'), reason, { role: 'control-net-reason' })
+  add(t('cad3d.panel.surface'), state.net === null || state.net === undefined ? t('cad3d.panel.not-created') : controlNetSummary(state.net), {
     role: 'control-net-surface',
   })
   add(
-    '未修剪面',
+    t('cad3d.panel.untrimmed-face'),
     state.face === null || state.face === undefined ? '—' : untrimmedFaceSummary(state.face),
     { role: 'control-net-face' },
   )
   if (state.net !== null && state.net !== undefined) {
     const rows = state.net.poles?.length ?? 0
     const columns = rows === 0 ? 0 : state.net.poles[0]?.length ?? 0
-    add('极点', `${rows}×${columns}（可拖，松手提交 SetPole）`, { role: 'control-net-poles' })
+    add(t('cad3d.panel.poles'), t('cad3d.panel.p0-p1-drag-release-submits-setpole', { p0: rows, p1: columns }), { role: 'control-net-poles' })
   }
   if (typeof state.error === 'string' && state.error !== '') {
-    add('错误', state.error, { role: 'control-net-error' })
+    add(t('cad3d.panel.error'), state.error, { role: 'control-net-error' })
   }
   section.append(list)
 
@@ -1316,7 +1317,7 @@ function appendControlNetProps(doc, root, state) {
   hint.className = 'bio-geo-props-hint'
   setText(
     hint,
-    '原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。',
+    t('cad3d.panel.temporary-b-spline-surface-in-the-native'),
   )
   section.append(hint)
   root.append(section)
@@ -1334,10 +1335,10 @@ function appendControlPointProps(doc, root, info) {
   const heading = doc.createElement('div')
   heading.className = 'bio-geo-group-title'
   const title = doc.createElement('span')
-  setText(title, '控制点')
+  setText(title, t('cad3d.panel.control-points'))
   const count = doc.createElement('span')
   count.className = 'bio-geo-group-count'
-  setText(count, info.objectCount === 0 ? '—' : `${info.groupCount} 组 / ${info.pointCount} 点`)
+  setText(count, info.objectCount === 0 ? '—' : t('cad3d.panel.p0-groups-p1-points', { p0: info.groupCount, p1: info.pointCount }))
   heading.append(title, count)
   section.append(heading)
 
@@ -1350,26 +1351,26 @@ function appendControlPointProps(doc, root, info) {
     setText(dd, value)
     list.append(dt, dd)
   }
-  add('状态', info.enabled ? '开' : '关')
-  add('对象', info.objectCount === 0 ? '未选中可显示控制点的对象' : `${info.objectCount} 个`)
-  add('组数', String(info.groupCount))
-  add('点数', String(info.pointCount))
-  add('可增删', info.editable ? '是' : '否')
+  add(t('cad3d.panel.status'), info.enabled ? t('cad3d.panel.on') : t('cad3d.panel.off'))
+  add(t('cad3d.panel.object'), info.objectCount === 0 ? t('cad3d.panel.no-object-with-displayable-control-points') : t('cad3d.panel.p0', { p0: info.objectCount }))
+  add(t('cad3d.panel.groups'), String(info.groupCount))
+  add(t('cad3d.panel.points'), String(info.pointCount))
+  add(t('cad3d.panel.editable'), info.editable ? t('cad3d.panel.yes') : t('cad3d.panel.no'))
   if (info.selected !== null && info.selected !== undefined) {
-    add('选中控制点', `${info.selected.ordinal} / ${info.selected.total}`)
+    add(t('cad3d.panel.selected-control-points'), `${info.selected.ordinal} / ${info.selected.total}`)
     const position = Array.isArray(info.selected.position)
       ? `(${info.selected.position.map((value) => formatNumber(value, 3)).join(', ')}) m`
       : '—'
-    add('控制点坐标', position)
+    add(t('cad3d.panel.control-point-coordinates'), position)
   }
-  if (info.editable !== true && info.reason !== '') add('不可增删原因', info.reason)
+  if (info.editable !== true && info.reason !== '') add(t('cad3d.panel.reason-not-editable'), info.reason)
   if (info.groupRows.length > 0) {
     add(
-      '组',
+      t('cad3d.panel.group'),
       info.groupRows
         .map(
           (row) =>
-            `${row.label}（${row.pointCount} 点${row.readOnly ? '，只读' : ''}` +
+            t('cad3d.panel.p0-p1-points-p2', { p0: row.label, p1: row.pointCount, p2: row.readOnly ? t('cad3d.panel.read-only') : '' }) +
             `${row.note === '' ? '' : `；${row.note}`}）`,
         )
         .join('；'),
@@ -1475,7 +1476,7 @@ export function createGeoObjectsPanel(session, options = {}) {
   function runAction(name, ...args) {
     const action = actions[name]
     if (typeof action !== 'function') {
-      notify('当前宿主没有对话框能力。', 'error')
+      notify(t('cad3d.panel.the-current-host-has-no-dialog-capability'), 'error')
       return
     }
     try {
@@ -1484,7 +1485,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         notify(
           typeof result.message === 'string' && result.message !== ''
             ? result.message
-            : '图层操作失败。',
+            : t('cad3d.panel.layer-operation-failed'),
           'error',
         )
       }
@@ -1495,7 +1496,9 @@ export function createGeoObjectsPanel(session, options = {}) {
 
   return {
     id: GEO_OBJECTS_PANEL_ID,
-    title: '属性',
+    get title() {
+      return t('cad3d.panel.properties')
+    },
     slot: 'right',
     order: 24,
     icon: '◇',
@@ -1510,7 +1513,7 @@ export function createGeoObjectsPanel(session, options = {}) {
       head.className = 'bio-geo-panel-head'
       const title = doc.createElement('span')
       title.className = 'bio-geo-panel-title'
-      setText(title, '属性')
+      setText(title, t('cad3d.panel.properties'))
       const count = doc.createElement('span')
       count.className = 'bio-geo-panel-count'
       // 选中摘要：数量 + 类型（与状态栏同一份 selectionSummary 统计）。
@@ -1526,22 +1529,22 @@ export function createGeoObjectsPanel(session, options = {}) {
       const filterChip = doc.createElement('span')
       filterChip.className = 'bio-geo-panel-state-chip'
       filterChip.setAttribute('data-role', 'geo-filter')
-      filterChip.title = '选择过滤器（类型 + 图层）；命令「选择过滤器…」修改，保存立即生效'
+      filterChip.title = t('cad3d.panel.selection-filter-type-layer-change-it-with-the')
       const visibilityChip = doc.createElement('span')
       visibilityChip.className = 'bio-geo-panel-state-chip'
       visibilityChip.setAttribute('data-role', 'geo-visibility')
-      visibilityChip.title = '对象级隐藏/隔离状态；命令「隐藏 / 隔离 / 显示全部 / 显示选中」'
+      visibilityChip.title = t('cad3d.panel.object-level-hide-isolate-state-use-the-hide')
       const subObjectChip = doc.createElement('span')
       subObjectChip.className = 'bio-geo-panel-state-chip'
       subObjectChip.setAttribute('data-role', 'geo-subobject')
       subObjectChip.title =
-        '子对象模式（顶点/边/面）：单击网格高亮子对象，Ctrl/⌘ 切换、Shift 追加，Esc 清空'
+        t('cad3d.panel.sub-object-mode-vertex-edge-face-click-the-mesh')
       // 控制点模式（阶段 A）常驻一行：开关是功能区命令，这里只读摘要。
       const controlPointChip = doc.createElement('span')
       controlPointChip.className = 'bio-geo-panel-state-chip'
       controlPointChip.setAttribute('data-role', 'geo-controlpoints-state')
       controlPointChip.title =
-        '控制点模式：命令「打开控制点 / 关闭控制点 / 插入控制点 / 删除控制点」'
+        t('cad3d.panel.control-point-mode-use-the-show-control-points')
       stateRow.append(filterChip, visibilityChip, subObjectChip, controlPointChip)
       root.append(stateRow)
 
@@ -1550,15 +1553,15 @@ export function createGeoObjectsPanel(session, options = {}) {
         const document = state?.document ?? null
         const currentFilters = filters?.get?.() ?? null
         if (currentFilters === null) {
-          setText(filterChip, '过滤器：全部')
+          setText(filterChip, t('cad3d.panel.filter-all'))
         } else {
           setText(filterChip, formatFilterState(document, currentFilters))
           filterChip.classList.toggle('is-active', isFilterDefault(currentFilters) !== true)
         }
         const visibilityText =
-          typeof visibility?.text === 'function' ? visibility.text(document) : '可见：全部'
+          typeof visibility?.text === 'function' ? visibility.text(document) : t('cad3d.panel.visible-all')
         setText(visibilityChip, visibilityText)
-        visibilityChip.classList.toggle('is-active', visibilityText.startsWith('隔离'))
+        visibilityChip.classList.toggle('is-active', visibilityText.startsWith(t('cad3d.panel.isolated')))
         const subState =
           subSelection?.snapshot?.() ?? subSelection?.get?.() ?? { mode: false, selection: null }
         setText(subObjectChip, formatSubSelectionState(subState))
@@ -1572,7 +1575,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         const info = controlPointPanelInfoFromState(state, enabled)
         lastControlPointInfo = info
         setText(controlPointChip, info.text)
-        controlPointChip.title = info.detail === '' ? '控制点模式' : info.detail
+        controlPointChip.title = info.detail === '' ? t('cad3d.panel.control-point-mode') : info.detail
         controlPointChip.classList.toggle('is-active', enabled)
       }
       /** 最近一帧的控制点摘要；属性区与状态 chip 共用同一份纯函数结果。 */
@@ -1591,8 +1594,8 @@ export function createGeoObjectsPanel(session, options = {}) {
         button.className = 'bio-geo-btn bio-geo-annotation-edit'
         button.setAttribute('data-action', 'edit-annotation')
         button.setAttribute('data-geo-id', summary.id)
-        setText(button, '编辑标注…')
-        button.title = '修改精度/覆盖文字/字高/旋转等标注参数（一条 undo）'
+        setText(button, t('cad3d.panel.edit-annotation'))
+        button.title = t('cad3d.panel.edit-annotation-parameters-such-as-precision')
         button.addEventListener('click', () => {
           runAction('editAnnotation', summary.id)
         })
@@ -1614,8 +1617,8 @@ export function createGeoObjectsPanel(session, options = {}) {
           button.className = 'bio-geo-btn bio-geo-typed-curve-edit'
           button.setAttribute('data-action', 'edit-curve')
           button.setAttribute('data-geo-id', summary.id)
-          setText(button, '编辑参数…')
-          button.title = '按类型编辑端点/圆心半径角度/长短轴/折线顶点（一条 undo）'
+          setText(button, t('cad3d.panel.edit-parameters'))
+          button.title = t('cad3d.panel.edit-endpoints-center-radius-angles-major-minor')
           button.addEventListener('click', () => runAction('editCurve', summary.id))
           row.append(button)
         }
@@ -1625,8 +1628,8 @@ export function createGeoObjectsPanel(session, options = {}) {
           button.className = 'bio-geo-btn bio-geo-typed-curve-reverse'
           button.setAttribute('data-action', 'reverse-curve')
           button.setAttribute('data-geo-id', summary.id)
-          setText(button, '反转方向')
-          button.title = '保持类型反转曲线参数方向（一条 undo）'
+          setText(button, t('cad3d.panel.reverse-direction'))
+          button.title = t('cad3d.panel.reverse-curve-parameter-direction-while-keeping')
           button.addEventListener('click', () => runAction('reverseCurve', summary.id))
           row.append(button)
         }
@@ -1643,7 +1646,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         section.setAttribute('data-role', 'geo-measurement')
         const heading = doc.createElement('p')
         heading.className = 'bio-geo-props-title'
-        setText(heading, '只读测量')
+        setText(heading, t('cad3d.panel.read-only-measurement'))
         section.append(heading)
         const list = doc.createElement('dl')
         list.className = 'bio-geo-props-list'
@@ -1655,15 +1658,15 @@ export function createGeoObjectsPanel(session, options = {}) {
           list.append(dt, dd)
         }
         add(
-          '结果',
+          t('cad3d.panel.result'),
           current === null
-            ? '—（用「距离 / 角度 / 面积」命令点选）'
+            ? t('cad3d.panel.use-the-distance-angle-area-commands')
             : current.text,
         )
         if (current !== null) {
-          add('类型', GEO_MEASUREMENT_LABELS[current.kind] ?? current.kind)
-          add('点数', `${current.points.length} 个`)
-          add('说明', '只读：显示数值+单位，不写入文档')
+          add(t('cad3d.panel.type'), GEO_MEASUREMENT_LABELS[current.kind] ?? current.kind)
+          add(t('cad3d.panel.points'), t('cad3d.panel.p0', { p0: current.points.length }))
+          add(t('cad3d.panel.notes'), t('cad3d.panel.read-only-shows-value-unit-does-not-write-to'))
         }
         section.append(list)
         props.append(section)
@@ -1701,7 +1704,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         const heading = doc.createElement('div')
         heading.className = 'bio-geo-group-title'
         const title = doc.createElement('span')
-        setText(title, '子对象属性')
+        setText(title, t('cad3d.panel.sub-object-properties'))
         heading.append(title)
         section.append(heading)
         const list = doc.createElement('dl')
@@ -1717,17 +1720,17 @@ export function createGeoObjectsPanel(session, options = {}) {
         for (const [objectId, record] of groups) {
           const object = findObject(state.document, objectId)
           if (object === undefined || object.kind !== 'polysurface') continue
-          add('多重曲面', `${objectId}（面 ${object.topology?.faces?.length ?? 0} / 边 ${object.topology?.edges?.length ?? 0}）`)
+          add(t('cad3d.panel.polysurface'), t('cad3d.panel.p0-faces-p1-edges-p2', { p0: objectId, p1: object.topology?.faces?.length ?? 0, p2: object.topology?.edges?.length ?? 0 }))
           if (record.faces.length > 0) {
             const faces = record.faces
               .map((index) => polySurfaceSubObjectProperties(object, 'face', index))
               .filter((entry) => entry !== null)
-            add('面号', faces.map((entry) => entry.index).join(', '), 'poly-face-indices')
+            add(t('cad3d.panel.face-number'), faces.map((entry) => entry.index).join(', '), 'poly-face-indices')
             const areas = faces
               .map((entry) => entry.area)
               .filter((area) => Number.isFinite(area))
             add(
-              '面积',
+              t('cad3d.panel.area'),
               areas.length === 0
                 ? '—'
                 : formatArea(areas.reduce((sum, area) => sum + area, 0)),
@@ -1737,18 +1740,18 @@ export function createGeoObjectsPanel(session, options = {}) {
               .map((entry) => entry.triangleCount)
               .filter((count) => Number.isInteger(count))
             add(
-              '显示三角',
-              triangles.length === 0 ? '—' : `${triangles.reduce((sum, n) => sum + n, 0)} 个`,
+              t('cad3d.panel.display-triangles'),
+              triangles.length === 0 ? '—' : t('cad3d.panel.p0', { p0: triangles.reduce((sum, n) => sum + n, 0) }),
             )
             add(
-              '相邻边',
+              t('cad3d.panel.adjacent-edges'),
               faces
-                .map((entry) => `面 ${entry.index}：${entry.adjacentEdges} 条`)
+                .map((entry) => t('cad3d.panel.face-p0-p1', { p0: entry.index, p1: entry.adjacentEdges }))
                 .join('；'),
             )
             const colors = faces.map((entry) => entry.color)
             const color = colors.find((value) => typeof value === 'string') ?? null
-            add('面颜色', color ?? '对象 / 图层色', 'poly-face-color-text')
+            add(t('cad3d.panel.face-color'), color ?? t('cad3d.panel.object-layer-color'), 'poly-face-color-text')
             // 颜色输入：只在单选一张面时给确定值；多面时用第一张的当前色预填，
             // 用户选一个颜色会覆盖所有已选面（Rhino 的逐面颜色同口径）。
             const colorRow = doc.createElement('div')
@@ -1757,7 +1760,7 @@ export function createGeoObjectsPanel(session, options = {}) {
             input.type = 'color'
             input.value = color ?? themeHexColor(doc, '--bio-surface')
             input.setAttribute('data-role', 'poly-face-color')
-            input.title = '设置选中面的颜色（逐面样式）'
+            input.title = t('cad3d.panel.set-the-color-of-selected-faces-per-face-style')
             input.addEventListener('change', () => {
               runAction('setPolyFaceColor', String(input.value).toUpperCase())
             })
@@ -1765,8 +1768,8 @@ export function createGeoObjectsPanel(session, options = {}) {
             clear.type = 'button'
             clear.className = 'bio-geo-btn'
             clear.setAttribute('data-action', 'poly-face-color-clear')
-            setText(clear, '清除面颜色')
-            clear.title = '删除选中面的颜色覆盖，恢复对象/图层色（一条 undo）'
+            setText(clear, t('cad3d.panel.clear-face-color'))
+            clear.title = t('cad3d.panel.remove-the-selected-faces-color-override-and')
             clear.addEventListener('click', () => runAction('setPolyFaceColor', null))
             colorRow.append(input, clear)
             list.append(colorRow)
@@ -1775,24 +1778,24 @@ export function createGeoObjectsPanel(session, options = {}) {
             const edges = record.edges
               .map((index) => polySurfaceSubObjectProperties(object, 'edge', index))
               .filter((entry) => entry !== null)
-            add('边号', edges.map((entry) => entry.index).join(', '), 'poly-edge-indices')
+            add(t('cad3d.panel.edge-number'), edges.map((entry) => entry.index).join(', '), 'poly-edge-indices')
             const lengths = edges
               .map((entry) => entry.length)
               .filter((length) => Number.isFinite(length))
             add(
-              '长度（折线）',
+              t('cad3d.panel.length-polyline'),
               lengths.length === 0
                 ? '—'
                 : formatLength(lengths.reduce((sum, length) => sum + length, 0)),
               'poly-edge-length',
             )
             add(
-              '相邻面',
+              t('cad3d.panel.adjacent-faces'),
               edges
                 .map((entry) =>
                   entry.faceIndices.length === 0
-                    ? `边 ${entry.index}：—`
-                    : `边 ${entry.index}：面 ${entry.faceIndices.join('/')}`,
+                    ? t('cad3d.panel.edge-p0', { p0: entry.index })
+                    : t('cad3d.panel.edge-p0-face-p1', { p0: entry.index, p1: entry.faceIndices.join('/') }),
                 )
                 .join('；'),
               'poly-edge-faces',
@@ -1805,19 +1808,19 @@ export function createGeoObjectsPanel(session, options = {}) {
 
       function render() {
         const state = session.getState()
-        count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
+        count.textContent = state.loaded ? t('cad3d.panel.p0-objects', { p0: state.objectCount }) : t('cad3d.panel.not-loaded')
         // P200：过滤器 / 隐藏隔离 / 子对象三块常驻状态与列表同一帧刷新。
         renderSelectionState(state)
         const selectedSummary = selectionSummary(state.document, state.selectedIds)
         selection.textContent =
           selectedSummary.count === 0
-            ? '未选中'
-            : `选中 ${selectedSummary.count}（${selectedSummary.text}）`
+            ? t('cad3d.panel.no-selection')
+            : t('cad3d.panel.p0-selected-p1', { p0: selectedSummary.count, p1: selectedSummary.text })
         selection.classList.toggle('is-active', selectedSummary.count > 0)
         selection.title =
           selectedSummary.count === 0
-            ? '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
-            : `已选 ${selectedSummary.count} 个：${selectedSummary.text}`
+            ? t('cad3d.panel.click-to-select-ctrl-toggles-shift-adds-drag')
+            : t('cad3d.panel.p0-selected-p1-2', { p0: selectedSummary.count, p1: selectedSummary.text })
 
         props.textContent = ''
         // B-rep 结果与几何文档相互独立（实体在 /api/solid 里），未加载文档也照常显示。
@@ -1831,10 +1834,10 @@ export function createGeoObjectsPanel(session, options = {}) {
           setText(
             empty,
             state.status === 'loading'
-              ? '正在读取几何文档…'
+              ? t('cad3d.panel.loading-geometry-document')
               : state.lastError !== null
                 ? state.lastError
-                : '尚未加载几何文档。',
+                : t('cad3d.panel.geometry-document-not-loaded-yet'),
           )
           props.append(empty)
           appendMeasurementSection()
@@ -1894,6 +1897,8 @@ export function createGeoObjectsPanel(session, options = {}) {
       }
 
       const unsubscribe = session.subscribe(render)
+      // 语言切换时整块属性区/状态条按新词条重画（标题 getter 也随 t() 现算）。
+      const unsubscribeLocale = subscribeLocale(() => render())
       // 内核网格/面积异步就绪时属性区要自动从「未就绪」变成面积数字。
       const unsubscribeSurface =
         typeof surfaceSession?.subscribe === 'function'
@@ -1937,6 +1942,7 @@ export function createGeoObjectsPanel(session, options = {}) {
 
       return () => {
         unsubscribe()
+        unsubscribeLocale()
         unsubscribeSurface()
         unsubscribeMesh()
         unsubscribeBrep()

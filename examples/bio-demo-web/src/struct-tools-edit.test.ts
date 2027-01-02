@@ -2184,6 +2184,7 @@ test('Link v10 工具：add_link 走 linkPropertyId + beta / linkAxes；get_memb
   const info = member.value.member as Record<string, unknown>
   assert.equal(info['linkPropertyId'], propertyId)
   assert.equal(info['linkPropertyType'], 'linear')
+  assert.equal(info['stiffness'], undefined, 'get_member 不再返回成员级内联刚度')
   assert.equal(info['beta'], 0.2)
   assert.deepEqual(info['linkAxes'], { x: [1, 0, 0], y: [0, 1, 0] })
 
@@ -2201,15 +2202,21 @@ test('Link v10 工具：add_link 走 linkPropertyId + beta / linkAxes；get_memb
   assert.equal(updatedInfo['beta'], 0.5)
   assert.equal(updatedInfo['linkAxes'], undefined, 'clear:["linkAxes"] 应删掉 linkAxes')
 
-  // 清掉唯一的 linkPropertyId（没有 stiffness）→ 请求层拒绝、不记历史。
+  // 清掉唯一的 linkPropertyId → 工具执行路径到达请求层时拒绝、不记历史
+  // （schema 的 clear 枚举里已经不再提供 linkPropertyId）。
   const undoBeforeReject = undoSteps(harness)
-  const rejected = await call(harness, 'struct.update_link', {
-    id: linkId,
-    patch: {},
-    clear: ['linkPropertyId'],
-  })
-  assert.equal(rejected.ok, false)
-  if (!rejected.ok) assert.match(rejected.error, /link-stiffness-required/)
+  const updateTool = toolNamed(harness, 'struct.update_link')
+  let rejected: unknown
+  try {
+    await updateTool.execute(
+      { id: linkId, patch: {}, clear: ['linkPropertyId'] },
+      { callId: 'reject-clear-link-property', caller: 'agent', confirmed: true },
+    )
+  } catch (error) {
+    rejected = error
+  }
+  assert.ok(rejected instanceof Error, '清掉 linkPropertyId 必须被拒绝')
+  if (rejected instanceof Error) assert.match(rejected.message, /link-property-required/)
   assert.equal(undoSteps(harness), undoBeforeReject)
 
   // 1-joint 落地 Link 通过同一工具可建。
@@ -2217,7 +2224,7 @@ test('Link v10 工具：add_link 走 linkPropertyId + beta / linkAxes；get_memb
     link: {
       kind: 'link',
       joints: [joints[0]],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: propertyId,
       linkGround: true,
     },
   })
@@ -2229,4 +2236,88 @@ test('Link v10 工具：add_link 走 linkPropertyId + beta / linkAxes；get_memb
   assert.equal(groundedMember.ok, true)
   if (!groundedMember.ok) return
   assert.equal((groundedMember.value.member as Record<string, unknown>)['linkGround'], true)
+})
+
+test('Link 工具 schema：必须 linkPropertyId、不再有 stiffness；执行路径实际拒绝内联刚度与缺失引用', async () => {
+  const harness = createHarness()
+  type ObjectSpec = {
+    readonly required?: boolean
+    readonly description?: string
+    readonly properties: Readonly<Record<string, { readonly required?: boolean }>>
+  }
+  const add = toolNamed(harness, 'struct.add_link')
+  const update = toolNamed(harness, 'struct.update_link')
+  const addLink = add.parameters['link'] as ObjectSpec
+  const updatePatch = update.parameters['patch'] as ObjectSpec
+  const updateClear = update.parameters['clear'] as {
+    readonly items: { readonly enum?: readonly string[] }
+  }
+  assert.equal(addLink.required, true)
+  assert.equal(addLink.properties['linkPropertyId']?.required, true, 'add_link 的 linkPropertyId 必须必填')
+  assert.equal(addLink.properties['stiffness'], undefined, 'add_link schema 不得再声明 stiffness')
+  assert.match(addLink.description ?? '', /必须提供 linkPropertyId/)
+  assert.doesNotMatch(addLink.description ?? '', /至少给一个|并存时/)
+  assert.equal(updatePatch.properties['stiffness'], undefined, 'update_link patch 不得再声明 stiffness')
+  assert.notEqual(
+    updatePatch.properties['linkPropertyId']?.required,
+    true,
+    'update 的 linkPropertyId 省略 = 不改，不是必填新值',
+  )
+  const clearEnum = updateClear.items.enum ?? []
+  assert.equal(clearEnum.includes('stiffness'), false, 'clear 枚举不得再提供 stiffness')
+  assert.equal(clearEnum.includes('linkPropertyId'), false, 'clear 枚举不得提供清除必需引用')
+  assert.match(update.description, /linkPropertyId 是必需引用/)
+  assert.doesNotMatch(update.description, /clear:\["stiffness"\]/)
+  const getMember = toolNamed(harness, 'struct.get_member')
+  const memberOutput = getMember.output?.schema as
+    | { readonly properties?: Readonly<Record<string, { readonly properties?: Readonly<Record<string, unknown>> }>> }
+    | undefined
+  assert.equal(
+    memberOutput?.properties?.['member']?.properties?.['stiffness'],
+    undefined,
+    'get_member 输出 schema 不得再声明兼容简写 stiffness',
+  )
+
+  const first = await call(harness, 'struct.add_joint', { point: [14, 0, 0] })
+  const second = await call(harness, 'struct.add_joint', { point: [14, 1, 0] })
+  assert.equal(first.ok && second.ok, true)
+  if (!first.ok || !second.ok) return
+  const joints = [first.value.id as number, second.value.id as number]
+  let propertyId = ''
+  harness.workbench.edit((store) => {
+    propertyId = store.addLinkProperty({
+      id: '',
+      name: '工具拒绝测试属性',
+      type: 'linear',
+      directions: { U2: { effectiveStiffness: 1e6 } },
+    })
+  })
+  const beforeUndo = undoSteps(harness)
+  const context = { callId: 'link-stiffness-rejected', caller: 'agent' as const, confirmed: true }
+
+  let stiffnessError: unknown
+  try {
+    await add.execute(
+      { link: { joints, linkPropertyId: propertyId, stiffness: [0, 0, 1e6, 0, 0, 0] } },
+      context,
+    )
+  } catch (error) {
+    stiffnessError = error
+  }
+  assert.ok(stiffnessError instanceof Error, '工具执行路径必须拒绝绕过 schema 传进来的 stiffness')
+  if (stiffnessError instanceof Error) {
+    assert.match(stiffnessError.message, /link-stiffness-not-supported/)
+  }
+
+  let missingError: unknown
+  try {
+    await add.execute({ link: { joints } }, context)
+  } catch (error) {
+    missingError = error
+  }
+  assert.ok(missingError instanceof Error, '工具执行路径必须拒绝缺少 linkPropertyId 的 Link')
+  if (missingError instanceof Error) {
+    assert.match(missingError.message, /link-property-required/)
+  }
+  assert.equal(undoSteps(harness), beforeUndo, '被拒绝的工具调用不改文档、不占撤销步')
 })

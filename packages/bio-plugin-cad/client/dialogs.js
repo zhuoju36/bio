@@ -28,6 +28,7 @@ import {
   sortStyles,
   textStyleSummary,
 } from './styles.js'
+import { t } from './i18n.js'
 
 /** 对话框样式（只使用 token）。 */
 export const CAD_DIALOG_STYLES = `
@@ -225,7 +226,7 @@ function openCadDialog(api, options) {
   const canShell = api !== null && typeof api.openDialogShell === 'function'
   const canDialog = api !== null && typeof api.openDialog === 'function'
   if (!canShell && !canDialog) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开该窗口。', 'error')
+    api?.notify?.(t("cad.dialogs.the-current-host-does-not-have-the-dialog-box-ca"), 'error')
     return null
   }
   const size = CAD_DIALOG_SIZES.has(options.size) ? options.size : 'standard'
@@ -246,7 +247,7 @@ function openCadDialog(api, options) {
     return handle
   } catch (error) {
     api?.notify?.(
-      `无法打开「${options.title}」：${error instanceof Error ? error.message : String(error)}`,
+      t("cad.dialogs.unable-to-open-p0-p1", { p0: String(options.title), p1: String(error instanceof Error ? error.message : String(error)) }),
       'error',
     )
     return null
@@ -366,7 +367,7 @@ async function fetchDraftFiles() {
     const response = await fetch('/api/draft/files')
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
-      return { ok: false, message: payload.error ?? `读取文件列表失败（HTTP ${response.status}）` }
+      return { ok: false, message: payload.error ?? t("cad.dialogs.failed-to-read-file-list-http-p0", { p0: String(response.status) }) }
     }
     return {
       ok: true,
@@ -377,7 +378,7 @@ async function fetchDraftFiles() {
   } catch (failure) {
     return {
       ok: false,
-      message: `读取文件列表失败：${failure instanceof Error ? failure.message : String(failure)}`,
+      message: t("cad.dialogs.failed-to-read-file-list-p0", { p0: String(failure instanceof Error ? failure.message : String(failure)) }),
     }
   }
 }
@@ -388,7 +389,7 @@ function renderFileRows(doc, files, list, input, onPick = undefined) {
   if (files.length === 0) {
     const empty = doc.createElement('p')
     empty.className = 'bio-cad-dialog-empty'
-    empty.textContent = '图纸目录里还没有 DXF/DWG 文件。可先用「另存为」保存一张 DXF。'
+    empty.textContent = t("cad.dialogs.there-are-no-dxf-dwg-files-in-the-drawing-direct")
     list.append(empty)
     return
   }
@@ -421,8 +422,8 @@ function appendSidecarHint(doc, form, listState) {
   hint.className = 'bio-cad-dialog-hint'
   hint.dataset.role = 'cad-dialog-dwg-sidecar'
   hint.textContent =
-    '本机未配置 DWG 原生 sidecar：DWG 打开会给出可操作错误（DXF 不受影响）。' +
-    '桌面端随包携带，开发环境设置 DRAFT_SIDECAR_BIN。'
+    t("cad.dialogs.dwg-native-sidecar-is-not-configured-natively-dw") +
+    t("cad.dialogs.the-desktop-version-is-included-with-the-package")
   form.append(hint)
 }
 
@@ -443,9 +444,9 @@ function setBusy(button, busy, busyText, idleText) {
 export async function openFileOpenDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.file-open',
-    title: '打开图纸',
-    description: '从图纸目录选择一个 DXF 或 DWG 文件；打开会替换当前图纸（未保存的改动会丢失）。',
-    hint: '图纸目录由服务端管理。DWG 为只读；DWG 默认最多加载 20 万实体。',
+    title: t("cad.dialogs.open-drawing"),
+    description: t("cad.dialogs.select-a-dxf-or-dwg-file-from-the-drawing-catalo"),
+    hint: t("cad.dialogs.the-drawing-directory-is-managed-by-the-server-d"),
     role: 'cad-file-open',
   })
   if (shell === null) return
@@ -456,10 +457,10 @@ export async function openFileOpenDialog(api, viewport) {
   const blocksMode = selectInput(
     doc,
     [
-      { value: 'auto', label: '自动（大图纸只加载顶层）' },
-      { value: 'all', label: '全部块（整份打开，较慢）' },
-      { value: 'top-level', label: '仅顶层（块按需加载）' },
-      { value: 'none', label: '不加载块定义' },
+      { value: 'auto', label: t("cad.dialogs.automatic-only-the-top-layer-is-loaded-for-large") },
+      { value: 'all', label: t("cad.dialogs.all-blocks-open-in-full-slower") },
+      { value: 'top-level', label: t("cad.dialogs.top-level-only-blocks-are-loaded-on-demand") },
+      { value: 'none', label: t("cad.dialogs.do-not-load-block-definitions") },
     ],
     'auto',
     'cad-file-open-blocks-mode',
@@ -472,23 +473,23 @@ export async function openFileOpenDialog(api, viewport) {
   groupsInput.dataset.role = 'cad-file-open-groups'
   const groupsText = doc.createElement('span')
   groupsText.className = 'bio-cad-dialog-label'
-  groupsText.textContent = '加载命名编组（DWG 组导入后可在编组管理器选择/解除）'
+  groupsText.textContent = t("cad.dialogs.load-named-groups-imported-dwg-groups-can-be-sel")
   groupsLabel.append(groupsInput, groupsText)
   form.append(
-    fieldRow(api, doc, '文件名', input),
+    fieldRow(api, doc, t("cad.dialogs.file-name"), input),
     fieldRow(
       api,
       doc,
-      '图层（可选）',
+      t("cad.dialogs.layers-optional"),
       layersInput,
-      '逗号分隔；DWG 可先只加载需要的图层（如 Part,0），留空 = 全部',
+      t("cad.dialogs.comma-separated-dwg-can-first-load-only-the-requ"),
     ),
     fieldRow(
       api,
       doc,
-      '块加载',
+      t("cad.dialogs.block-loading"),
       blocksMode,
-      '大图纸默认只加载顶层图元与块名清单；块在「块管理器 → 未加载的块」按需加载',
+      t("cad.dialogs.large-drawings-only-load-the-top-level-entities"),
     ),
     groupsLabel,
   )
@@ -513,14 +514,14 @@ export async function openFileOpenDialog(api, viewport) {
     localButton.type = 'button'
     localButton.className = 'bio-cad-dialog-btn'
     localButton.dataset.role = 'cad-file-open-local'
-    localButton.textContent = '从本机选择…'
+    localButton.textContent = t("cad.dialogs.choose-from-this-machine")
     localButton.addEventListener('click', () => {
       void (async () => {
         let picked
         try {
           picked = await fileIO.pick({
             accept: ['.dxf', '.dwg'],
-            title: '从本机打开图纸',
+            title: t("cad.dialogs.open-drawing-from-this-machine"),
             allowPath: true,
           })
         } catch (error) {
@@ -531,7 +532,7 @@ export async function openFileOpenDialog(api, viewport) {
         const wire =
           typeof fileIO.toSourcePayload === 'function' ? fileIO.toSourcePayload(picked) : null
         if (wire === null || wire === undefined) {
-          showError('当前宿主无法把选择的图纸转换成文件来源。')
+          showError(t("cad.dialogs.the-current-host-cannot-convert-the-selected-dra"))
           return
         }
         localSource = wire
@@ -542,7 +543,7 @@ export async function openFileOpenDialog(api, viewport) {
               ? (picked.path.trim().split(/[\\/]+/u).pop() ?? 'drawing.dxf')
               : 'drawing.dxf'
         input.value = localDisplayName
-        fileHint.textContent = `本机文件：${picked.path ?? picked.name ?? localDisplayName}`
+        fileHint.textContent = t("cad.dialogs.native-file-p0", { p0: String(picked.path ?? picked.name ?? localDisplayName) })
       })()
     })
     form.append(localButton)
@@ -575,7 +576,7 @@ export async function openFileOpenDialog(api, viewport) {
     if (busy) return
     const name = input.value.trim()
     if (name === '' && localSource === null) {
-      showError('请选择或输入要打开的文件名')
+      showError(t("cad.dialogs.please-select-or-enter-the-file-name-to-open"))
       return
     }
     const layers = parseLayerList(layersInput.value)
@@ -585,7 +586,7 @@ export async function openFileOpenDialog(api, viewport) {
     if (blocksMode.value !== 'auto') options.blocksMode = blocksMode.value
     if (groupsInput.checked !== true) options.groups = false
     busy = true
-    setBusy(primary, true, '打开中…（大图纸约 20–30 秒）', '打开')
+    setBusy(primary, true, t("cad.dialogs.opening-about-20-30-seconds-for-large-drawings"), t("cad.commands.open"))
     try {
       // maxEntities/backgroundFullIndex 仍用服务端默认策略；需要全量索引时由
       // 脚本/后续入口传（协议已支持，见 /api/draft/open）。
@@ -595,19 +596,19 @@ export async function openFileOpenDialog(api, viewport) {
         localSource === null ? options : { ...options, source: localSource },
       )
       if (result?.ok !== true) {
-        showError(result?.message ?? '打开失败')
+        showError(result?.message ?? t("cad.dialogs.open-failed"))
         return
       }
       showError(null)
       handle.close()
-      api?.notify?.(result.message ?? '已打开图纸')
+      api?.notify?.(result.message ?? t("cad.dialogs.drawing-opened"))
     } finally {
       busy = false
-      setBusy(primary, false, '', '打开')
+      setBusy(primary, false, '', t("cad.commands.open"))
     }
   }
-  button('取消', false, () => handle.close())
-  const primary = button('打开', true, submit)
+  button(t("cad.session.cancel"), false, () => handle.close())
+  const primary = button(t("cad.commands.open"), true, submit)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
@@ -631,7 +632,7 @@ async function saveAsThroughTarget(api, viewport, fileIO) {
     target = await fileIO.save({ name: suggested, mime: 'application/dxf', allowPath: true })
   } catch (error) {
     api?.notify?.(
-      `选择保存目标失败：${error instanceof Error ? error.message : String(error)}`,
+      t("cad.dialogs.failed-to-select-save-target-p0", { p0: String(error instanceof Error ? error.message : String(error)) }),
       'error',
     )
     return
@@ -639,10 +640,10 @@ async function saveAsThroughTarget(api, viewport, fileIO) {
   if (target === null || target === undefined) return
   const result = await viewport?.saveFileAsToTarget?.(target)
   if (result?.ok !== true) {
-    api?.notify?.(result?.message ?? '另存失败', 'error')
+    api?.notify?.(result?.message ?? t("cad.dialogs.save-failed"), 'error')
     return
   }
-  api?.notify?.(result.message ?? '已另存为')
+  api?.notify?.(result.message ?? t("cad.dialogs.saved-as"))
 }
 
 /** 「另存为」对话框。 */
@@ -655,9 +656,9 @@ export function openSaveAsDialog(api, viewport) {
   }
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.file-save-as',
-    title: '另存为',
-    description: '把当前图纸写成 DXF；文件名相对图纸目录，保存后返回真实绝对路径。',
-    hint: '只写 DXF（DWG 只读，不写回）；扩展名缺省补 .dxf；同名文件会被覆盖（原内容不可恢复）。',
+    title: t("cad.commands.save-as"),
+    description: t("cad.dialogs.write-the-current-drawing-as-dxf-the-file-name-i"),
+    hint: t("cad.dialogs.write-only-dxf-dwg-is-read-only-and-does-not-wri"),
     role: 'cad-file-save-as',
   })
   if (shell === null) return
@@ -665,31 +666,31 @@ export function openSaveAsDialog(api, viewport) {
   const current = viewport?.commandState?.()?.fileName
   const suggested = `${String(current ?? 'drawing').replace(/\.dxf$/i, '')}-copy.dxf`
   const input = textInput(doc, suggested, 'drawing.dxf', 'cad-save-as-name')
-  form.append(fieldRow(api, doc, '文件名', input))
+  form.append(fieldRow(api, doc, t("cad.dialogs.file-name"), input))
   form.append(shell.error)
 
   const submit = async () => {
     const name = input.value.trim()
     if (name === '') {
-      showError('文件名不能为空')
+      showError(t("cad.dialogs.file-name-cannot-be-empty"))
       return
     }
     if (draftFileFormat(name) === 'dwg') {
       // 服务端也会拒绝；这里先给即时反馈，省一次往返。
-      showError('DWG 是只读格式，不能写回；请另存为 .dxf')
+      showError(t("cad.dialogs.dwg-is-a-read-only-format-and-cannot-be-written"))
       return
     }
     const result = await viewport?.saveFileAs?.(name)
     if (result?.ok !== true) {
-      showError(result?.message ?? '另存失败')
+      showError(result?.message ?? t("cad.dialogs.save-failed"))
       return
     }
     showError(null)
     handle.close()
-    api?.notify?.(result.message ?? '已另存为')
+    api?.notify?.(result.message ?? t("cad.dialogs.saved-as"))
   }
-  button('取消', false, () => handle.close())
-  button('另存为', true, submit)
+  button(t("cad.session.cancel"), false, () => handle.close())
+  button(t("cad.commands.save-as"), true, submit)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
@@ -703,9 +704,9 @@ export function openSaveAsDialog(api, viewport) {
 export async function openXrefAttachDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.xref-attach',
-    title: '附着外部参照',
-    description: '选择一个 DXF 或 DWG 作为外部参照读入当前图纸（只读显示，可重载/卸载/绑定）。',
-    hint: '参照按真实文件读取；DWG 走原生 sidecar，默认最多 20 万实体，截断状态在参照管理器可见。',
+    title: t("cad.dialogs.attach-xref"),
+    description: t("cad.dialogs.select-a-dxf-or-dwg-to-read-into-the-current-dra"),
+    hint: t("cad.dialogs.the-reference-is-read-as-a-real-file-dwg-uses-th"),
     role: 'cad-xref-attach',
   })
   if (shell === null) return
@@ -713,19 +714,19 @@ export async function openXrefAttachDialog(api, viewport) {
   const input = textInput(doc, '', 'xref.dxf', 'cad-xref-attach-name')
   const layersInput = textInput(doc, '', 'Part,0', 'cad-xref-attach-layers')
   form.append(
-    fieldRow(api, doc, '参照文件', input),
+    fieldRow(api, doc, t("cad.dialogs.reference-file"), input),
     fieldRow(
       api,
       doc,
-      '图层（可选）',
+      t("cad.dialogs.layers-optional"),
       layersInput,
-      '逗号分隔；只加载参照里的部分图层，留空 = 全部',
+      t("cad.dialogs.comma-separated-only-load-some-layers-in-the-ref"),
     ),
   )
   const fileHint = doc.createElement('p')
   fileHint.className = 'bio-cad-dialog-hint'
   fileHint.dataset.role = 'cad-xref-attach-file-hint'
-  fileHint.textContent = 'DWG 参照为只读；大图纸默认截断显示，不会把整份文件读进内存。'
+  fileHint.textContent = t("cad.dialogs.dwg-reference-is-read-only-large-drawings-are-tr")
   const list = doc.createElement('div')
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-xref-attach-list'
@@ -737,8 +738,8 @@ export async function openXrefAttachDialog(api, viewport) {
     const file = fileOf(input.value.trim())
     fileHint.textContent =
       file === null
-        ? 'DWG 参照为只读；大图纸默认截断显示，不会把整份文件读进内存。'
-        : `${describeDraftFile(file)}；DWG 参照只读，默认最多 20 万实体。`
+        ? t("cad.dialogs.dwg-reference-is-read-only-large-drawings-are-tr")
+        : t("cad.dialogs.p0-dwg-reference-is-read-only-with-a-maximum-of", { p0: String(describeDraftFile(file)) })
   }
   if (listState.ok) renderFileRows(doc, listState.files, list, input, updateHint)
   else {
@@ -755,31 +756,31 @@ export async function openXrefAttachDialog(api, viewport) {
     if (busy) return
     const name = input.value.trim()
     if (name === '') {
-      showError('请选择或输入参照文件名')
+      showError(t("cad.dialogs.please-select-or-enter-a-reference-file-name"))
       return
     }
     const layers = parseLayerList(layersInput.value)
     busy = true
-    setBusy(primary, true, '读取中…（大图纸约 20–30 秒）', '附着')
+    setBusy(primary, true, t("cad.dialogs.loading-about-20-30-seconds-for-large-drawings"), t("cad.dialogs.attach"))
     try {
       const result = await viewport?.attachXref?.(
         name,
         layers.length === 0 ? {} : { layers },
       )
       if (result?.ok !== true) {
-        showError(result?.message ?? '附着失败')
+        showError(result?.message ?? t("cad.dialogs.attachment-failed"))
         return
       }
       showError(null)
       handle.close()
-      api?.notify?.(result.message ?? '已附着外部参照')
+      api?.notify?.(result.message ?? t("cad.dialogs.external-reference-attached"))
     } finally {
       busy = false
-      setBusy(primary, false, '', '附着')
+      setBusy(primary, false, '', t("cad.dialogs.attach"))
     }
   }
-  button('取消', false, () => handle.close())
-  const primary = button('附着', true, submit)
+  button(t("cad.session.cancel"), false, () => handle.close())
+  const primary = button(t("cad.dialogs.attach"), true, submit)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
@@ -793,9 +794,9 @@ export async function openXrefAttachDialog(api, viewport) {
 export function openXrefManagerDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.xref-manager',
-    title: '外部参照管理器',
-    description: '外部参照是只读的真实文件引用；重载会重新读取磁盘文件，卸载只隐藏不改文件。',
-    hint: '支持 DXF/DWG 参照；DWG 为只读，截断状态显示在每行元信息里。参照表（路径/插入点/比例/旋转）随本图保存，几何不合并，需要时用「绑定」。',
+    title: t("cad.dialogs.xref-manager"),
+    description: t("cad.dialogs.external-references-are-read-only-real-file-refe"),
+    hint: t("cad.dialogs.supports-dxf-dwg-reference-dwg-is-read-only-and"),
     role: 'cad-xref-manager',
     size: 'medium',
   })
@@ -813,7 +814,7 @@ export function openXrefManagerDialog(api, viewport) {
     if (refs.length === 0) {
       const empty = doc.createElement('p')
       empty.className = 'bio-cad-dialog-empty'
-      empty.textContent = '还没有外部参照。点下面的「附着…」选择一张 DXF/DWG。'
+      empty.textContent = t("cad.dialogs.there-are-no-external-references-yet-click-attac")
       list.append(empty)
       return
     }
@@ -824,7 +825,7 @@ export function openXrefManagerDialog(api, viewport) {
       row.dataset.format = ref.format ?? draftFileFormat(ref.name) ?? ''
       const main = doc.createElement('span')
       main.className = 'bio-cad-dialog-row-main'
-      main.textContent = `${ref.name}${ref.missing ? '（缺失）' : ref.visible ? '' : '（已卸载）'}`
+      main.textContent = `${ref.name}${ref.missing ? t("cad.dialogs.missing") : ref.visible ? '' : t("cad.dialogs.unloaded")}`
       main.title = ref.path ?? ref.name
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
@@ -833,10 +834,10 @@ export function openXrefManagerDialog(api, viewport) {
       const rowActions = doc.createElement('span')
       rowActions.className = 'bio-cad-dialog-row-actions'
       rowActions.append(
-        actionButton(doc, '重载', () => run('reload', ref)),
-        actionButton(doc, ref.visible ? '卸载' : '启用', () => run('toggle', ref)),
-        actionButton(doc, '绑定', () => run('bind', ref)),
-        actionButton(doc, '移除', () => run('detach', ref)),
+        actionButton(doc, t("cad.dialogs.reload"), () => run('reload', ref)),
+        actionButton(doc, ref.visible ? t("cad.dialogs.unload") : t("cad.dialogs.enable"), () => run('toggle', ref)),
+        actionButton(doc, t("cad.dialogs.bind"), () => run('bind', ref)),
+        actionButton(doc, t("cad.dialogs.remove"), () => run('detach', ref)),
       )
       row.append(main, meta, rowActions)
       list.append(row)
@@ -852,7 +853,7 @@ export function openXrefManagerDialog(api, viewport) {
             ? viewport?.bindXref?.(ref.name)
             : viewport?.detachXref?.(ref.name)
     if (result?.ok !== true) {
-      showError(result?.message ?? '操作失败')
+      showError(result?.message ?? t("cad.tooltable.operation-failed"))
       return
     }
     showError(null)
@@ -863,7 +864,7 @@ export function openXrefManagerDialog(api, viewport) {
   actions.append(
     actionButton(
       doc,
-      '附着…',
+      t("cad.dialogs.attach-2"),
       () => {
         handle.close()
         void openXrefAttachDialog(api, viewport)
@@ -872,18 +873,18 @@ export function openXrefManagerDialog(api, viewport) {
     ),
     actionButton(
       doc,
-      '全部重载',
+      t("cad.dialogs.reload-all"),
       async () => {
         const refs = viewport?.xrefs?.() ?? []
         const failures = []
         for (const ref of refs) {
           const result = await viewport?.reloadXref?.(ref.name)
-          if (result?.ok !== true) failures.push(`${ref.name}：${result?.message ?? '重载失败'}`)
+          if (result?.ok !== true) failures.push(t('cad.list.colon-pair', { left: ref.name, right: String(result?.message ?? t("cad.dialogs.reload-failed")) }))
         }
-        if (failures.length > 0) showError(failures.join('；'))
+        if (failures.length > 0) showError(failures.join(t('cad.list.semicolon')))
         else {
           showError(null)
-          api?.notify?.(`已重载 ${refs.length} 个外部参照`)
+          api?.notify?.(t("cad.dialogs.p0-xrefs-have-been-reloaded", { p0: String(refs.length) }))
         }
         render()
       },
@@ -891,7 +892,7 @@ export function openXrefManagerDialog(api, viewport) {
     ),
   )
   form.append(actions, list, shell.error)
-  shell.button('关闭', false, () => handle.close())
+  shell.button(t("cad.dialogs.close"), false, () => handle.close())
   render()
   return undefined
 }
@@ -900,10 +901,10 @@ export function openXrefManagerDialog(api, viewport) {
 export function openLayoutManagerDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.layout-manager',
-    title: '布局管理器',
+    title: t("cad.commands.layout-manager"),
     description:
-      '布局与视口写入 DXF 的 LAYOUT / VIEWPORT（纸张尺寸取自文件）；模型几何只画在视口里，不复制到图纸空间。',
-    hint: '布局页内可以拖拽视口、拖右下角改大小；比例支持 1:100 或 0.01。',
+      t("cad.dialogs.the-layout-and-viewport-are-written-to-the-layou"),
+    hint: t("cad.dialogs.in-the-layout-page-you-can-drag-the-viewport-and"),
     role: 'cad-layout-manager',
     size: 'medium',
   })
@@ -921,7 +922,7 @@ export function openLayoutManagerDialog(api, viewport) {
 
   const promptName = async (title, label, value) => {
     if (typeof api?.ui?.prompt !== 'function') {
-      showError('当前宿主没有输入对话框（api.ui.prompt），无法重命名')
+      showError(t("cad.dialogs.the-current-host-does-not-have-an-input-dialog-b"))
       return null
     }
     return api.ui.prompt({ title, label, value })
@@ -932,7 +933,7 @@ export function openLayoutManagerDialog(api, viewport) {
     viewportBox.textContent = ''
     const state = viewport?.layoutState?.()
     if (state === null || typeof state !== 'object') {
-      showError('布局状态不可用')
+      showError(t("cad.tooltable.layout-status-is-unavailable"))
       return
     }
     const modelRow = doc.createElement('div')
@@ -940,10 +941,10 @@ export function openLayoutManagerDialog(api, viewport) {
     modelRow.dataset.layout = 'model'
     const modelName = doc.createElement('span')
     modelName.className = 'bio-cad-dialog-row-main'
-    modelName.textContent = '模型空间'
+    modelName.textContent = t("cad.commands.model-space")
     modelRow.append(
       modelName,
-      actionButton(doc, '切换', () => {
+      actionButton(doc, t("cad.dialogs.switch"), () => {
         viewport?.setSpace?.('model')
         render()
       }),
@@ -959,25 +960,25 @@ export function openLayoutManagerDialog(api, viewport) {
       name.textContent = layout.name
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
-      meta.textContent = `${layout.viewports.length} 个视口`
+      meta.textContent = t("cad.dialogs.p0-viewports", { p0: String(layout.viewports.length) })
       const rowActions = doc.createElement('span')
       rowActions.className = 'bio-cad-dialog-row-actions'
       rowActions.append(
-        actionButton(doc, '切换', () => {
+        actionButton(doc, t("cad.dialogs.switch"), () => {
           viewport?.setSpace?.(layout.id)
           render()
         }),
-        actionButton(doc, '重命名', async () => {
-          const value = await promptName('重命名布局', '布局名', layout.name)
+        actionButton(doc, t("cad.dialogs.rename"), async () => {
+          const value = await promptName(t("cad.commands.rename-layout"), t("cad.commands.layout-name"), layout.name)
           if (value === null) return
           const result = viewport?.renameLayout?.(layout.id, value)
-          if (result?.ok !== true) showError(result?.message ?? '重命名失败')
+          if (result?.ok !== true) showError(result?.message ?? t("cad.commands.rename-failed"))
           else showError(null)
           render()
         }),
-        actionButton(doc, '删除', () => {
+        actionButton(doc, t("cad.commands.delete"), () => {
           const result = viewport?.deleteLayout?.(layout.id)
-          if (result?.ok !== true) showError(result?.message ?? '删除失败')
+          if (result?.ok !== true) showError(result?.message ?? t("cad.dialogs.delete-failed"))
           else showError(null)
           render()
         }),
@@ -990,7 +991,7 @@ export function openLayoutManagerDialog(api, viewport) {
     if (activeLayout !== null) {
       const heading = doc.createElement('p')
       heading.className = 'bio-cad-dialog-title'
-      heading.textContent = `「${activeLayout.name}」的视口（${activeLayout.viewports.length}）`
+      heading.textContent = t("cad.dialogs.viewport-of-p0-p1", { p0: String(activeLayout.name), p1: String(activeLayout.viewports.length) })
       viewportBox.append(heading)
       for (const item of activeLayout.viewports) {
         const row = doc.createElement('div')
@@ -998,20 +999,20 @@ export function openLayoutManagerDialog(api, viewport) {
         row.dataset.viewport = String(item.id)
         const name = doc.createElement('span')
         name.className = 'bio-cad-dialog-row-main'
-        name.textContent = `视口 #${item.id}（${Math.round(item.width)}×${Math.round(item.height)}）`
+        name.textContent = t("cad.dialogs.viewport-p0-p1-p2", { p0: String(item.id), p1: String(Math.round(item.width)), p2: String(Math.round(item.height)) })
         const meta = doc.createElement('span')
         meta.className = 'bio-cad-dialog-row-meta'
-        meta.textContent = `比例 ${item.scaleLabel}`
+        meta.textContent = t("cad.dialogs.proportion-p0", { p0: String(item.scaleLabel) })
         row.append(
           name,
           meta,
-          actionButton(doc, '选中', () => {
+          actionButton(doc, t("cad.dialogs.select"), () => {
             viewport?.selectViewport?.(item.id)
             render()
           }),
-          actionButton(doc, '删除', () => {
+          actionButton(doc, t("cad.commands.delete"), () => {
             const result = viewport?.deleteViewport?.(item.id)
-            if (result?.ok !== true) showError(result?.message ?? '删除视口失败')
+            if (result?.ok !== true) showError(result?.message ?? t("cad.commands.failed-to-delete-viewport"))
             else showError(null)
             render()
           }),
@@ -1021,7 +1022,7 @@ export function openLayoutManagerDialog(api, viewport) {
       if (activeLayout.viewports.length === 0) {
         const empty = doc.createElement('p')
         empty.className = 'bio-cad-dialog-empty'
-        empty.textContent = '该布局还没有视口。点「新建视口」创建一个（默认铺满纸面）。'
+        empty.textContent = t("cad.dialogs.the-layout-doesn-t-have-a-viewport-yet-click-new")
         viewportBox.append(empty)
       }
     }
@@ -1030,12 +1031,12 @@ export function openLayoutManagerDialog(api, viewport) {
   actions.append(
     actionButton(
       doc,
-      '新建布局',
+      t("cad.commands.new-layout"),
       async () => {
-        const value = await promptName('新建布局', '布局名', undefined)
+        const value = await promptName(t("cad.commands.new-layout"), t("cad.commands.layout-name"), undefined)
         if (value === null) return
         const result = viewport?.createLayout?.(value)
-        if (result?.ok !== true) showError(result?.message ?? '新建布局失败')
+        if (result?.ok !== true) showError(result?.message ?? t("cad.commands.new-layout-failed"))
         else showError(null)
         render()
       },
@@ -1043,10 +1044,10 @@ export function openLayoutManagerDialog(api, viewport) {
     ),
     actionButton(
       doc,
-      '新建视口',
+      t("cad.commands.new-viewport"),
       () => {
         const result = viewport?.createViewport?.()
-        if (result?.ok !== true) showError(result?.message ?? '新建视口失败')
+        if (result?.ok !== true) showError(result?.message ?? t("cad.commands.failed-to-create-new-viewport"))
         else showError(null)
         render()
       },
@@ -1054,7 +1055,7 @@ export function openLayoutManagerDialog(api, viewport) {
     ),
     actionButton(
       doc,
-      `切到${viewport?.layoutState?.()?.space === 'model' ? '布局' : '模型'}空间`,
+      t("cad.dialogs.cut-to-p0-space", { p0: String(viewport?.layoutState?.()?.space === 'model' ? t("cad.commands.layout") : t("cad.dialogs.model")) }),
       () => {
         viewport?.toggleSpace?.()
         render()
@@ -1062,7 +1063,7 @@ export function openLayoutManagerDialog(api, viewport) {
       'cad-space-toggle',
     ),
   )
-  shell.button('关闭', false, () => handle.close())
+  shell.button(t("cad.dialogs.close"), false, () => handle.close())
   render()
   return undefined
 }
@@ -1071,9 +1072,9 @@ export function openLayoutManagerDialog(api, viewport) {
 export function openGroupManagerDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.group-manager',
-    title: '编组管理器',
-    description: '编组把若干图元当成一个选择集：选中组内任一图元即选中整组。',
-    hint: '编组写入 DXF 的 ACAD_GROUP 字典（成员是图元下标）；几何本身照常保存。',
+    title: t("cad.commands.group-manager"),
+    description: t("cad.dialogs.grouping-treats-several-entities-as-a-selection"),
+    hint: t("cad.dialogs.groups-are-written-to-the-dxf-s-acad-group-dicti"),
     role: 'cad-group-manager',
   })
   if (shell === null) return
@@ -1097,23 +1098,23 @@ export function openGroupManagerDialog(api, viewport) {
     if (importInfo === null) {
       importHint.hidden = true
     } else {
-      const parts = [`文件里 ${importInfo.total} 个编组，导入 ${importInfo.imported} 个`]
+      const parts = [t("cad.dialogs.p0-groups-in-the-file-import-p1", { p0: String(importInfo.total), p1: String(importInfo.imported) })]
       if (importInfo.duplicateNames.length > 0) {
-        parts.push(`重名（保留第一个）：${importInfo.duplicateNames.join('、')}`)
+        parts.push(t("cad.dialogs.duplicate-names-keep-the-first-one-p0", { p0: String(importInfo.duplicateNames.join(t('cad.list.separator'))) }))
       }
       if (importInfo.dangling > 0) {
-        parts.push(`${importInfo.dangling} 个成员句柄悬空（已跳过成员）`)
+        parts.push(t("cad.dialogs.p0-member-handles-are-dangling-members-have-been", { p0: String(importInfo.dangling) }))
       }
-      if (importInfo.empty > 0) parts.push(`${importInfo.empty} 个空组`)
-      if (importInfo.unnamed > 0) parts.push(`${importInfo.unnamed} 个未命名组`)
+      if (importInfo.empty > 0) parts.push(t("cad.dialogs.p0-empty-groups", { p0: String(importInfo.empty) }))
+      if (importInfo.unnamed > 0) parts.push(t("cad.dialogs.p0-unnamed-groups", { p0: String(importInfo.unnamed) }))
       importHint.hidden = false
-      importHint.textContent = parts.join('；')
+      importHint.textContent = parts.join(t('cad.list.semicolon'))
     }
     const groups = viewport?.groups?.() ?? []
     if (groups.length === 0) {
       const empty = doc.createElement('p')
       empty.className = 'bio-cad-dialog-empty'
-      empty.textContent = '还没有编组。先选中图元，再点「从选中创建」。'
+      empty.textContent = t("cad.dialogs.not-grouped-yet-select-the-entity-first-then-cli")
       list.append(empty)
       return
     }
@@ -1126,18 +1127,18 @@ export function openGroupManagerDialog(api, viewport) {
       name.textContent = group.name
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
-      meta.textContent = `${group.count} 个图元`
+      meta.textContent = t("cad.dialogs.p0-entities", { p0: String(group.count) })
       row.append(
         name,
         meta,
-        actionButton(doc, '选择', () => {
+        actionButton(doc, t("cad.commands.select"), () => {
           const result = viewport?.selectGroup?.(group.name)
-          if (result?.ok !== true) showError(result?.message ?? '选择编组失败')
+          if (result?.ok !== true) showError(result?.message ?? t("cad.commands.failed-to-select-group"))
           else showError(null)
         }),
-        actionButton(doc, '解除', () => {
+        actionButton(doc, t("cad.dialogs.ungroup"), () => {
           const result = viewport?.ungroup?.(group.name)
-          if (result?.ok !== true) showError(result?.message ?? '解除编组失败')
+          if (result?.ok !== true) showError(result?.message ?? t("cad.commands.failed-to-ungroup"))
           else showError(null)
           render()
         }),
@@ -1148,31 +1149,31 @@ export function openGroupManagerDialog(api, viewport) {
   actions.append(
     actionButton(
       doc,
-      '从选中创建',
+      t("cad.dialogs.create-from-selection"),
       async () => {
         const state = viewport?.selectionInfo?.()
         if (state === null || state.count === 0) {
-          showError('请先选中至少一个图元')
+          showError(t("cad.dialogs.please-select-at-least-one-entity-first"))
           return
         }
         let name
         if (typeof api?.ui?.prompt === 'function') {
           name = await api.ui.prompt({
-            title: '新建编组',
-            label: '编组名',
-            value: `编组${(viewport?.groups?.() ?? []).length + 1}`,
+            title: t("cad.dialogs.new-group"),
+            label: t("cad.commands.group-name"),
+            value: t("cad.commands.groupp0", { p0: String((viewport?.groups?.() ?? []).length + 1) }),
           })
           if (name === null) return
         }
         const result = viewport?.createGroup?.(name)
-        if (result?.ok !== true) showError(result?.message ?? '创建编组失败')
+        if (result?.ok !== true) showError(result?.message ?? t("cad.commands.failed-to-create-group"))
         else showError(null)
         render()
       },
       'cad-group-create',
     ),
   )
-  shell.button('关闭', false, () => handle.close())
+  shell.button(t("cad.dialogs.close"), false, () => handle.close())
   render()
   return undefined
 }
@@ -1202,12 +1203,12 @@ function selectInput(doc, options, value, role) {
 export function openBlockManagerDialog(api, viewport, focus = null) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.block-manager',
-    title: '块管理器',
+    title: t("cad.commands.block-manager"),
     description:
-      '块定义与插入实例：插入、编辑、重命名、删除、从当前选择重建定义、清理匿名块。',
+      t("cad.dialogs.block-definition-and-insertion-instances-insert"),
     hint:
-      '删除只允许未被引用（含嵌套引用）的块；「清理匿名块」只删未引用的匿名块。' +
-      '所有修改可一次撤销；编辑块会隔离显示该定义，保存后全部插入联动更新。',
+      t("cad.dialogs.only-unreferenced-including-nested-references-bl") +
+      t("cad.dialogs.all-modifications-can-be-undone-at-one-time-the"),
     role: 'cad-block-manager',
     size: 'wide',
   })
@@ -1239,7 +1240,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
     try {
       const result = await viewport?.loadBlocks?.(names)
       if (result?.ok !== true) {
-        showError(result?.message ?? '加载块失败')
+        showError(result?.message ?? t("cad.dialogs.failed-to-load-block"))
       } else {
         showError(null)
         api?.notify?.(result.message)
@@ -1252,13 +1253,13 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
 
   const toolbar = doc.createElement('div')
   toolbar.className = 'bio-cad-dialog-inline'
-  const search = textInput(doc, '', '搜索块名/说明', 'cad-block-search')
+  const search = textInput(doc, '', t("cad.dialogs.search-block-name-description"), 'cad-block-search')
   const sort = selectInput(
     doc,
     [
-      { value: 'name', label: '按名称' },
-      { value: 'entityCount', label: '按图元数' },
-      { value: 'insertCount', label: '按插入次数' },
+      { value: 'name', label: t("cad.dialogs.by-name") },
+      { value: 'entityCount', label: t("cad.dialogs.by-entity-count") },
+      { value: 'insertCount', label: t("cad.dialogs.by-insert-count") },
     ],
     'name',
     'cad-block-sort',
@@ -1270,7 +1271,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
   anonymous.dataset.role = 'cad-block-show-anonymous'
   const anonymousText = doc.createElement('span')
   anonymousText.className = 'bio-cad-dialog-label'
-  anonymousText.textContent = '显示匿名块'
+  anonymousText.textContent = t("cad.dialogs.show-anonymous-blocks")
   anonymousLabel.append(anonymous, anonymousText)
   toolbar.append(search, sort, anonymousLabel)
 
@@ -1289,9 +1290,9 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
 
   /** 行内元信息：图元数 · 顶层插入 · 嵌套引用 · 是否被引用。 */
   function rowMeta(row) {
-    const parts = [`${row.entityCount} 个图元`, `${row.insertCount} 次插入`]
-    if (row.nestedCount > 0) parts.push(`${row.nestedCount} 处嵌套引用`)
-    parts.push(row.referenced ? '已引用' : '未引用')
+    const parts = [t("cad.dialogs.p0-entities", { p0: String(row.entityCount) }), t("cad.dialogs.p0-inserts", { p0: String(row.insertCount) })]
+    if (row.nestedCount > 0) parts.push(t("cad.dialogs.nested-reference-at-p0", { p0: String(row.nestedCount) }))
+    parts.push(row.referenced ? t("cad.tooltable.referenced") : t("cad.tooltable.not-referenced"))
     return parts.join(' · ')
   }
 
@@ -1299,7 +1300,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
   function run(operation) {
     const result = operation()
     if (result?.ok !== true) {
-      showError(result?.message ?? '操作失败')
+      showError(result?.message ?? t("cad.tooltable.operation-failed"))
       render()
       return
     }
@@ -1311,10 +1312,10 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
   /** 重命名：平台输入框；没有输入能力时给出可读原因。 */
   async function rename(name) {
     if (typeof api?.ui?.prompt !== 'function') {
-      showError('当前宿主没有输入对话框（api.ui.prompt），无法重命名块')
+      showError(t("cad.dialogs.the-current-host-does-not-have-an-input-dialog-b-2"))
       return
     }
-    const value = await api.ui.prompt({ title: '重命名块', label: '块名', value: name })
+    const value = await api.ui.prompt({ title: t("cad.dialogs.rename-block"), label: t("cad.commands.block-name"), value: name })
     if (value === null) return
     run(() => viewport?.renameBlock?.(name, value))
   }
@@ -1335,7 +1336,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
         const empty = doc.createElement('p')
         empty.className = 'bio-cad-dialog-empty'
         empty.dataset.role = 'cad-block-missing-empty'
-        empty.textContent = '没有未加载的块：当前图纸的块定义都在文档里。'
+        empty.textContent = t("cad.dialogs.there-are-no-unloaded-blocks-the-block-definitio")
         missingSection.hidden = false
         missingSection.append(empty)
       }
@@ -1351,11 +1352,11 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
     const header = doc.createElement('div')
     header.className = 'bio-cad-dialog-inline'
     missingTitle.textContent =
-      `未加载的块（${rows.length}）：` +
+      t("cad.dialogs.unloaded-chunk-p0", { p0: String(rows.length) }) +
       (filtered.length === rows.length
-        ? `显示前 ${visible.length} 个`
-        : `匹配 ${filtered.length} 个，显示前 ${visible.length} 个`) +
-      '；加载后插入的显示、包围盒与拾取立即恢复。'
+        ? t("cad.dialogs.showing-first-p0", { p0: String(visible.length) })
+        : t("cad.dialogs.matches-p0-showing-first-p1", { p0: String(filtered.length), p1: String(visible.length) })) +
+      t("cad.dialogs.inserted-displays-bounding-boxes-and-picks-are-r")
     // "全部"在几万个块时不现实：一次请求服务端最多 64 个，每个批次还要
     // 重新解析整份文件。这里明确说明，并只提供"前 64 个"。
     const batch = filtered.slice(0, MAX_LOAD_PER_REQUEST)
@@ -1363,8 +1364,8 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       actionButton(
         doc,
         filtered.length > MAX_LOAD_PER_REQUEST
-          ? `加载前 ${MAX_LOAD_PER_REQUEST} 个`
-          : `全部加载（${filtered.length} 个）`,
+          ? t("cad.dialogs.loading-the-first-p0-items", { p0: String(MAX_LOAD_PER_REQUEST) })
+          : t("cad.dialogs.load-all-p0-items", { p0: String(filtered.length) }),
         () => void loadMissingBlocks(batch.map((row) => row.name)),
         'cad-block-load-all',
       ),
@@ -1374,8 +1375,8 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       note.className = 'bio-cad-dialog-hint'
       note.dataset.role = 'cad-block-load-limit'
       note.textContent =
-        `一次最多加载 ${MAX_LOAD_PER_REQUEST} 个块定义；` +
-        '其余请用搜索缩小范围分批加载，或重新打开时选「全部块」。'
+        t("cad.dialogs.load-at-most-p0-block-definitions-at-a-time", { p0: String(MAX_LOAD_PER_REQUEST) }) +
+        t("cad.dialogs.for-the-rest-please-use-search-to-narrow-the-sco")
       missingSection.append(missingTitle, header, note)
     } else {
       missingSection.append(missingTitle, header)
@@ -1392,15 +1393,15 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
       const count =
-        typeof row.entityCount === 'number' ? `${row.entityCount} 个图元` : '图元数未知'
-      const nested = row.nestedCount > 0 ? ` · ${row.nestedCount} 处嵌套引用` : ''
-      meta.textContent = `${count} · ${row.insertCount} 次插入${nested}`
+        typeof row.entityCount === 'number' ? t("cad.dialogs.p0-entities", { p0: String(row.entityCount) }) : t("cad.dialogs.the-number-of-entities-is-unknown")
+      const nested = row.nestedCount > 0 ? t("cad.dialogs.nested-reference-at-p0-2", { p0: String(row.nestedCount) }) : ''
+      meta.textContent = t("cad.dialogs.p0-p1-inserts-into-p2", { p0: String(count), p1: String(row.insertCount), p2: String(nested) })
       const rowActions = doc.createElement('span')
       rowActions.className = 'bio-cad-dialog-row-actions'
       rowActions.append(
         actionButton(
           doc,
-          '加载',
+          t("cad.dialogs.load"),
           () => void loadMissingBlocks([row.name]),
           'cad-block-load-one',
         ),
@@ -1430,10 +1431,10 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
     summary.textContent =
       allRows.length === 0
         ? missingRows.length > 0
-          ? `文档里还没有已加载的块定义；${missingRows.length} 个块未加载（见上方，可单个/批量加载）。`
-          : '还没有块定义。先在画布上选中图元，用「创建块」定义第一个块。'
-        : `共 ${allRows.length} 个块定义，显示 ${rows.length} 个` +
-          (hiddenAnonymous > 0 ? `（${hiddenAnonymous} 个匿名块已隐藏）` : '')
+          ? t("cad.dialogs.there-are-no-loaded-block-definitions-in-the-doc", { p0: String(missingRows.length) })
+          : t("cad.dialogs.there-is-no-block-definition-yet-first-select-th")
+        : t("cad.dialogs.total-p0-block-definitions-showing-p1", { p0: String(allRows.length), p1: String(rows.length) }) +
+          (hiddenAnonymous > 0 ? t("cad.dialogs.p0-anonymous-blocks-hidden", { p0: String(hiddenAnonymous) }) : '')
 
     if (rows.length === 0) {
       const empty = doc.createElement('p')
@@ -1441,11 +1442,11 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       empty.textContent =
         allRows.length === 0
           ? missingRows.length > 0
-            ? '没有已加载的块定义；上方「未加载的块」可按需加载，或选中图元用「创建块」新建。'
-            : '这张图纸还没有块定义。选中图元后点「创建块」即可。'
+            ? t("cad.dialogs.there-is-no-loaded-block-definition-the-unloaded")
+            : t("cad.dialogs.there-are-no-block-definitions-for-this-drawing")
           : includeAnonymous
-            ? '没有匹配的块：换个关键词试试。'
-            : '没有匹配的普通块；可勾选「显示匿名块」查看匿名块。'
+            ? t("cad.dialogs.no-matching-block-try-another-keyword")
+            : t("cad.dialogs.there-is-no-matching-normal-block-you-can-check")
       list.append(empty)
       return
     }
@@ -1458,7 +1459,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       item.dataset.anonymous = row.anonymous ? 'true' : 'false'
       const main = doc.createElement('span')
       main.className = 'bio-cad-dialog-row-main'
-      main.textContent = row.anonymous ? `${name}（匿名）` : name
+      main.textContent = row.anonymous ? t("cad.dialogs.p0-anonymous", { p0: String(name) }) : name
       main.title = name
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
@@ -1468,17 +1469,17 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
       rowActions.append(
         actionButton(
           doc,
-          '插入',
+          t("cad.dialogs.insert"),
           () => run(() => viewport?.insertBlockAtViewCenter?.(name)),
           'cad-block-insert',
         ),
         actionButton(
           doc,
-          '编辑',
+          t("cad.dialogs.edit"),
           () => {
             const result = viewport?.enterBlockEdit?.(name)
             if (result?.ok !== true) {
-              showError(result?.message ?? '进入块编辑失败')
+              showError(result?.message ?? t("cad.commands.failed-to-enter-block-edit"))
               return
             }
             showError(null)
@@ -1487,26 +1488,26 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
           },
           'cad-block-edit',
         ),
-        actionButton(doc, '重命名', () => void rename(name), 'cad-block-rename'),
+        actionButton(doc, t("cad.dialogs.rename"), () => void rename(name), 'cad-block-rename'),
         actionButton(
           doc,
-          '重建',
+          t("cad.dialogs.rebuild"),
           () => run(() => viewport?.redefineBlock?.(name)),
           'cad-block-redefine',
         ),
         actionButton(
           doc,
-          '删除',
+          t("cad.commands.delete"),
           () => run(() => viewport?.deleteBlock?.(name)),
           'cad-block-delete',
         ),
         actionButton(
           doc,
-          '定位',
+          t("cad.dialogs.locate"),
           () => {
             const result = viewport?.selectBlockInserts?.(name)
             if (result?.ok !== true) {
-              showError(result?.message ?? '定位插入失败')
+              showError(result?.message ?? t("cad.dialogs.positioning-insert-failed"))
               return
             }
             handle.close()
@@ -1523,7 +1524,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
   actions.append(
     actionButton(
       doc,
-      '清理匿名块',
+      t("cad.dialogs.purge-anonymous-blocks"),
       () => run(() => viewport?.purgeAnonymousBlocks?.()),
       'cad-block-purge',
     ),
@@ -1531,7 +1532,7 @@ export function openBlockManagerDialog(api, viewport, focus = null) {
   search.addEventListener('input', render)
   sort.addEventListener('change', render)
   anonymous.addEventListener('change', render)
-  shell.button('关闭', false, () => handle.close())
+  shell.button(t("cad.dialogs.close"), false, () => handle.close())
   render()
   return undefined
 }
@@ -1557,7 +1558,7 @@ export async function promptViewportScale(api, viewport) {
   const state = viewport?.layoutState?.()
   const selected = state?.selectedViewport
   if (selected === null || selected === undefined) {
-    api?.notify?.('请先在布局空间选中一个视口', 'error')
+    api?.notify?.(t("cad.dialogs.please-select-a-viewport-in-the-layout-space-fir"), 'error')
     return
   }
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined
@@ -1568,26 +1569,26 @@ export async function promptViewportScale(api, viewport) {
     typeof ui.NumberInput !== 'function'
   ) {
     if (typeof api?.ui?.prompt !== 'function') {
-      api?.notify?.('当前宿主没有输入对话框，无法设置视口比例', 'error')
+      api?.notify?.(t("cad.dialogs.the-current-host-does-not-have-an-input-dialog-b-3"), 'error')
       return
     }
     const value = await api.ui.prompt({
-      title: '视口比例',
-      label: '比例',
-      message: '输入 1:100 或 0.01（图纸单位 / 模型单位）',
+      title: t("cad.commands.viewport-scale"),
+      label: t("cad.properties.scale"),
+      message: t("cad.dialogs.enter-1-100-or-0-01-drawing-units-model-units"),
       value: state.scaleLabel,
     })
     if (value === null) return
     const result = viewport?.updateViewport?.(selected.id, { scaleText: value })
-    if (result?.ok !== true) api?.notify?.(result?.message ?? '设置视口比例失败', 'error')
+    if (result?.ok !== true) api?.notify?.(result?.message ?? t("cad.dialogs.failed-to-set-viewport-scale"), 'error')
     return
   }
 
   const initial = parseViewportScaleText(state.scaleLabel) ?? 0.01
   const handle = api.openDialogShell({
     id: 'bio-plugin-cad.viewport-scale',
-    title: '视口比例',
-    description: '图纸单位 / 模型单位；1:100 填 0.01，1:50 填 0.02。',
+    title: t("cad.commands.viewport-scale"),
+    description: t("cad.dialogs.drawing-unit-model-unit-fill-in-0-01-for-1-100-a"),
     size: 'compact',
     className: 'bio-cad-dialog',
   })
@@ -1599,13 +1600,13 @@ export async function promptViewportScale(api, viewport) {
     min: 0.001,
     step: 0.01,
     precision: 4,
-    unit: '图纸/模型',
-    ariaLabel: '视口比例',
+    unit: t("cad.dialogs.drawings-models"),
+    ariaLabel: t("cad.commands.viewport-scale"),
   })
   const field = ui.Field({
-    label: '比例',
+    label: t("cad.properties.scale"),
     control: control.element,
-    hint: '点「−」「＋」按 0.01 步进；输入 1:100 时填 0.01。',
+    hint: t("cad.dialogs.click-or-in-steps-of-0-01-when-entering-1-100-fi"),
   })
   form.append(field.element)
   handle.body.append(form)
@@ -1613,20 +1614,20 @@ export async function promptViewportScale(api, viewport) {
   const submit = () => {
     const value = control.value
     if (value === null || !(value > 0)) {
-      handle.setError('比例必须大于 0')
-      control.setError('比例必须大于 0')
+      handle.setError(t("cad.dialogs.ratio-must-be-greater-than-0"))
+      control.setError(t("cad.dialogs.ratio-must-be-greater-than-0"))
       return
     }
     const result = viewport?.updateViewport?.(selected.id, { scaleText: String(value) })
     if (result?.ok !== true) {
-      handle.setError(result?.message ?? '设置视口比例失败')
+      handle.setError(result?.message ?? t("cad.dialogs.failed-to-set-viewport-scale"))
       return
     }
     handle.close()
   }
   handle.setActions([
-    { label: '取消', closeOnClick: true },
-    { label: '应用', variant: 'primary', onClick: submit },
+    { label: t("cad.session.cancel"), closeOnClick: true },
+    { label: t("cad.dialogs.apply"), variant: 'primary', onClick: submit },
   ])
   handle.setOnSubmit(submit)
   handle.focusInitial()
@@ -1650,16 +1651,16 @@ function styleRow(api, doc, options) {
   main.textContent = name
   const meta = doc.createElement('span')
   meta.className = 'bio-cad-dialog-row-meta'
-  meta.textContent = `${current ? '当前 · ' : ''}${summary}${usage > 0 ? ` · 引用 ${usage}` : ''}`
+  meta.textContent = `${current ? t("cad.dialogs.current") : ''}${summary}${usage > 0 ? t("cad.dialogs.quote-p0", { p0: String(usage) }) : ''}`
   const actions = doc.createElement('span')
   actions.className = 'bio-cad-dialog-row-actions'
   if (!current) {
-    actions.append(actionButton(doc, '设为当前', onCurrent, 'cad-style-current'))
+    actions.append(actionButton(doc, t("cad.dialogs.set-current"), onCurrent, 'cad-style-current'))
   }
   actions.append(
-    actionButton(doc, '编辑', onEdit, 'cad-style-edit'),
-    actionButton(doc, '重命名', onRename, 'cad-style-rename'),
-    actionButton(doc, '删除', onDelete, 'cad-style-delete'),
+    actionButton(doc, t("cad.dialogs.edit"), onEdit, 'cad-style-edit'),
+    actionButton(doc, t("cad.dialogs.rename"), onRename, 'cad-style-rename'),
+    actionButton(doc, t("cad.commands.delete"), onDelete, 'cad-style-delete'),
   )
   main.title = summary
   row.append(main, meta, actions)
@@ -1668,7 +1669,7 @@ function styleRow(api, doc, options) {
 
 /** 「新建（复制当前）」按钮：创建后直接打开参数编辑。 */
 function styleCreateButton(doc, onCreate) {
-  return actionButton(doc, '新建（复制当前）', onCreate, 'cad-style-create')
+  return actionButton(doc, t("cad.dialogs.new-copy-current"), onCreate, 'cad-style-create')
 }
 
 /**
@@ -1715,14 +1716,14 @@ function styleNumberRow(api, doc, field, value, role) {
  */
 export function openDimStyleManager(api, viewport) {
   if (viewport === null || typeof viewport?.dimStyles !== 'function') {
-    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再管理标注样式', 'error')
+    api?.notify?.(t("cad.dialogs.the-drawing-viewport-is-not-ready-yet-please-ope"), 'error')
     return false
   }
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.dim-style-manager',
-    title: '标注样式管理器',
-    description: '新建/重命名/删除标注样式，编辑参数并设为当前；参数随 DXF 的 DIMSTYLE 表保存。',
-    hint: '当前样式决定新标注的字高/箭头/精度等；改参数后已画的标注会按样式实时重绘。',
+    title: t("cad.dialogs.dimension-style-manager"),
+    description: t("cad.dialogs.create-rename-delete-dimension-styles-edit-param"),
+    hint: t("cad.dialogs.the-current-style-determines-the-font-height-arr"),
     role: 'cad-dim-style-manager',
     size: 'wide',
   })
@@ -1737,7 +1738,7 @@ export function openDimStyleManager(api, viewport) {
   const detail = doc.createElement('div')
   detail.className = 'bio-cad-dialog-section'
   form.append(toolbar, list, detail)
-  button('关闭', false, () => handle.close())
+  button(t("cad.dialogs.close"), false, () => handle.close())
 
   /** 正在编辑的样式名（null = 显示列表 + 空白）。 */
   let editing = null
@@ -1745,7 +1746,7 @@ export function openDimStyleManager(api, viewport) {
   const create = () => {
     const result = viewport.createDimStyle()
     if (result?.ok !== true) {
-      showError(result?.message ?? '新建标注样式失败')
+      showError(result?.message ?? t("cad.dialogs.failed-to-create-new-dimension-style"))
       return
     }
     showError(null)
@@ -1755,7 +1756,7 @@ export function openDimStyleManager(api, viewport) {
 
   const setCurrent = (name) => {
     const result = viewport.setCurrentDimStyle(name)
-    showError(result?.ok === true ? null : result?.message ?? '设为当前失败')
+    showError(result?.ok === true ? null : result?.message ?? t("cad.dialogs.set-to-current-failure"))
     render()
   }
 
@@ -1763,15 +1764,15 @@ export function openDimStyleManager(api, viewport) {
     const confirmFn = api?.ui?.confirm
     if (typeof confirmFn === 'function') {
       const confirmed = await confirmFn({
-        title: '删除标注样式',
-        message: `确定删除标注样式「${name}」？被引用的样式会被拒绝删除。`,
-        confirmLabel: '删除',
+        title: t("cad.dialogs.delete-dimension-style"),
+        message: t("cad.dialogs.are-you-sure-you-want-to-delete-the-dimension-st", { p0: String(name) }),
+        confirmLabel: t("cad.commands.delete"),
       })
       if (confirmed !== true) return
     }
     const result = viewport.deleteDimStyle(name)
     if (result?.ok !== true) {
-      showError(result?.message ?? '删除标注样式失败')
+      showError(result?.message ?? t("cad.dialogs.failed-to-delete-dimension-style"))
       return
     }
     showError(null)
@@ -1781,19 +1782,19 @@ export function openDimStyleManager(api, viewport) {
 
   const rename = async (name) => {
     if (typeof api?.ui?.prompt !== 'function') {
-      showError('当前宿主没有输入对话框；请用「新建（复制当前）」再删除旧样式')
+      showError(t("cad.dialogs.the-current-host-does-not-have-an-input-dialog-b-4"))
       return
     }
     const nextName = await api.ui.prompt({
-      title: '重命名标注样式',
-      label: '新名称',
+      title: t("cad.dialogs.rename-dimension-style"),
+      label: t("cad.dialogs.new-name"),
       value: name,
       placeholder: name,
     })
     if (nextName === null || nextName === undefined) return
     const result = viewport.renameDimStyle(name, nextName)
     if (result?.ok !== true) {
-      showError(result?.message ?? '重命名失败')
+      showError(result?.message ?? t("cad.commands.rename-failed"))
       return
     }
     showError(null)
@@ -1813,7 +1814,7 @@ export function openDimStyleManager(api, viewport) {
     detail.textContent = ''
     const title = doc.createElement('p')
     title.className = 'bio-cad-dialog-title'
-    title.textContent = `参数：${style.name}`
+    title.textContent = t("cad.dialogs.parameters-p0", { p0: String(style.name) })
     detail.append(title)
     const inputs = {}
     for (const field of DIM_STYLE_FIELDS) {
@@ -1839,10 +1840,10 @@ export function openDimStyleManager(api, viewport) {
     colorField.className = 'bio-cad-dialog-field'
     const colorLabel = doc.createElement('span')
     colorLabel.className = 'bio-cad-dialog-label'
-    colorLabel.textContent = '颜色'
+    colorLabel.textContent = t("cad.dialogs.color")
     const byLayerText = doc.createElement('span')
     byLayerText.className = 'bio-cad-dialog-row-meta'
-    byLayerText.textContent = '随层'
+    byLayerText.textContent = t("cad.dialogs.bylayer")
     colorField.append(colorLabel, colorInput, colorByLayer, byLayerText)
     detail.append(colorField)
     // 文字样式引用（DIMTXSTY）
@@ -1856,12 +1857,12 @@ export function openDimStyleManager(api, viewport) {
       if (textStyle.name === style.textStyle) option.selected = true
       refSelect.append(option)
     }
-    detail.append(compactFieldRow(doc, '文字样式', refSelect))
+    detail.append(compactFieldRow(doc, t("cad.commands.text-style"), refSelect))
 
     const save = doc.createElement('button')
     save.type = 'button'
     save.className = 'bio-cad-dialog-btn is-primary'
-    save.textContent = '保存参数'
+    save.textContent = t("cad.dialogs.save-parameters")
     save.dataset.role = 'cad-style-save'
     save.addEventListener('click', () => {
       const patch = {}
@@ -1870,7 +1871,7 @@ export function openDimStyleManager(api, viewport) {
       patch.textStyle = refSelect.value
       const result = viewport.updateDimStyle(style.name, patch)
       if (result?.ok !== true) {
-        showError(result?.message ?? '保存标注样式失败')
+        showError(result?.message ?? t("cad.dialogs.failed-to-save-dimension-style"))
         return
       }
       showError(null)
@@ -1880,7 +1881,7 @@ export function openDimStyleManager(api, viewport) {
     const cancel = doc.createElement('button')
     cancel.type = 'button'
     cancel.className = 'bio-cad-dialog-btn'
-    cancel.textContent = '收起'
+    cancel.textContent = t("cad.dialogs.collapse")
     cancel.addEventListener('click', () => {
       editing = null
       render()
@@ -1933,16 +1934,16 @@ export function openDimStyleManager(api, viewport) {
  */
 export function openTextStyleManager(api, viewport) {
   if (viewport === null || typeof viewport?.textStyles !== 'function') {
-    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再管理文字样式', 'error')
+    api?.notify?.(t("cad.dialogs.the-drawing-viewport-is-not-ready-yet-please-ope-2"), 'error')
     return false
   }
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.text-style-manager',
-    title: '文字样式管理器',
-    description: '新建/重命名/删除文字样式，编辑字体与字形参数并设为当前；随 DXF 的 STYLE 表保存。',
+    title: t("cad.dialogs.text-style-manager"),
+    description: t("cad.dialogs.create-rename-delete-text-styles-edit-font-and-g"),
     hint:
-      '字体按 DXF 字体文件名保存（如 simsun.ttf）；浏览器没有该字体时按系统字体回退渲染。' +
-      'DXF 的 STYLE 表不存颜色，文字颜色仍随图层。',
+      t("cad.dialogs.the-font-is-saved-according-to-the-dxf-font-file") +
+      t("cad.dialogs.the-style-table-of-dxf-does-not-store-colors-and"),
     role: 'cad-text-style-manager',
     size: 'wide',
   })
@@ -1957,14 +1958,14 @@ export function openTextStyleManager(api, viewport) {
   const detail = doc.createElement('div')
   detail.className = 'bio-cad-dialog-section'
   form.append(toolbar, list, detail)
-  button('关闭', false, () => handle.close())
+  button(t("cad.dialogs.close"), false, () => handle.close())
 
   let editing = null
 
   const create = () => {
     const result = viewport.createTextStyle()
     if (result?.ok !== true) {
-      showError(result?.message ?? '新建文字样式失败')
+      showError(result?.message ?? t("cad.dialogs.failed-to-create-new-text-style"))
       return
     }
     showError(null)
@@ -1974,25 +1975,25 @@ export function openTextStyleManager(api, viewport) {
 
   const setCurrent = (name) => {
     const result = viewport.setCurrentTextStyle(name)
-    showError(result?.ok === true ? null : result?.message ?? '设为当前失败')
+    showError(result?.ok === true ? null : result?.message ?? t("cad.dialogs.set-to-current-failure"))
     render()
   }
 
   const rename = async (name) => {
     if (typeof api?.ui?.prompt !== 'function') {
-      showError('当前宿主没有输入对话框；请用「新建（复制当前）」再删除旧样式')
+      showError(t("cad.dialogs.the-current-host-does-not-have-an-input-dialog-b-4"))
       return
     }
     const nextName = await api.ui.prompt({
-      title: '重命名文字样式',
-      label: '新名称',
+      title: t("cad.dialogs.rename-text-style"),
+      label: t("cad.dialogs.new-name"),
       value: name,
       placeholder: name,
     })
     if (nextName === null || nextName === undefined) return
     const result = viewport.renameTextStyle(name, nextName)
     if (result?.ok !== true) {
-      showError(result?.message ?? '重命名失败')
+      showError(result?.message ?? t("cad.commands.rename-failed"))
       return
     }
     showError(null)
@@ -2006,15 +2007,15 @@ export function openTextStyleManager(api, viewport) {
     const confirmFn = api?.ui?.confirm
     if (typeof confirmFn === 'function') {
       const confirmed = await confirmFn({
-        title: '删除文字样式',
-        message: `确定删除文字样式「${name}」？被文字或标注样式引用的样式会被拒绝删除。`,
-        confirmLabel: '删除',
+        title: t("cad.dialogs.delete-text-style"),
+        message: t("cad.dialogs.are-you-sure-you-want-to-delete-text-style-p0-st", { p0: String(name) }),
+        confirmLabel: t("cad.commands.delete"),
       })
       if (confirmed !== true) return
     }
     const result = viewport.deleteTextStyle(name)
     if (result?.ok !== true) {
-      showError(result?.message ?? '删除文字样式失败')
+      showError(result?.message ?? t("cad.dialogs.failed-to-delete-text-style"))
       return
     }
     showError(null)
@@ -2031,7 +2032,7 @@ export function openTextStyleManager(api, viewport) {
     detail.textContent = ''
     const title = doc.createElement('p')
     title.className = 'bio-cad-dialog-title'
-    title.textContent = `参数：${style.name}`
+    title.textContent = t("cad.dialogs.parameters-p0", { p0: String(style.name) })
     detail.append(title)
 
     // 字体族：常见字体给下拉；当前值不在清单里时补一项（不硬塞成别的字体）。
@@ -2049,18 +2050,18 @@ export function openTextStyleManager(api, viewport) {
       if (choice.value === style.fontFamily) option.selected = true
       fontSelect.append(option)
     }
-    detail.append(compactFieldRow(doc, '字体族', fontSelect))
+    detail.append(compactFieldRow(doc, t("cad.dialogs.font-family"), fontSelect))
 
     const bigFontInput = textInput(doc, style.bigFont ?? '', 'bigfont.shx', 'cad-style-big-font')
-    detail.append(compactFieldRow(doc, '大字体', bigFontInput, '中文图纸常用；留空表示不设'))
+    detail.append(compactFieldRow(doc, t("cad.dialogs.big-font"), bigFontInput, t("cad.dialogs.commonly-used-in-chinese-drawings-leave-blank-to")))
 
-    const heightField = { key: 'height', label: '固定高度（0 = 可变）', step: 1, min: 0 }
+    const heightField = { key: 'height', label: t("cad.dialogs.fixed-height-0-variable"), step: 1, min: 0 }
     const heightRow = styleNumberRow(api, doc, heightField, style.height, 'cad-style-height')
     detail.append(heightRow.row)
-    const widthField = { key: 'widthFactor', label: '宽高比', step: 0.1, min: 0.01 }
+    const widthField = { key: 'widthFactor', label: t("cad.properties.width-factor"), step: 0.1, min: 0.01 }
     const widthRow = styleNumberRow(api, doc, widthField, style.widthFactor, 'cad-style-width-factor')
     detail.append(widthRow.row)
-    const obliqueField = { key: 'oblique', label: '倾斜（度）', step: 1 }
+    const obliqueField = { key: 'oblique', label: t("cad.dialogs.tilt-degrees"), step: 1 }
     const obliqueRow = styleNumberRow(
       api,
       doc,
@@ -2072,13 +2073,13 @@ export function openTextStyleManager(api, viewport) {
 
     const fontHint = doc.createElement('p')
     fontHint.className = 'bio-cad-dialog-hint'
-    fontHint.textContent = '浏览器缺少该字体时按系统 fallback 渲染（文字内容与版面数据不受影响）。'
+    fontHint.textContent = t("cad.dialogs.when-the-browser-lacks-this-font-it-will-be-rend")
     detail.append(fontHint)
 
     const save = doc.createElement('button')
     save.type = 'button'
     save.className = 'bio-cad-dialog-btn is-primary'
-    save.textContent = '保存参数'
+    save.textContent = t("cad.dialogs.save-parameters")
     save.dataset.role = 'cad-style-save'
     save.addEventListener('click', () => {
       const result = viewport.updateTextStyle(style.name, {
@@ -2089,7 +2090,7 @@ export function openTextStyleManager(api, viewport) {
         oblique: radians(Number(obliqueRow.input.value)),
       })
       if (result?.ok !== true) {
-        showError(result?.message ?? '保存文字样式失败')
+        showError(result?.message ?? t("cad.dialogs.failed-to-save-text-style"))
         return
       }
       showError(null)
@@ -2099,7 +2100,7 @@ export function openTextStyleManager(api, viewport) {
     const cancel = doc.createElement('button')
     cancel.type = 'button'
     cancel.className = 'bio-cad-dialog-btn'
-    cancel.textContent = '收起'
+    cancel.textContent = t("cad.dialogs.collapse")
     cancel.addEventListener('click', () => {
       editing = null
       render()
@@ -2167,14 +2168,14 @@ function closeStylePicker() {
 function openStylePicker(api, viewport, kind) {
   const isDim = kind === 'dim'
   if (viewport === null || typeof viewport?.dimStyles !== 'function') {
-    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再切换当前样式', 'error')
+    api?.notify?.(t("cad.dialogs.the-drawing-viewport-is-not-ready-yet-please-ope-3"), 'error')
     return false
   }
   const owner = globalThis.document
   if (!owner?.body) return false
   closeStylePicker()
   const state = isDim ? viewport.dimStyles() : viewport.textStyles()
-  const label = isDim ? '当前标注样式' : '当前文字样式'
+  const label = isDim ? t("cad.commands.current-dimension-style") : t("cad.commands.current-text-style")
   const pop = owner.createElement('div')
   pop.className = 'bio-cad-style-pop'
   pop.dataset.role = isDim ? 'cad-dim-style-popover' : 'cad-text-style-popover'
@@ -2189,7 +2190,7 @@ function openStylePicker(api, viewport, kind) {
     option.className = `bio-cad-style-option${style.name === state.current ? ' is-current' : ''}`
     option.dataset.style = style.name
     const primary = owner.createElement('span')
-    primary.textContent = `${style.name}${style.name === state.current ? '（当前）' : ''}`
+    primary.textContent = `${style.name}${style.name === state.current ? t("cad.dialogs.current-2") : ''}`
     const meta = owner.createElement('span')
     meta.className = 'bio-cad-style-option-meta'
     meta.textContent = isDim ? dimStyleSummary(style) : textStyleSummary(style)
@@ -2199,7 +2200,7 @@ function openStylePicker(api, viewport, kind) {
         ? viewport.setCurrentDimStyle(style.name)
         : viewport.setCurrentTextStyle(style.name)
       api?.notify?.(
-        result?.message ?? `${label}：${style.name}`,
+        result?.message ?? t('cad.list.colon-pair', { left: String(label), right: String(style.name) }),
         result?.ok === true ? 'info' : 'error',
       )
       closeStylePicker()
@@ -2213,7 +2214,7 @@ function openStylePicker(api, viewport, kind) {
   manager.type = 'button'
   manager.className = 'bio-cad-style-option'
   manager.dataset.role = 'cad-style-open-manager'
-  manager.textContent = isDim ? '标注样式管理器…' : '文字样式管理器…'
+  manager.textContent = isDim ? t("cad.dialogs.dimension-style-manager-2") : t("cad.dialogs.text-style-manager-2")
   manager.addEventListener('click', () => {
     closeStylePicker()
     if (isDim) openDimStyleManager(api, viewport)

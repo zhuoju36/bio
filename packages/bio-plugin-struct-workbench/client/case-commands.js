@@ -268,9 +268,9 @@ export const CASE_SELECTOR_TITLE = () => t('workbench.case.selector-title')
  * @returns {string|null}
  */
 export function caseAvailability(state) {
-  if (state === null || state === undefined || typeof state !== 'object') return '尚未求解'
-  if (state.stale === true) return '结果已过期，请重新求解'
-  if (state.run === null || state.run === undefined) return '尚未求解'
+  if (state === null || state === undefined || typeof state !== 'object') return t('workbench.auto.cacfcc3f7f')
+  if (state.stale === true) return t('workbench.auto.8140b7eeac')
+  if (state.run === null || state.run === undefined) return t('workbench.auto.cacfcc3f7f')
   return null
 }
 
@@ -523,7 +523,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     enabled: () => caseAvailability(stateOf()) === null && currentEntries().length > 0,
     disabledReason: () =>
       caseAvailability(stateOf()) ??
-      '结果里没有已完成的工况或组合（未完成 / 未运行的工况请到右栏「工况树」查看）',
+      t('workbench.auto.3e33bd5e93'),
   }
 
   return {

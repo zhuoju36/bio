@@ -844,8 +844,8 @@ function linkPropertyComponents(property: LinkPropertyDef): {
  * "派生接受、校验拒绝"分裂。派生不能依赖校验器先跑过——`deriveAnalysisModel`
  * 是导出函数，调用方可以只给它一个最小对象。
  *
- * v10：有 `linkPropertyId` 时按属性库解析（`stiffness` 被忽略，但由调用方
- * 发 warning）；没有属性引用时仍接受 6 分量 `stiffness` 兼容简写。
+ * v10：必须按 `linkPropertyId` 从属性库解析；成员级 `stiffness` 已移除，
+ * 出现即显式拒绝（旧文件应先经迁移转换成 linear 属性）。
  * 六向全 0 在这里也显式拒绝：那不是"一个很软的连接"，而是**什么也没连**。
  */
 function assertDocumentLink(
@@ -899,26 +899,29 @@ function assertDocumentLink(
       )
     }
     const propertyIdRaw: unknown = raw['linkPropertyId']
-    if (propertyIdRaw !== undefined) {
-      if (typeof propertyIdRaw !== 'string' || propertyIdRaw.length === 0) {
-        throw new Error(
-          `link-property-invalid: Link ${id} 的 linkPropertyId=${describeValue(propertyIdRaw)} ` +
-            '必须是非空字符串（linkProperties[].id）。',
-        )
-      }
-      const property = linkPropertyById?.get(propertyIdRaw)
-      if (linkPropertyById !== undefined && property === undefined) {
-        throw new Error(
-          `link-property-missing: Link ${id} 引用了不存在的 Link 属性 ` +
-            `${JSON.stringify(propertyIdRaw)}；可用属性：` +
-            `${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
-            '请先在 linkProperties 里补上它，或改引用到已有属性。',
-        )
-      }
-      if (property !== undefined) assertLinkPropertyDefinition(property, id)
-      // 契约 §1：linkPropertyId 与旧 stiffness 并存时以属性为准，忽略 stiffness。
-      return
+    if (typeof propertyIdRaw !== 'string' || propertyIdRaw.length === 0) {
+      throw new Error(
+        `link-property-required: Link ${id} 缺少 linkPropertyId（实际 ${describeValue(propertyIdRaw)}）；` +
+          'v10 的 Link 必须引用 linkProperties[].id，不能再内联六刚度 stiffness。',
+      )
     }
+    const property = linkPropertyById?.get(propertyIdRaw)
+    if (linkPropertyById !== undefined && property === undefined) {
+      throw new Error(
+        `link-property-missing: Link ${id} 引用了不存在的 Link 属性 ` +
+          `${JSON.stringify(propertyIdRaw)}；可用属性：` +
+          `${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
+          '请先在 linkProperties 里补上它，或改引用到已有属性。',
+      )
+    }
+    if (property !== undefined) assertLinkPropertyDefinition(property, id)
+    if (raw['stiffness'] !== undefined) {
+      throw new Error(
+        `link-stiffness-not-applicable: Link ${id} 带了内联 stiffness=${describeValue(raw['stiffness'])}；` +
+          '当前 v10 的连接只能通过 linkPropertyId 引用连接属性，请删除成员级 stiffness。',
+      )
+    }
+    return
   }
   const stiffness: unknown = raw['stiffness']
   if (!isLinkStiffness(stiffness)) {
@@ -14474,26 +14477,15 @@ function deriveInternal(
           '不把 6 分量刚度截断成 2D 后求解（那会静默丢掉被截掉的方向）。',
       )
     }
-    const rawMember = link as unknown as Record<string, unknown>
-    const propertyId = isV8 && member.linkPropertyId !== undefined ? member.linkPropertyId : undefined
+    const propertyId = isV8 ? member.linkPropertyId : undefined
     const property = propertyId === undefined ? undefined : linkPropertyById.get(propertyId)
-    if (propertyId !== undefined && property === undefined) {
+    if (isV8 && property === undefined) {
       throw new Error(
-        `link-property-missing: Link ${link.id} 引用了不存在的 Link 属性 ` +
+        `link-property-missing: Link ${link.id} 缺少可解析的 Link 属性引用 ` +
           `${JSON.stringify(propertyId)}；可用属性：` +
           `${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
           '请先在 linkProperties 里补上它，或改引用到已有属性。',
       )
-    }
-    if (propertyId !== undefined && rawMember['stiffness'] !== undefined) {
-      warnings.push({
-        code: 'member-link-property-stiffness-ignored',
-        message:
-          `Link ${link.id} 同时给了 linkPropertyId=${JSON.stringify(propertyId)} 与 stiffness：` +
-          '以 linkPropertyId 为准，stiffness 被忽略（规范写盘只保留 linkPropertyId + linkProperties）。' +
-          '若你确实想用 stiffness 简写，请删除 linkPropertyId。',
-        member: link.id,
-      })
     }
     linkIds.add(link.id)
     const n1 =
@@ -14537,7 +14529,13 @@ function deriveInternal(
     const beta = isV8 ? member.beta : undefined
     const linkAxes = isV8 ? member.linkAxes : undefined
     let props: Record<string, unknown>
-    if (property !== undefined) {
+    if (isV8) {
+      if (property === undefined) {
+        throw new Error(
+          `link-property-required: Link ${link.id} 在图元生成阶段缺少连接属性，` +
+            '请报告这个缺陷。',
+        )
+      }
       const components = linkPropertyComponents(property)
       const [k1, k2, k3, k4, k5, k6] = components.k
       const [c1, c2, c3, c4, c5, c6] = components.c
@@ -14578,36 +14576,17 @@ function deriveInternal(
           : { frequencyDependent: property.frequencyDependent }),
       }
     } else {
-      // v6 / 旧手写 v7：6 分量 stiffness 兼容简写。
+      // v6 旧模型：只有 6 分量 stiffness，没有属性库。
       const stiffness = (link as { readonly stiffness?: SixDof }).stiffness
       if (stiffness === undefined) {
         throw new Error(
-          `link-stiffness-invalid: Link ${link.id} 既没有 linkPropertyId 也没有 stiffness；` +
-            '请给 6 个有限非负对角刚度（N/m、N·m/rad）或引用 linkProperties。',
+          `link-stiffness-invalid: 旧 v6 Link ${link.id} 缺少 stiffness；` +
+            '请给 6 个有限非负对角刚度（N/m、N·m/rad）。当前 v10 则必须引用 linkProperties。',
         )
       }
       const [k1, k2, k3, k4, k5, k6] = stiffness
-      const extended =
-        isV8 &&
-        (beta !== undefined || grounded || (linkAxes !== undefined && zeroLength))
-      props = extended
-        ? {
-            k1,
-            k2,
-            k3,
-            k4,
-            k5,
-            k6,
-            // 简写没有阻尼；显式写 0 保持扩展 IR 的字段齐整（求解器仍按 c=0）。
-            c1: 0,
-            c2: 0,
-            c3: 0,
-            c4: 0,
-            c5: 0,
-            c6: 0,
-          }
-        : // 旧模型逐位一致：只有 k1..k6，不加任何扩展键，求解器继续走 addLink。
-          { k1, k2, k3, k4, k5, k6 }
+      // 旧模型逐位一致：只有 k1..k6，不加任何扩展键，求解器继续走 addLink。
+      props = { k1, k2, k3, k4, k5, k6 }
     }
     if (isV8 && beta !== undefined) props['beta'] = beta
     if (isV8 && linkAxes !== undefined && zeroLength) props['axes'] = linkAxesFrame(linkAxes)

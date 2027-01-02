@@ -25,6 +25,7 @@ import type {
   DockTab,
   DockTabContext,
 } from './types.ts'
+import { t } from './i18n.ts'
 
 /** dock 持久化 key（与 shell 布局 key 分开版本管理）。 */
 export const DOCK_STORAGE_KEY = 'bio-ui.dock.v1'
@@ -405,7 +406,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
   const head = h('div', 'bio-dock-head')
   const tabsHost = h('div', 'bio-tab-bar bio-dock-tabs')
   tabsHost.setAttribute('role', 'tablist')
-  tabsHost.setAttribute('aria-label', '底部面板')
+  tabsHost.setAttribute('aria-label', t('bio-ui.dock.1'))
   const stateLabel = h('span', 'bio-dock-state')
   stateLabel.dataset['role'] = 'dock-status'
   const spacer = h('span', 'bio-dock-spacer')
@@ -418,7 +419,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
 
   const splitter = h('div', 'bio-dock-splitter')
   splitter.dataset['role'] = 'dock-splitter'
-  splitter.title = '拖动调整底部面板高度'
+  splitter.title = t('bio-ui.dock.2')
   splitter.hidden = true
 
   /* ── 共享活动状态 ─────────────────────────────────────────── */

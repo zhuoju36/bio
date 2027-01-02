@@ -21,6 +21,7 @@
  * 结构 profile 里工作台恒在的前提下的取舍。若以后要进状态栏，需要
  * `bio-ui` 提供状态栏区域/命令 API，那是另一个任务。
  */
+import { t } from './i18n.js'
 import { balanceCheck } from './balance.js'
 import { isNegligible, zeroText } from './display-number.js'
 import { store } from './store.js'
@@ -62,7 +63,7 @@ function note(doc, text, style = NOTE_STYLE) {
 function heading(doc) {
   const h3 = doc.createElement('h3')
   h3.style.cssText = HEADING_STYLE
-  h3.textContent = '整体平衡校核'
+  h3.textContent = t('struct.auto.a39a8b4008')
   return h3
 }
 
@@ -87,7 +88,7 @@ export function renderBalance(container) {
 
   const solution = store.solution
   if (!solution) {
-    container.append(note(doc, '尚未求解，暂无可校核的反力。'))
+    container.append(note(doc, t('struct.auto.89ffd950c2')))
     return
   }
 
@@ -102,7 +103,7 @@ export function renderBalance(container) {
 
   container.append(heading(doc))
   if (check.problem !== undefined) {
-    container.append(note(doc, `无法判断：${check.problem}`, BAD_STYLE))
+    container.append(note(doc, t('struct.auto.0d059b0097', { p0: check.problem }), BAD_STYLE))
     return
   }
 
@@ -112,15 +113,15 @@ export function renderBalance(container) {
       ['ΣFy', formatForce(check.fy)],
       ['ΣFz', formatForce(check.fz)],
       ['ΣMz', formatMoment(check.mz)],
-      ['容差', check.tolerance.toExponential(2)],
+      [t('struct.auto.8c20494b8a'), check.tolerance.toExponential(2)],
     ]),
   )
 
   const verdict = doc.createElement('p')
   verdict.style.cssText = VERDICT_STYLE
   verdict.textContent = check.ok
-    ? '✅ 平衡（残差在容差内）'
-    : `❌ 不平衡：最大残差 ${check.residual.toExponential(2)}`
+    ? t('struct.auto.4013038019')
+    : t('struct.auto.b6f3dc5a20', { p0: check.residual.toExponential(2) })
   container.append(verdict)
 }
 
@@ -145,7 +146,7 @@ export const balanceContribution = {
       // 拿旧反力算出一个“平衡 ✅”。`stale` 由工作台快照提供，读不到就按
       // 本插件自己的 solution 处理（旧面板同口径）。
       if (context?.data?.stale === true) {
-        pad.replaceChildren(note(doc, '结果已过期，不显示旧反力算出的平衡结论。', BAD_STYLE))
+        pad.replaceChildren(note(doc, t('struct.auto.13905bb785'), BAD_STYLE))
         return
       }
       renderBalance(pad)

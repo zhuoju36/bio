@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   FILE_IO_ENDPOINT,
@@ -380,4 +382,28 @@ test('toSinkPayload：路径 / 下载 / 取消 → 线上 sink 载荷', () => {
   assert.equal(toSinkPayload(null), null)
   assert.equal(toSinkPayload({ kind: 'path', path: ' ' }), null)
   assert.equal(toSinkPayload({ kind: 'other' }), null)
+})
+
+test('文件 IO 文案：英文 locale 下提示、单位与错误都用英文，切回中文恢复', () => {
+  setLocale('en-US')
+  try {
+    const hint = formatCapabilitiesHint({ localFiles: false, maxUploadBytes: 1024 * 1024 })
+    assert.match(hint, /Local paths are unavailable/u)
+    assert.match(hint, /Upload file/u)
+    assert.match(hint, /Max file size 1 MB/u)
+    const local = formatCapabilitiesHint({
+      localFiles: true,
+      roots: ['/a', '/b'],
+      maxUploadBytes: 1024 * 1024,
+    })
+    assert.match(local, /Allowed local directories: \/a, \/b\./u)
+    assert.equal(formatBytes(512), '512 bytes')
+    assert.equal(formatBytes(-1), 'Unknown size')
+  } finally {
+    setLocale('zh-CN')
+  }
+  const zh = formatCapabilitiesHint({ localFiles: false, maxUploadBytes: 1024 * 1024 })
+  assert.match(zh, /本机路径不可用/u)
+  assert.match(zh, /上传文件/u)
+  assert.equal(formatBytes(512), '512 字节')
 })

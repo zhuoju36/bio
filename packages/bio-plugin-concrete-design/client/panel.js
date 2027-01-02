@@ -1,8 +1,8 @@
 /**
  * 「混凝土设计结果」对话框（P308 起不注册右栏面板，P333 改为**按需查询**）。
  *
- * 页签：控制项 / 结果表 / D/C 统计 / 体系·限制。D/C 云图页签已移除（入口只在
- * 「混凝土」Ribbon），运行验算成功后自动切三维云图。
+ * 页签：控制项 / 结果表 / D/C 统计 / 体系·限制 / 导出报告。D/C 云图页签已移除
+ * （入口只在「混凝土」Ribbon），运行验算成功后自动切三维云图。
  *
  * 打开对话框只拉 `/api/concrete/query?view=filters`（候选值 + 构件数，不含
  * 结果行）；用户选六维筛选并点「查询」后才按页取数（默认 200，上限 500）。
@@ -10,6 +10,7 @@
  * 数据来自 `/api/concrete/*`（服务端权威）。运行验算只由用户点 Ribbon 触发。
  */
 
+import { t } from './i18n.js'
 import { concreteApi } from './api.js'
 import { switchToCloudView, waitForCloudReady } from './cloud-view.js'
 import { renderDesignFlow } from '../bio-plugin-struct/design-flow.js'
@@ -27,7 +28,7 @@ import {
   summaryText,
   summaryTextOfSummary,
 } from './logic.js'
-import { designSourceLabel } from './messages.js'
+import { concreteFieldLabel, designSourceLabel, seismicGradeLabel } from './messages.js'
 import { createRunProgressDialog } from './progress-dialog.js'
 import {
   CHART_LABELS,
@@ -56,11 +57,21 @@ import {
 /** 结果变化事件：运行验算结束后广播，任何打开着的结果对话框据此刷新。 */
 export const CONCRETE_CHANGED_EVENT = 'bio:concrete-changed'
 
-/** 页签白名单（P333 移除 cloud）。 */
-export const CONCRETE_RESULT_TABS = Object.freeze(['governing', 'table', 'stats', 'system'])
+/** 页签白名单（P333 移除 cloud；导出报告并入此对话框）。 */
+export const CONCRETE_RESULT_TABS = Object.freeze(['governing', 'table', 'stats', 'system', 'export'])
 
 const PAGE_SIZE = 200
-const STATUS_LABELS = Object.freeze({ pass: '通过', fail: '失败', skipped: '跳过' })
+const STATUS_LABELS = Object.freeze({
+  get pass() {
+    return t('concrete.ui.pass')
+  },
+  get fail() {
+    return t('concrete.ui.fail')
+  },
+  get skipped() {
+    return t('concrete.ui.skipped')
+  },
+})
 
 function chip(text, tone = 'muted') {
   return el('span', { class: `bio-concrete-chip ${tone}`, text })
@@ -73,14 +84,14 @@ function toneOf(row) {
 }
 
 function summaryLine(meta) {
-  if (meta === null) return '读取中…'
+  if (meta === null) return t('concrete.ui.loading')
   if (meta.resultReady !== true) {
     return meta.resultStale === true
-      ? '上一次验算结果已过期（文档/求解/设计参数变了），请重新点 Ribbon「运行验算」。'
-      : '尚未运行验算：请先在「分析」页完成求解，再点 Ribbon「运行验算」。'
+      ? t('concrete.ui.the-previous-check-result-is-stale-document-analysis-or-design')
+      : t('concrete.ui.not-checked-yet-solve-the-model-on-the-analysis-tab-first-then-click')
   }
   const summary = meta.summary
-  if (summary === null || typeof summary !== 'object') return `构件 ${meta.memberCount ?? '—'} 根`
+  if (summary === null || typeof summary !== 'object') return t('concrete.ui.count-members-2', { count: meta.memberCount ?? '—' })
   return summaryTextOfSummary(summary)
 }
 
@@ -90,7 +101,7 @@ export async function runConcreteDesign(api, options = {}) {
   const progress = withProgress === true ? createRunProgressDialog(api, { memberCount }) : null
   try {
     const response = await concreteApi.run(runOptions)
-    const message = `混凝土验算完成：${summaryText(response.result)}`
+    const message = t('concrete.ui.concrete-design-check-finished-summary', { summary: summaryText(response.result) })
     const summary = response.result?.summary
     const needsAttention =
       (typeof summary?.failCount === 'number' && summary.failCount > 0) ||
@@ -107,14 +118,14 @@ export async function runConcreteDesign(api, options = {}) {
     const switched = switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)
     if (!switched) {
       api.notify?.(
-        '已完成验算，但当前宿主不支持三维 D/C 云图；可在结果对话框「D/C 统计」查看分布。',
+        t('concrete.ui.the-check-finished-but-this-host-does-not-support-the-3d-d-c-cloud'),
         'warn',
       )
     }
     return { ok: true, result: response.result, cloud: switched }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    const message = `混凝土验算失败：${detail}`
+    const message = t('concrete.ui.concrete-design-check-failed-detail', { detail: detail })
     if (progress !== null) progress.fail(message)
     else api.notify?.(message, 'error')
     return { ok: false, message }
@@ -139,6 +150,7 @@ export function createConcreteResultsView(api) {
   let error = ''
   let disposed = false
   let activeTable = null
+  let exportError = ''
   const root = el('div', { class: 'bio-concrete-panel' })
   const head = el('div', { class: 'bio-concrete-panel-head' })
   const tabs = el('div', { class: 'bio-tab-bar bio-concrete-tabs' })
@@ -179,7 +191,7 @@ export function createConcreteResultsView(api) {
     try {
       const response = await concreteApi.filters()
       meta = response.query ?? null
-      error = meta?.issues?.length ? `sidecar 校验问题：${meta.issues.join('；')}` : ''
+      error = meta?.issues?.length ? t('concrete.ui.sidecar-validation-issues-issues', { issues: meta.issues.join(t('concrete.ui.list-separator')) }) : ''
     } catch (failure) {
       meta = null
       error = failure instanceof Error ? failure.message : String(failure)
@@ -230,7 +242,7 @@ export function createConcreteResultsView(api) {
   const renderHead = () => {
     head.replaceChildren(
       el('div', {}, [
-        el('div', { style: 'font-weight:600', text: '混凝土设计（GB 50010-2010 / GB 55008-2021）' }),
+        el('div', { style: 'font-weight:600', text: t('concrete.ui.concrete-design-gb-50010-2010-gb-55008-2021') }),
         el('div', { class: 'bio-concrete-note', text: summaryLine(meta) }),
       ]),
     )
@@ -239,10 +251,11 @@ export function createConcreteResultsView(api) {
   const renderTabs = () => {
     tabs.replaceChildren()
     for (const [id, label] of [
-      ['governing', '控制项'],
-      ['table', '结果表'],
-      ['stats', 'D/C 统计'],
-      ['system', '体系/限制'],
+      ['governing', t('concrete.ui.governing-items')],
+      ['table', t('concrete.ui.result-table')],
+      ['stats', t('concrete.ui.d-c-statistics')],
+      ['system', t('concrete.ui.system-limits')],
+      ['export', t('concrete.ui.export-report')],
     ]) {
       const button = el('button', {
         class: `bio-tab bio-concrete-tab${tab === id ? ' is-active' : ''}`,
@@ -258,6 +271,9 @@ export function createConcreteResultsView(api) {
             void runQuery(0)
             return
           }
+        } else if (tab === 'export') {
+          render()
+          return
         } else if (queried) {
           void runQuery(0)
           return
@@ -271,40 +287,40 @@ export function createConcreteResultsView(api) {
   const renderToolbar = () => {
     const facets = meta?.facets ?? { materials: [], sections: [], groups: [], statuses: [], combinations: [] }
     const toolbar = el('div', { class: 'bio-concrete-toolbar' })
-    const scope = selectField('构件范围', [
-      ['all', '全部构件'],
-      ['selected', `当前选中构件（${selectionMembers().length}）`],
+    const scope = selectField(t('concrete.ui.member-scope'), [
+      ['all', t('concrete.ui.all-members')],
+      ['selected', t('concrete.ui.selected-members-count', { count: selectionMembers().length })],
     ], draft.memberScope, (value) => {
       draft = { ...draft, memberScope: value }
     })
-    const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
+    const material = selectField(t('concrete.ui.material'), optionsOf(facets.materials, t('concrete.ui.all-materials')), draft.material, (value) => {
       draft = { ...draft, material: value }
     })
-    const section = selectField('截面', optionsOf(facets.sections, '全部截面'), draft.section, (value) => {
+    const section = selectField(t('concrete.ui.section'), optionsOf(facets.sections, t('concrete.ui.all-sections')), draft.section, (value) => {
       draft = { ...draft, section: value }
     })
-    const group = selectField('编组', optionsOf(facets.groups, '全部编组'), draft.group, (value) => {
+    const group = selectField(t('concrete.ui.model-group'), optionsOf(facets.groups, t('concrete.ui.all-model-groups')), draft.group, (value) => {
       draft = { ...draft, group: value }
     })
     // 状态三态始终全部列出：候选值只反映"当前结果里出现过的状态"时，
     // 用户就永远无法用状态筛出 0 行（例如想确认有没有失败构件）。
     const status = selectField(
-      '状态',
-      [['', '全部状态'], ['pass', STATUS_LABELS.pass], ['fail', STATUS_LABELS.fail], ['skipped', STATUS_LABELS.skipped]],
+      t('concrete.ui.status'),
+      [['', t('concrete.ui.all-statuses')], ['pass', STATUS_LABELS.pass], ['fail', STATUS_LABELS.fail], ['skipped', STATUS_LABELS.skipped]],
       draft.status,
       (value) => {
         draft = { ...draft, status: value }
       },
     )
-    const combination = selectField('组合', optionsOf(facets.combinations, '全部组合'), draft.combination, (value) => {
+    const combination = selectField(t('concrete.ui.combination'), optionsOf(facets.combinations, t('concrete.ui.all-combinations')), draft.combination, (value) => {
       draft = { ...draft, combination: value }
     })
     const query = el('input', {
       class: 'bio-concrete-input',
       type: 'search',
-      placeholder: '搜构件/判据/条文',
+      placeholder: t('concrete.ui.search-members-checks-provisions'),
       value: draft.query,
-      'aria-label': '搜索构件、判据、条文',
+      'aria-label': t('concrete.ui.search-members-checks-provisions-2'),
     })
     query.addEventListener('input', () => {
       draft = { ...draft, query: query.value }
@@ -314,10 +330,10 @@ export function createConcreteResultsView(api) {
       event.preventDefault()
       applyAndQuery()
     })
-    const run = el('button', { class: 'bio-concrete-btn primary', type: 'button', text: loading ? '查询中…' : '查询' })
+    const run = el('button', { class: 'bio-concrete-btn primary', type: 'button', text: loading ? t('concrete.ui.querying') : t('concrete.ui.query') })
     if (loading) run.disabled = true
     run.addEventListener('click', () => applyAndQuery())
-    const clear = el('button', { class: 'bio-concrete-btn', type: 'button', text: '清除筛选' })
+    const clear = el('button', { class: 'bio-concrete-btn', type: 'button', text: t('concrete.ui.clear-filters') })
     clear.addEventListener('click', () => {
       draft = emptyFilters()
       applied = emptyFilters()
@@ -327,19 +343,19 @@ export function createConcreteResultsView(api) {
       else render()
     })
     toolbar.append(
-      labeled('构件范围', scope),
-      labeled('材料', material),
-      labeled('截面', section),
-      labeled('编组', group),
-      labeled('状态', status),
-      labeled('组合', combination),
-      labeled('搜索', query),
+      labeled(t('concrete.ui.member-scope'), scope),
+      labeled(t('concrete.ui.material'), material),
+      labeled(t('concrete.ui.section'), section),
+      labeled(t('concrete.ui.model-group'), group),
+      labeled(t('concrete.ui.status'), status),
+      labeled(t('concrete.ui.combination'), combination),
+      labeled(t('concrete.ui.search'), query),
       run,
       clear,
     )
     if (draft.memberScope === 'selected' && selectionMembers().length === 0) {
       toolbar.append(
-        el('div', { class: 'bio-concrete-note', style: 'flex-basis:100%', text: '当前没有选中构件：查询结果将为空。请先在三维视图中选择构件。' }),
+        el('div', { class: 'bio-concrete-note', style: 'flex-basis:100%', text: t('concrete.ui.no-member-is-selected-the-query-will-return-nothing-select-members-in') }),
       )
     }
     return toolbar
@@ -357,15 +373,15 @@ export function createConcreteResultsView(api) {
     const offset = Number(response.offset) || 0
     const shown = Array.isArray(response.rows) ? response.rows.length : 0
     const pagerNode = el('div', { class: 'bio-concrete-pager' }, [
-      el('span', { text: `共 ${total} 行 · 当前 ${shown === 0 ? 0 : offset + 1}–${offset + shown}` }),
+      el('span', { text: t('concrete.ui.total-rows-showing-from-to', { total: total, from: shown === 0 ? 0 : offset + 1, to: offset + shown }) }),
     ])
-    const previous = el('button', { class: 'bio-concrete-btn', type: 'button', text: '上一页' })
+    const previous = el('button', { class: 'bio-concrete-btn', type: 'button', text: t('concrete.ui.previous') })
     previous.disabled = offset <= 0 || loading
     previous.addEventListener('click', () => {
       if (offset <= 0 || loading) return
       void runQuery(Math.max(0, offset - PAGE_SIZE))
     })
-    const next = el('button', { class: 'bio-concrete-btn', type: 'button', text: '下一页' })
+    const next = el('button', { class: 'bio-concrete-btn', type: 'button', text: t('concrete.ui.next') })
     next.disabled = offset + shown >= total || loading
     next.addEventListener('click', () => {
       if (offset + shown >= total || loading) return
@@ -388,50 +404,50 @@ export function createConcreteResultsView(api) {
   const renderPrompt = (message) =>
     el('div', { class: 'bio-concrete-empty' }, [
       el('div', { text: message }),
-      el('div', { class: 'bio-concrete-note', text: '结果对话框打开时不会加载构件/控制项/结果表；选择筛选项后点「查询」才取数（默认每页 200 行）。' }),
+      el('div', { class: 'bio-concrete-note', text: t('concrete.ui.opening-the-results-dialog-does-not-load-members-governing-items') }),
     ])
 
   const renderGoverning = () => {
     if (!queried) {
-      body.append(renderPrompt(meta?.resultReady === true ? '设置筛选项后点「查询」查看控制项。' : summaryLine(meta)))
+      body.append(renderPrompt(meta?.resultReady === true ? t('concrete.ui.set-filters-and-click-query-to-see-governing-items') : summaryLine(meta)))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
       body.append(
         el('div', { class: 'bio-concrete-empty' }, [
           el('div', { text: summaryLine(lastQuery) }),
-          el('div', { class: 'bio-concrete-note', text: '没有可查询的验算结果；运行验算后重新查询。' }),
+          el('div', { class: 'bio-concrete-note', text: t('concrete.ui.no-check-result-to-query-run-the-design-check-and-query-again') }),
         ]),
       )
       return
     }
     const rows = Array.isArray(lastQuery.rows) ? lastQuery.rows : []
     if (rows.length === 0) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '筛选条件下没有控制项。放宽条件或清除筛选后重试。' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.no-governing-items-match-the-filters-broaden-the-filters-or-clear') }))
       return
     }
     const columns = [
-      { key: 'member', label: '构件', value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '13%' },
-      { key: 'role', label: '类型', value: (row) => (row.role === 'beam' ? '梁' : '柱'), sortable: false, width: '5%' },
-      { key: 'section', label: '截面', value: (row) => row.section, sortable: false, width: '11%' },
-      { key: 'material', label: '混凝土', value: (row) => row.material, sortable: false, width: '7%' },
-      { key: 'rebar', label: '纵筋/箍筋', value: (row) => `${row.longitudinalGrade} / ${row.stirrupGrade}`, sortable: false, width: '11%' },
-      { key: 'group', label: '编组', value: (row) => row.group, sortable: false, width: '8%' },
+      { key: 'member', label: t('concrete.ui.member'), value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '13%' },
+      { key: 'role', label: t('concrete.ui.type'), value: (row) => (row.role === 'beam' ? t('concrete.ui.beam') : t('concrete.ui.column')), sortable: false, width: '5%' },
+      { key: 'section', label: t('concrete.ui.section'), value: (row) => row.section, sortable: false, width: '11%' },
+      { key: 'material', label: t('concrete.ui.concrete'), value: (row) => row.material, sortable: false, width: '7%' },
+      { key: 'rebar', label: t('concrete.ui.longitudinal-stirrup-bars'), value: (row) => `${row.longitudinalGrade} / ${row.stirrupGrade}`, sortable: false, width: '11%' },
+      { key: 'group', label: t('concrete.ui.model-group'), value: (row) => row.group, sortable: false, width: '8%' },
       {
         key: 'station',
-        label: `控制站(${lengthUnit()})`,
+        label: t('concrete.ui.governing-station-unit', { unit: lengthUnit() }),
         value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => (typeof row.station === 'number' ? row.station : null),
         width: '7%',
       },
-      { key: 'combination', label: '组合', value: (row) => row.combination ?? '—', sortable: false, width: '8%' },
-      { key: 'check', label: '控制判据', value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '11%' },
-      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false, width: '8%' },
+      { key: 'combination', label: t('concrete.ui.combination'), value: (row) => row.combination ?? '—', sortable: false, width: '8%' },
+      { key: 'check', label: t('concrete.ui.governing-check'), value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '11%' },
+      { key: 'provision', label: t('concrete.ui.provision'), value: (row) => row.provision ?? '—', sortable: false, width: '8%' },
       {
         key: 'dc',
         label: 'D/C',
@@ -441,15 +457,15 @@ export function createConcreteResultsView(api) {
         cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
         width: '6%',
       },
-      { key: 'bars', label: '推荐纵筋', value: (row) => row.longitudinalNote ?? '—', sortable: false, width: '10%' },
-      { key: 'stirrups', label: '推荐箍筋', value: (row) => row.stirrupNote ?? '—', sortable: false, width: '9%' },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '5%' },
+      { key: 'bars', label: t('concrete.ui.recommended-longitudinal-bars'), value: (row) => row.longitudinalNote ?? '—', sortable: false, width: '10%' },
+      { key: 'stirrups', label: t('concrete.ui.recommended-stirrups'), value: (row) => row.stirrupNote ?? '—', sortable: false, width: '9%' },
+      { key: 'status', label: t('concrete.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '5%' },
     ]
     activeTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (row) => `governing-${row.memberId}`,
-      ariaLabel: '混凝土控制项',
+      ariaLabel: t('concrete.ui.concrete-governing-items'),
       tableId: 'concrete.governing',
       virtualize: true,
       rowHeight: 26,
@@ -463,11 +479,11 @@ export function createConcreteResultsView(api) {
 
   const renderTable = () => {
     if (!queried) {
-      body.append(renderPrompt(meta?.resultReady === true ? '设置筛选项后点「查询」查看逐站结果表。' : summaryLine(meta)))
+      body.append(renderPrompt(meta?.resultReady === true ? t('concrete.ui.set-filters-and-click-query-to-see-the-per-station-result-table') : summaryLine(meta)))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
@@ -476,20 +492,20 @@ export function createConcreteResultsView(api) {
     }
     const rows = Array.isArray(lastQuery.rows) ? lastQuery.rows : []
     if (rows.length === 0) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '筛选条件下没有逐站结果。' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.no-per-station-results-match-the-filters') }))
       return
     }
     const columns = [
-      { key: 'member', label: '构件', value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '10%' },
+      { key: 'member', label: t('concrete.ui.member'), value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '10%' },
       {
         key: 'station',
-        label: `站(${lengthUnit()})`,
+        label: t('concrete.ui.station-unit', { unit: lengthUnit() }),
         value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => row.station,
         width: '6%',
       },
-      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '8%' },
+      { key: 'combination', label: t('concrete.ui.combination'), value: (row) => row.combination, sortable: false, width: '8%' },
       {
         key: 'N',
         label: `N(${forceUnit()})`,
@@ -515,7 +531,7 @@ export function createConcreteResultsView(api) {
         width: '7%',
       },
       { key: 'as', label: 'As(mm²)', value: (row) => formatAreaM2(row.asRequired), numeric: true, width: '7%' },
-      { key: 'asTotal', label: 'As总(mm²)', value: (row) => formatAreaM2(row.asRequiredTotal), numeric: true, width: '8%' },
+      { key: 'asTotal', label: t('concrete.ui.as-total-mm'), value: (row) => formatAreaM2(row.asRequiredTotal), numeric: true, width: '8%' },
       { key: 'asv', label: 'Asv/s(mm²/m)', value: (row) => formatAsv(row.asvRequired), numeric: true, width: '8%' },
       { key: 'rho', label: 'ρ(%)', value: (row) => formatNumber(row.rho, 3), numeric: true, width: '6%' },
       {
@@ -527,15 +543,15 @@ export function createConcreteResultsView(api) {
         cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
         width: '6%',
       },
-      { key: 'check', label: '控制判据', value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '11%' },
-      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false, width: '9%' },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '5%' },
+      { key: 'check', label: t('concrete.ui.governing-check'), value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '11%' },
+      { key: 'provision', label: t('concrete.ui.provision'), value: (row) => row.provision ?? '—', sortable: false, width: '9%' },
+      { key: 'status', label: t('concrete.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '5%' },
     ]
     activeTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (row) => `station-${row.memberId}-${row.station}-${row.combination}`,
-      ariaLabel: '混凝土逐站结果',
+      ariaLabel: t('concrete.ui.concrete-per-station-results'),
       tableId: 'concrete.station-results',
       virtualize: true,
       rowHeight: 26,
@@ -549,11 +565,11 @@ export function createConcreteResultsView(api) {
 
   const renderStats = () => {
     if (!queried) {
-      body.append(renderPrompt('设置筛选项后点「查询」查看 D/C 统计。'))
+      body.append(renderPrompt(t('concrete.ui.set-filters-and-click-query-to-see-d-c-statistics')))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
@@ -562,19 +578,19 @@ export function createConcreteResultsView(api) {
     }
     const stats = lastQuery.stats
     if (stats === null || stats === undefined) {
-      body.append(el('div', { class: 'bio-concrete-empty', text: '当前查询没有统计数据。' }))
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.the-current-query-returned-no-statistics') }))
       return
     }
     if (stats.checkedCount === 0) {
       body.append(
         el('div', { class: 'bio-concrete-empty' }, [
-          el('div', { text: '筛选结果里没有可统计的 D/C（可能全部未参与验算）。' }),
-          el('div', { class: 'bio-concrete-note', text: `共 ${stats.count} 根构件，其中 0 根有有限 D/C。` }),
+          el('div', { text: t('concrete.ui.no-d-c-values-to-summarize-in-the-filtered-result-members-may-all-be') }),
+          el('div', { class: 'bio-concrete-note', text: t('concrete.ui.count-members-in-total-0-with-a-finite-d-c', { count: stats.count }) }),
         ]),
       )
       return
     }
-    const segmented = el('div', { class: 'bio-concrete-segmented', role: 'group', 'aria-label': 'D/C 统计图类型' })
+    const segmented = el('div', { class: 'bio-concrete-segmented', role: 'group', 'aria-label': t('concrete.ui.d-c-chart-type') })
     for (const type of ['scatter', 'bar', 'histogram']) {
       const button = el('button', {
         class: chartType === type ? 'is-active' : '',
@@ -605,8 +621,8 @@ export function createConcreteResultsView(api) {
         el('div', {
           class: 'bio-concrete-note',
           text:
-            `统计口径：每根构件一个包络 D/C（与 D/C 云图一致）；超限按 D/C > 1 计。` +
-            (stats.pointsTruncated === true ? '散点/柱状图只画前 2000 个点，统计数字覆盖全部。' : ''),
+            t('concrete.ui.statistics-scope-one-envelope-d-c-per-member-same-as-the-d-c-cloud') +
+            (stats.pointsTruncated === true ? t('concrete.ui.scatter-bar-charts-draw-only-the-first-2000-points-statistics-cover') : ''),
         }),
       ]),
     )
@@ -614,14 +630,14 @@ export function createConcreteResultsView(api) {
 
   const renderSystem = () => {
     if (systemQuery === null) {
-      const retry = el('button', { class: 'bio-concrete-btn', type: 'button', text: '重试' })
+      const retry = el('button', { class: 'bio-concrete-btn', type: 'button', text: t('concrete.ui.retry') })
       retry.addEventListener('click', () => {
         applied = { ...draft }
         void runQuery(0)
       })
       body.append(
         el('div', { class: 'bio-concrete-empty' }, [
-          el('div', { text: loading ? '读取中…' : error !== '' ? '体系/限制信息读取失败，请重试。' : '切换页签后载入体系/限制信息。' }),
+          el('div', { text: loading ? t('concrete.ui.loading') : error !== '' ? t('concrete.ui.could-not-load-system-limit-information-try-again') : t('concrete.ui.system-limit-information-loads-when-you-switch-tabs') }),
           ...(loading ? [] : [retry]),
         ]),
       )
@@ -632,7 +648,7 @@ export function createConcreteResultsView(api) {
       body.append(
         el('div', { class: 'bio-concrete-empty' }, [
           el('div', { text: summaryLine(result) }),
-          el('div', { class: 'bio-concrete-note', text: '没有可用的验算结果，无法列出体系级检查。' }),
+          el('div', { class: 'bio-concrete-note', text: t('concrete.ui.no-check-result-is-available-so-system-level-checks-cannot-be-listed') }),
         ]),
       )
       return
@@ -643,7 +659,7 @@ export function createConcreteResultsView(api) {
     const noResult = noResultMemberTotalOf(summary)
     const reasons = skipReasonEntriesOf(summary)
     if ((noResult !== null && noResult > 0) || reasons.length > 0) {
-      body.append(el('h4', { text: '未得到验算结果 / 被跳过的组合与判据' }))
+      body.append(el('h4', { text: t('concrete.ui.combinations-and-checks-with-no-result-skipped') }))
       if (noResult !== null && noResult > 0) {
         const skippedCount =
           typeof summary.skippedMemberCount === 'number' ? summary.skippedMemberCount : '—'
@@ -652,7 +668,7 @@ export function createConcreteResultsView(api) {
         body.append(
           el('div', {
             class: 'bio-concrete-note',
-            text: `共 ${noResult} 根构件没有得到结果：整根跳过 ${skippedCount} 根，有结果但无可用判据 ${noResultCount} 根。`,
+            text: t('concrete.ui.noresult-members-have-no-result-skipped-fully-skipped-nochecks-with-a', { noResult: noResult, skipped: skippedCount, noChecks: noResultCount }),
           }),
         )
       }
@@ -660,7 +676,7 @@ export function createConcreteResultsView(api) {
         body.append(
           el('div', {
             class: 'bio-concrete-note',
-            text: '没有可分类的原因；请查看下方跳过清单或用「控制项」页签按「跳过」筛选、逐构件看明细。',
+            text: t('concrete.ui.no-reasons-to-categorize-see-the-skipped-list-below-or-filter-by'),
           }),
         )
       }
@@ -668,33 +684,88 @@ export function createConcreteResultsView(api) {
         body.append(
           el('div', {
             class: 'bio-concrete-note',
-            text: `${item.label}：${item.memberCount} 根${item.reason ? `（${item.reason}）` : ''}`,
+            text: t('concrete.ui.reason-group-item', {
+              label: item.label,
+              count: item.memberCount,
+              reasonSuffix: item.reason ? t('concrete.ui.reason-suffix', { reason: item.reason }) : '',
+            }),
           }),
         )
       }
     }
-    body.append(el('h4', { text: '体系级 / 超范围项（不参与构件 D/C）' }))
+    body.append(el('h4', { text: t('concrete.ui.system-level-out-of-scope-items-not-included-in-member-d-c') }))
     for (const check of result.systemChecks ?? []) {
       body.append(
         el('div', { class: 'bio-concrete-note', style: 'margin-bottom:var(--bio-space-2)' }, [
           el('div', {}, [
             chip(statusLabel(check.status), check.status === 'fail' ? 'error' : check.status === 'skipped' ? 'muted' : 'ok'),
-            ` ${check.label}（${check.provision}）`,
+            t('concrete.ui.check-label-provision', { label: check.label, provision: check.provision }),
           ]),
           el('div', { text: check.reason ?? '' }),
         ]),
       )
     }
     if ((result.skippedMembers ?? []).length > 0) {
-      body.append(el('h4', { text: '整根跳过的构件' }))
+      body.append(el('h4', { text: t('concrete.ui.fully-skipped-members') }))
       for (const skipped of result.skippedMembers) {
-        body.append(el('div', { class: 'bio-concrete-note', text: `#${skipped.memberId} ${skipped.name}：${skipped.reason}` }))
+        body.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.skipped-member-line', { memberId: skipped.memberId, name: skipped.name, reason: skipped.reason }) }))
       }
     }
-    body.append(el('h4', { text: '依据与限制' }))
+    body.append(el('h4', { text: t('concrete.ui.basis-limits') }))
     for (const note of result.notes ?? []) {
       body.append(el('div', { class: 'bio-concrete-note', text: `• ${note}` }))
     }
+  }
+
+  /**
+   * 「导出报告」页签。
+   *
+   * 导出只读当前已完成的验算结果，不需要先点「查询」；因此该页签不渲染
+   * 六维筛选栏，也不触发构件行查询。结果缺失或过期时沿用原导出对话框的
+   * 说明，并禁用全部格式按钮，避免用户点了才看到错误。
+   */
+  const renderExport = () => {
+    if (meta === null) {
+      body.append(el('div', { class: 'bio-concrete-empty', text: t('concrete.ui.loading') }))
+      return
+    }
+    const exportDisabled = meta.resultReady !== true
+    const noteText = exportDisabled
+      ? meta.resultStale === true
+        ? t('concrete.ui.the-previous-check-result-is-stale-click-run-design-check-again')
+        : t('concrete.ui.no-result-is-available-click-run-design-check-first-the-report')
+      : t('concrete.ui.export-the-check-result-the-user-has-already-run-csv-for-excel')
+    const exportErrorNode = el('div', { class: 'bio-concrete-error', text: exportError })
+    exportErrorNode.hidden = exportError === ''
+    const actions = el('div', { class: 'bio-concrete-toolbar' })
+    for (const [format, label] of [['markdown', 'Markdown'], ['csv', 'CSV'], ['html', 'HTML']]) {
+      const button = el('button', {
+        class: `bio-concrete-btn${format === 'markdown' ? ' primary' : ''}`,
+        type: 'button',
+        text: t('concrete.ui.export-label', { label }),
+        disabled: exportDisabled,
+      })
+      button.addEventListener('click', async () => {
+        exportError = ''
+        exportErrorNode.textContent = ''
+        exportErrorNode.hidden = true
+        try {
+          // 报告按当前显示单位系统导出（力 + 长度；弯矩派生）。
+          const report = await concreteApi.report(format, {
+            force: forceUnit(),
+            length: lengthUnit(),
+          })
+          download(report.filename, report.content, report.mime)
+          api.notify?.(t('concrete.ui.exported-filename', { filename: report.filename }), 'info')
+        } catch (failure) {
+          exportError = failure instanceof Error ? failure.message : String(failure)
+          exportErrorNode.textContent = exportError
+          exportErrorNode.hidden = false
+        }
+      })
+      actions.append(button)
+    }
+    body.append(el('p', { class: 'bio-concrete-note', text: noteText }), exportErrorNode, actions)
   }
 
   const render = () => {
@@ -712,6 +783,10 @@ export function createConcreteResultsView(api) {
       renderSystem()
       return
     }
+    if (tab === 'export') {
+      renderExport()
+      return
+    }
     body.append(renderToolbar())
     if (tab === 'governing') renderGoverning()
     else if (tab === 'table') renderTable()
@@ -720,7 +795,7 @@ export function createConcreteResultsView(api) {
 
   const onChanged = () => {
     void loadMeta().then(() => {
-      if (queried && tab !== 'system') void runQuery(0)
+      if (queried && tab !== 'system' && tab !== 'export') void runQuery(0)
       if (tab === 'system' && systemQuery !== null) void runQuery(0)
     })
   }
@@ -750,7 +825,7 @@ export function createConcreteResultsView(api) {
         void runQuery(0)
         return true
       }
-      if (tab !== 'system' && queried) void runQuery(0)
+      if (tab !== 'system' && tab !== 'export' && queried) void runQuery(0)
       else render()
       return true
     },
@@ -785,9 +860,9 @@ export async function openMemberDetailDialog(api, memberId) {
   }
   const content = el('div', { class: 'bio-concrete-detail' })
   if (detail === null) {
-    content.append(el('div', { class: 'bio-concrete-error', text: `构件 #${memberId} 计算过程读取失败：${failure}` }))
-    const dialog = openDialog(api, { title: `构件 #${memberId} 计算过程`, content, size: 'wide' })
-    addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+    content.append(el('div', { class: 'bio-concrete-error', text: t('concrete.ui.could-not-load-calculation-steps-for-member-memberid-failure', { memberId: memberId, failure: failure }) }))
+    const dialog = openDialog(api, { title: t('concrete.ui.member-memberid-calculation-steps', { memberId: memberId }), content, size: 'wide' })
+    addButton(api, dialog.footer, t('concrete.ui.close'), () => dialog.close(), { primary: true })
     return dialog
   }
   const design = detail.design
@@ -805,40 +880,46 @@ export async function openMemberDetailDialog(api, memberId) {
     if (governing === null) return
     governingHost.append(
       el('div', { class: 'bio-concrete-detail-grid' }, [
-        kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
-        kv('控制组合', governing.combination),
-        kv('控制判据', governing.checkLabel),
-        kv('条文', governing.provision),
+        kv(t('concrete.ui.governing-station'), t('concrete.ui.station-ratio', { station: `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}`, ratio: formatNumber(governing.ratio, 3) })),
+        kv(t('concrete.ui.governing-combination'), governing.combination),
+        kv(t('concrete.ui.governing-check'), governing.checkLabel),
+        kv(t('concrete.ui.provision'), governing.provision),
         kv('D/C', formatDc(governing.dc)),
-        kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
-        kv('需求 demand', displayValue(governing.demand)),
-        kv('能力 capacity', displayValue(governing.capacity)),
+        kv(
+          t('concrete.ui.seismic-re'),
+          t('concrete.ui.seismic-gammare', {
+            seismic: governing.seismic === true ? t('concrete.ui.yes') : t('concrete.ui.no'),
+            gammaRE: formatNumber(governing.gammaRE, 2),
+          }),
+        ),
+        kv(t('concrete.ui.demand'), displayValue(governing.demand)),
+        kv(t('concrete.ui.capacity'), displayValue(governing.capacity)),
       ]),
     )
   }
   const governing = member === null ? null : member.governing
   if (detail.resultReady !== true) {
     content.append(
-      el('div', { class: 'bio-concrete-note', text: '还没有可用的验算结果：设计输入/截面材料长度仍可查看，但判据与 D/C 需要先运行验算。' }),
+      el('div', { class: 'bio-concrete-note', text: t('concrete.ui.no-check-result-is-available-yet-design-input-section-material-and') }),
     )
   } else if (member === null) {
     content.append(
-      el('div', { class: 'bio-concrete-note', text: detail.skipped === null ? '该构件没有验算结果。' : `未参与验算：${detail.skipped.reason}` }),
+      el('div', { class: 'bio-concrete-note', text: detail.skipped === null ? t('concrete.ui.this-member-has-no-check-result') : t('concrete.ui.excluded-from-checking-reason', { reason: detail.skipped.reason }) }),
     )
   } else {
-    content.append(el('h4', { text: '控制项' }))
+    content.append(el('h4', { text: t('concrete.ui.governing-items') }))
     if (governing === null) {
-      content.append(el('div', { class: 'bio-concrete-note', text: '该构件没有可用判据（数据不足），无法给出 D/C 与计算步骤。' }))
+      content.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-member-has-no-usable-checks-insufficient-data-d-c-and') }))
     } else {
       renderGoverningSummary()
       content.append(governingHost)
     }
   }
 
-  content.append(el('h4', { text: '计算过程' }))
-  const detailTabs = el('div', { class: 'bio-concrete-segmented bio-concrete-detail-tabs', role: 'tablist', 'aria-label': '计算过程视图' })
+  content.append(el('h4', { text: t('concrete.ui.calculation-steps') }))
+  const detailTabs = el('div', { class: 'bio-concrete-segmented bio-concrete-detail-tabs', role: 'tablist', 'aria-label': t('concrete.ui.calculation-flow-view') })
   const pane = el('div', { class: 'bio-concrete-detail-pane' })
-  const flowSummary = el('div', { class: 'bio-concrete-note bio-concrete-flow-summary', text: '点击流程图节点查看条件、条文与状态。' })
+  const flowSummary = el('div', { class: 'bio-concrete-note bio-concrete-flow-summary', text: t('concrete.ui.click-a-flowchart-node-to-see-its-condition-provision-and-status') })
   let detailTab = 'flow'
   let activeDetailTable = null
   destroyDetailTable = () => {
@@ -855,18 +936,18 @@ export async function openMemberDetailDialog(api, memberId) {
   /** 设计输入：三层继承快照（默认 / 设计组 / 构件覆盖 / 生效 + 来源）。 */
   const renderDesignInput = () => {
     if (design === null || !Array.isArray(design.fields) || design.fields.length === 0) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '设计参数不可用（sidecar 读取失败）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.design-parameters-unavailable-failed-to-read-the-sidecar') }))
       return
     }
     const table = el('table', { class: 'bio-concrete-table bio-concrete-detail-input-table' }, [
       el('thead', {}, [
         el('tr', {}, [
-          el('th', { text: '字段' }),
-          el('th', { text: '来源' }),
-          el('th', { text: '默认' }),
-          el('th', { text: '设计组' }),
-          el('th', { text: '构件覆盖' }),
-          el('th', { text: '生效' }),
+          el('th', { text: t('concrete.ui.field') }),
+          el('th', { text: t('concrete.ui.source') }),
+          el('th', { text: t('concrete.ui.default') }),
+          el('th', { text: t('concrete.ui.design-group') }),
+          el('th', { text: t('concrete.ui.member-override') }),
+          el('th', { text: t('concrete.ui.effective') }),
         ]),
       ]),
     ])
@@ -874,12 +955,12 @@ export async function openMemberDetailDialog(api, memberId) {
     for (const field of design.fields) {
       body.append(
         el('tr', {}, [
-          el('td', { text: field.label }),
+          el('td', { text: concreteFieldLabel(field.field, field.label) }),
           el('td', { text: designSourceLabel(field.source) }),
-          el('td', { text: displayValue(field.defaultValue) }),
-          el('td', { text: field.groupValue === undefined ? '—' : displayValue(field.groupValue) }),
-          el('td', { text: field.overrideValue === undefined ? '—' : displayValue(field.overrideValue) }),
-          el('td', { class: 'num', text: displayValue(field.effectiveValue) }),
+          el('td', { text: fieldDisplayText(field.field, field.defaultValue) }),
+          el('td', { text: field.groupValue === undefined ? '—' : fieldDisplayText(field.field, field.groupValue) }),
+          el('td', { text: field.overrideValue === undefined ? '—' : fieldDisplayText(field.field, field.overrideValue) }),
+          el('td', { class: 'num', text: fieldDisplayText(field.field, field.effectiveValue) }),
         ]),
       )
     }
@@ -887,7 +968,11 @@ export async function openMemberDetailDialog(api, memberId) {
     pane.append(
       el('div', {
         class: 'bio-concrete-note',
-        text: `三层继承（构件覆盖 > 设计组 > 首选项）后的生效参数；构件 #${memberId}${design.groupName === undefined ? '' : ` · 设计组「${design.groupName}」`}。`,
+        text: t('concrete.ui.inheritance-snapshot', {
+          memberId,
+          groupSuffix:
+            design.groupName === undefined ? '' : t('concrete.ui.snapshot-group-suffix', { group: design.groupName }),
+        }),
       }),
       table,
     )
@@ -898,49 +983,49 @@ export async function openMemberDetailDialog(api, memberId) {
     if (member !== null) {
       const info = el('div', { class: 'bio-concrete-detail-grid' })
       const pairs = [
-        ['类型', member.role === 'beam' ? '梁' : '柱'],
-        ['截面', member.sectionLabel],
+        [t('concrete.ui.type'), member.role === 'beam' ? t('concrete.ui.beam') : t('concrete.ui.column')],
+        [t('concrete.ui.section'), member.sectionLabel],
         ['b×h', `${formatNumber(member.b, 3)} × ${formatNumber(member.h, 3)} m`],
         ['h0', `${formatNumber(member.h0, 3)} m`],
-        ['as / 保护层', `${formatNumber(member.asMm * 1000, 0)} mm / ${formatNumber(member.coverMm, 0)} mm`],
-        ['混凝土', member.concreteGrade],
+        [t('concrete.ui.as-cover'), `${formatNumber(member.asMm * 1000, 0)} mm / ${formatNumber(member.coverMm, 0)} mm`],
+        [t('concrete.ui.concrete'), member.concreteGrade],
         ['fc / ft', `${formatNumber(member.fc * stressFactor(), 2)} / ${formatNumber(member.ft * stressFactor(), 2)} ${stressUnit()}`],
-        ['纵筋', `${member.longitudinalGrade}（fy ${formatNumber(member.fy * stressFactor(), 0)} ${stressUnit()}）`],
-        ['箍筋', `${member.stirrupGrade}（fyv ${formatNumber(member.fyv * stressFactor(), 0)} ${stressUnit()}）`],
-        ['抗震等级', member.seismicGrade],
+        [t('concrete.ui.longitudinal-bars'), t('concrete.ui.rebar-with-fy', { grade: member.longitudinalGrade, fy: `${formatNumber(member.fy * stressFactor(), 0)} ${stressUnit()}` })],
+        [t('concrete.ui.stirrups'), t('concrete.ui.rebar-with-fyv', { grade: member.stirrupGrade, fyv: `${formatNumber(member.fyv * stressFactor(), 0)} ${stressUnit()}` })],
+        [t('concrete.ui.seismic-grade'), seismicGradeLabel(member.seismicGrade)],
         ['ρmin / ρmax', `${formatNumber(member.rhoMin, 3)} / ${formatNumber(member.rhoMax, 3)} %`],
-        ['推荐纵筋', member.longitudinalBars?.note ?? '—'],
-        ['推荐箍筋', member.stirrups?.note ?? '—'],
-        ['长度', `${formatNumber(lengthValue(detail.memberSummary?.length), 3)} ${lengthUnit()}`],
+        [t('concrete.ui.recommended-longitudinal-bars'), member.longitudinalBars?.note ?? '—'],
+        [t('concrete.ui.recommended-stirrups'), member.stirrups?.note ?? '—'],
+        [t('concrete.ui.length'), `${formatNumber(lengthValue(detail.memberSummary?.length), 3)} ${lengthUnit()}`],
       ]
       for (const [label, value] of pairs) {
         info.append(el('div', { class: 'bio-concrete-detail-kv' }, [el('span', { text: label }), el('span', { text: String(value) })]))
       }
       pane.append(info)
       if (member.warnings.length > 0) {
-        pane.append(el('div', { class: 'bio-concrete-note', text: `提示：${member.warnings.join('；')}` }))
+        pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.notes-warnings', { warnings: member.warnings.join(t('concrete.ui.list-separator')) }) }))
       }
       return
     }
     const summary = detail.memberSummary ?? null
     if (summary === null) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '该构件不在当前文档里，无法给出截面/材料/长度。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-member-is-not-in-the-current-document-its-section-material') }))
       return
     }
     pane.append(
       el('div', {
         class: 'bio-concrete-note',
-        text: '该构件尚未产生验算结果：以下为文档输入侧的截面/材料/长度与解析后的 b/h；fc/fy/配筋等验算量需先运行验算。',
+        text: t('concrete.ui.this-member-has-no-check-result-yet-below-are-the-document-s-section'),
       }),
       el('div', { class: 'bio-concrete-detail-grid' }, [
-        kv('构件', `#${summary.id} ${summary.name}`),
-        kv('类型', summary.kind),
-        kv('文档截面', summary.sectionName ?? '—'),
-        kv('材料', summary.materialName ?? '—'),
-        kv('长度', `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
+        kv(t('concrete.ui.member'), `#${summary.id} ${summary.name}`),
+        kv(t('concrete.ui.type'), summary.kind),
+        kv(t('concrete.ui.document-section'), summary.sectionName ?? '—'),
+        kv(t('concrete.ui.material'), summary.materialName ?? '—'),
+        kv(t('concrete.ui.length'), `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
         kv('b / h', `${formatNumber(design?.b, 3)} / ${formatNumber(design?.h, 3)} m`),
-        kv('as / 保护层', `${formatNumber(design?.asMm, 0)} mm / ${formatNumber(design?.coverMm, 0)} mm`),
-        kv('设计组', design?.groupName ?? '—'),
+        kv(t('concrete.ui.as-cover'), `${formatNumber(design?.asMm, 0)} mm / ${formatNumber(design?.coverMm, 0)} mm`),
+        kv(t('concrete.ui.design-group'), design?.groupName ?? '—'),
       ]),
     )
   }
@@ -972,37 +1057,37 @@ export async function openMemberDetailDialog(api, memberId) {
 
   const renderForceTable = () => {
     if (member === null) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '该构件没有验算结果，无法给出用于验算的站/组合内力（不伪造内力）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-member-has-no-check-result-so-station-combination-internal') }))
       return
     }
     const rows = forceRows()
     if (rows.length === 0) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '验算结果里没有该构件的站/组合内力数据（不伪造内力）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.the-check-result-has-no-station-combination-internal-force-data-for') }))
       return
     }
     pane.append(
       el('div', {
         class: 'bio-concrete-note',
         text:
-          '下表为该构件各站×组合用于验算的内力（SI 换算到当前单位）；' +
-          '高亮行是控制组合/控制站。',
+          t('concrete.ui.internal-forces-used-for-design-checks-at-each-station-combination') +
+          t('concrete.ui.highlighted-rows-are-the-governing-combination-station'),
       }),
     )
     const columns = [
-      { key: 'station', label: `站(${lengthUnit()})`, value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '9%', cellClassName: forceCellClass },
-      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '15%', cellClassName: forceCellClass },
+      { key: 'station', label: t('concrete.ui.station-unit', { unit: lengthUnit() }), value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '9%', cellClassName: forceCellClass },
+      { key: 'combination', label: t('concrete.ui.combination'), value: (row) => row.combination, sortable: false, width: '15%', cellClassName: forceCellClass },
       { key: 'N', label: `N(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.N), 2), numeric: true, width: '12%', cellClassName: forceCellClass },
       { key: 'Mx', label: `Mx(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.Mx), 3), numeric: true, width: '13%', cellClassName: forceCellClass },
       { key: 'My', label: `My(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.My), 3), numeric: true, width: '13%', cellClassName: forceCellClass },
       { key: 'Vy', label: `Vy(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vy), 2), numeric: true, width: '12%', cellClassName: forceCellClass },
       { key: 'Vz', label: `Vz(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vz), 2), numeric: true, width: '12%', cellClassName: forceCellClass },
-      { key: 'role', label: '控制行', value: (row) => (isGoverningForce(row) ? '★ 控制' : ''), sortable: false, width: '11%', cellClassName: forceCellClass },
+      { key: 'role', label: t('concrete.ui.governing-row'), value: (row) => (isGoverningForce(row) ? t('concrete.ui.governing') : ''), sortable: false, width: '11%', cellClassName: forceCellClass },
     ]
     activeDetailTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (row, index) => `force-${index}`,
-      ariaLabel: `构件 ${memberId} 验算采用的内力`,
+      ariaLabel: t('concrete.ui.internal-forces-used-for-member-memberid', { memberId: memberId }),
       tableId: 'concrete.member-detail-forces',
       virtualize: true,
       rowHeight: 24,
@@ -1012,7 +1097,7 @@ export async function openMemberDetailDialog(api, memberId) {
     activeDetailTable.element.classList.add('bio-concrete-fill-table')
     pane.append(activeDetailTable.element)
     if (rows.length > 800) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '内力记录较多：只展示前 800 行（单构件通常远小于此）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.many-internal-force-records-showing-only-the-first-800-rows-a-single') }))
     }
   }
 
@@ -1039,36 +1124,36 @@ export async function openMemberDetailDialog(api, memberId) {
 
   const renderChecksTable = () => {
     if (member === null) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '该构件没有验算结果，无法列出判据明细（不伪造判据）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-member-has-no-check-result-so-check-details-cannot-be-listed-no') }))
       return
     }
     const rows = flattenCheckRows(member)
     if (rows.length === 0) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '验算结果里没有该构件的站/组合/判据数据。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.the-check-result-has-no-station-combination-check-data-for-this-member') }))
       return
     }
     const unitTexts = [...new Set(rows.map((row) => checkUnitText(row.unit)))]
     const knownUnits = unitTexts.filter((text) => text !== '—')
     const headerUnit = unitTexts.length === 1 && knownUnits.length === 1 ? knownUnits[0] : ''
-    const demandLabel = headerUnit === '' ? '需求（单位见行）' : `需求 (${headerUnit})`
-    const capacityLabel = headerUnit === '' ? '能力（单位见行）' : `能力 (${headerUnit})`
+    const demandLabel = headerUnit === '' ? t('concrete.ui.demand-unit-in-row') : t('concrete.ui.demand-unit', { unit: headerUnit })
+    const capacityLabel = headerUnit === '' ? t('concrete.ui.capacity-unit-in-row') : t('concrete.ui.capacity-unit', { unit: headerUnit })
     const columns = [
-      { key: 'station', label: `站(${lengthUnit()})`, value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '6%' },
-      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '8%' },
-      { key: 'check', label: '判据', value: (row) => row.label, sortable: false, width: '16%' },
-      { key: 'provision', label: '条文', value: (row) => row.provision, sortable: false, width: '12%' },
+      { key: 'station', label: t('concrete.ui.station-unit', { unit: lengthUnit() }), value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '6%' },
+      { key: 'combination', label: t('concrete.ui.combination'), value: (row) => row.combination, sortable: false, width: '8%' },
+      { key: 'check', label: t('concrete.ui.check'), value: (row) => row.label, sortable: false, width: '16%' },
+      { key: 'provision', label: t('concrete.ui.provision'), value: (row) => row.provision, sortable: false, width: '12%' },
       { key: 'demand', label: demandLabel, value: (row) => checkValueText(row.demand, row.unit), numeric: true, width: '9%' },
       { key: 'capacity', label: capacityLabel, value: (row) => checkValueText(row.capacity, row.unit), numeric: true, width: '9%' },
-      { key: 'unit', label: '单位', value: (row) => checkUnitText(row.unit), sortable: false, width: '6%' },
+      { key: 'unit', label: t('concrete.ui.unit'), value: (row) => checkUnitText(row.unit), sortable: false, width: '6%' },
       { key: 'dc', label: 'D/C', value: (row) => formatDc(row.dc), numeric: true, width: '6%' },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
-      { key: 'inputs', label: '输入快照', value: (row) => compactJson(row.inputs), sortable: false, width: '22%' },
+      { key: 'status', label: t('concrete.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
+      { key: 'inputs', label: t('concrete.ui.input-snapshot'), value: (row) => compactJson(row.inputs), sortable: false, width: '22%' },
     ]
     activeDetailTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (_row, index) => `check-${index}`,
-      ariaLabel: `构件 ${memberId} 各判据计算过程`,
+      ariaLabel: t('concrete.ui.calculation-steps-for-each-check-of-member-memberid', { memberId: memberId }),
       tableId: 'concrete.member-detail',
       virtualize: true,
       rowHeight: 24,
@@ -1080,20 +1165,20 @@ export async function openMemberDetailDialog(api, memberId) {
       el('div', {
         class: 'bio-concrete-note',
         text:
-          '需求/能力按「单位」列换算：力随当前单位系统；无量纲比值/未知单位显示「—」。' +
-          'D/C 只作比较，不代替规范条文。',
+          t('concrete.ui.demand-capacity-are-converted-per-the-unit-column-forces-follow-the') +
+          t('concrete.ui.d-c-is-for-comparison-only-and-does-not-replace-code-provisions'),
       }),
       activeDetailTable.element,
     )
     if (rows.length > 800) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '判据记录较多：只展示前 800 行（单构件通常远小于此）。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.many-check-records-showing-only-the-first-800-rows-a-single-member') }))
     }
   }
 
   const renderFlow = () => {
     const flow = detail.flow
     if (flow === null || flow === undefined || !Array.isArray(flow.nodes) || flow.nodes.length === 0) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '没有可用的验算流程图数据（结果里缺少判据/路径）；不伪造流程。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.no-flowchart-data-is-available-the-result-lacks-checks-paths-no-flow') }))
       return
     }
     const flowBox = el('div', { class: 'bio-design-flow' })
@@ -1101,8 +1186,8 @@ export async function openMemberDetailDialog(api, memberId) {
       el('div', {
         class: 'bio-concrete-note',
         text:
-          `完整验算流程：高亮 = 该构件控制组合/控制站实际路径，灰显 = 未走/跳过/不适用分支。` +
-          ` 实际路径 ${flow.path?.length ?? 0} 个节点，全部 ${flow.nodes.length} 个节点。`,
+          t('concrete.ui.full-design-check-flow-highlighted-actual-path-of-this-member-s') +
+          t('concrete.ui.actual-path-taken-nodes-out-of-total-total', { taken: flow.path?.length ?? 0, total: flow.nodes.length }),
       }),
       flowBox,
       flowSummary,
@@ -1112,17 +1197,17 @@ export async function openMemberDetailDialog(api, memberId) {
       onNodeClick: (node) => showFlowNode(node),
     })
     if (flowHandle === null) {
-      pane.append(el('div', { class: 'bio-concrete-note', text: '当前宿主无法绘制 SVG 流程图。' }))
+      pane.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-host-cannot-draw-the-svg-flowchart') }))
     }
   }
 
   const showFlowNode = (node) => {
-    const status = node.status === 'pass' ? '通过' : node.status === 'fail' ? '失败' : node.status === 'skipped' ? '跳过' : node.status === 'not-run' ? '未走' : node.status === 'not-applicable' ? '不适用' : '—'
-    const lines = [`${node.label}（${status}）`]
-    if (typeof node.condition === 'string' && node.condition !== '') lines.push(`条件：${node.condition}`)
-    if (typeof node.provision === 'string' && node.provision !== '') lines.push(`条文：${node.provision}`)
-    if (typeof node.dc === 'number') lines.push(`D/C：${formatDc(node.dc)}`)
-    if (typeof node.reason === 'string' && node.reason !== '') lines.push(`原因：${node.reason}`)
+    const status = node.status === 'pass' ? t('concrete.ui.pass') : node.status === 'fail' ? t('concrete.ui.fail') : node.status === 'skipped' ? t('concrete.ui.skipped') : node.status === 'not-run' ? t('concrete.ui.not-taken') : node.status === 'not-applicable' ? t('concrete.ui.n-a') : '—'
+    const lines = [t('concrete.ui.node-label-status', { label: node.label, status })]
+    if (typeof node.condition === 'string' && node.condition !== '') lines.push(t('concrete.ui.condition-condition', { condition: node.condition }))
+    if (typeof node.provision === 'string' && node.provision !== '') lines.push(t('concrete.ui.provision-provision', { provision: node.provision }))
+    if (typeof node.dc === 'number') lines.push(t('concrete.ui.dc-colon', { dc: formatDc(node.dc) }))
+    if (typeof node.reason === 'string' && node.reason !== '') lines.push(t('concrete.ui.reason-reason', { reason: node.reason }))
     if (typeof node.summary === 'string' && node.summary !== '') lines.push(node.summary)
     flowSummary.textContent = lines.join(' · ')
   }
@@ -1138,11 +1223,11 @@ export async function openMemberDetailDialog(api, memberId) {
     detailTabs.replaceChildren()
     pane.classList.toggle('is-table', detailTab === 'forces' || detailTab === 'checks')
     for (const [id, label] of [
-      ['input', '设计输入'],
-      ['section', '截面/材料/长度'],
-      ['flow', '验算流程图'],
-      ['forces', '验算内力'],
-      ['checks', '判据明细'],
+      ['input', t('concrete.ui.design-input')],
+      ['section', t('concrete.ui.section-material-length')],
+      ['flow', t('concrete.ui.design-check-flowchart')],
+      ['forces', t('concrete.ui.design-internal-forces')],
+      ['checks', t('concrete.ui.check-details')],
     ]) {
       const button = el('button', {
         class: detailTab === id ? 'is-active' : '',
@@ -1167,12 +1252,12 @@ export async function openMemberDetailDialog(api, memberId) {
   renderDetailTab()
   offDetailUnits = subscribeUnitSystem(() => renderDetailTab())
   if ((member?.stations ?? []).length === 0 && member !== null) {
-    content.append(el('div', { class: 'bio-concrete-note', text: '该构件有控制项但没有站级明细（结果不完整）。' }))
+    content.append(el('div', { class: 'bio-concrete-note', text: t('concrete.ui.this-member-has-governing-items-but-no-station-level-details') }))
   }
   // 计算过程是「宽表 + 长内容」：宽度用 wide(720)，表格在 body 内横向滚动；
   // 高度不写死，内容长时由 body 滚动（规范 §4.4 的 auto 高度口径）。
   const dialog = openDialog(api, {
-    title: `构件 #${memberId} 计算过程`,
+    title: t('concrete.ui.member-memberid-calculation-steps', { memberId: memberId }),
     content,
     size: 'wide',
     onClose: () => {
@@ -1182,7 +1267,7 @@ export async function openMemberDetailDialog(api, memberId) {
       destroyDetailTable()
     },
   })
-  addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+  addButton(api, dialog.footer, t('concrete.ui.close'), () => dialog.close(), { primary: true })
   return dialog
 }
 
@@ -1213,6 +1298,19 @@ function flattenCheckRows(member) {
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
+
+/** 把服务端生成的报告作为文件下载。 */
+function download(filename, content, mime) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 function emptyFilters() {
   return { memberScope: 'all', material: '', section: '', group: '', status: '', combination: '', query: '' }
@@ -1259,6 +1357,12 @@ function displayValue(value) {
   return String(value)
 }
 
+/** 设计输入快照的枚举值本地化；其余值沿用 displayValue。 */
+function fieldDisplayText(fieldName, value) {
+  if (fieldName === 'seismicGrade' && typeof value === 'string') return seismicGradeLabel(value)
+  return displayValue(value)
+}
+
 function compactJson(value) {
   if (value === null || value === undefined || typeof value !== 'object') return '—'
   const entries = Object.entries(value)
@@ -1266,7 +1370,7 @@ function compactJson(value) {
   const text = entries
     .slice(0, 6)
     .map(([key, entry]) => `${key}=${typeof entry === 'number' ? formatNumber(entry, 4) : String(entry)}`)
-    .join('，')
+    .join(t('concrete.ui.comma-separator'))
   return entries.length > 6 ? `${text}…` : text
 }
 
@@ -1328,7 +1432,7 @@ function chartElement(stats, chartType) {
       const binValue = bin.to === null ? (bin.from ?? 0) + 0.2 : (bin.from + bin.to) / 2
       const rect = add('rect', { class: `bio-concrete-chart-bin is-${dcTone(binValue)}`, x: bin.x, y: bin.y, width: bin.width, height: bin.height })
       const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
-      title.textContent = `${bin.from}–${bin.to === null ? '∞' : bin.to}：${bin.count} 根`
+      title.textContent = t('concrete.ui.from-to-count-members', { from: bin.from, to: bin.to === null ? '∞' : bin.to, count: bin.count })
       rect.append(title)
       if (bin.count > 0) {
         add('text', { x: bin.x + bin.width / 2 - 6, y: Math.max(padding + 10, bin.y - 3) }, String(bin.count))
@@ -1344,7 +1448,7 @@ export function openConcreteResultsDialog(api, options = {}) {
   ensureStyles(api)
   const view = createConcreteResultsView(api)
   const dialog = openDialog(api, {
-    title: '混凝土设计结果',
+    title: t('concrete.ui.concrete-design-results'),
     content: view.root,
     size: 'xwide',
     // 宽度只取规范档位 xwide(900)，不再写死 1280 宽度：11 列结果表在
@@ -1358,6 +1462,6 @@ export function openConcreteResultsDialog(api, options = {}) {
     onClose: () => view.dispose(),
   })
   if (options.tab !== undefined) view.setTab(options.tab)
-  addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+  addButton(api, dialog.footer, t('concrete.ui.close'), () => dialog.close(), { primary: true })
   return dialog
 }

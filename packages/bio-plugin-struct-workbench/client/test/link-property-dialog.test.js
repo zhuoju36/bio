@@ -164,7 +164,7 @@ test('Link 属性对话框：列表显示已有属性，选中后载入字段；
   assert.equal(payload.linkProperty.name, '线性弹簧')
 })
 
-test('Link 属性对话框：新建 linear 属性（默认 6 方向全 0 → 至少一个非零）并保存', async () => {
+test('Link 属性对话框：新建默认刚性连接可直接保存，并可在此基础上修改', async () => {
   const doc = createStubDocument()
   const source = createSource([linearProperty()])
   const { api } = makeApi(doc, source)
@@ -173,9 +173,10 @@ test('Link 属性对话框：新建 linear 属性（默认 6 方向全 0 → 至
 
   byClass(handle.root, 'defs-new').dispatch('click')
   await flush()
-  assert.equal(byClass(handle.root, 'lp-name').value, '')
-  // 新草稿全 0：不能提交。
-  assert.equal(byClass(handle.root, 'defs-apply').disabled, true)
+  assert.equal(byClass(handle.root, 'lp-name').value, '连接属性 1')
+  assert.equal(byClass(handle.root, 'defs-apply').disabled, false)
+  assert.equal(byClass(handle.root, 'lp-direction-U1-fixed').checked, true)
+  assert.equal(byClass(handle.root, 'lp-direction-U3-fixed').checked, true)
   typeInto(byClass(handle.root, 'lp-name'), '新线性')
   typeInto(byClass(handle.root, 'lp-direction-U3-effectiveStiffness'), '5e5')
   assert.equal(byClass(handle.root, 'defs-apply').disabled, false)
@@ -188,7 +189,33 @@ test('Link 属性对话框：新建 linear 属性（默认 6 方向全 0 → 至
   assert.equal(payload.linkProperty.type, 'linear')
   assert.equal(payload.linkProperty.directions.U3.effectiveStiffness, 5e5)
   assert.equal(payload.linkProperty.directions.U1.effectiveStiffness, 0)
+  assert.equal(payload.linkProperty.directions.U1.fixed, true)
   assert.match(handle.root.textContent, /新线性/)
+})
+
+test('Link 属性对话框：表单不暴露 catalog key，错误摘要置顶，数组字段并排', async () => {
+  const doc = createStubDocument()
+  const source = createSource([])
+  const { api } = makeApi(doc, source)
+  const handle = openLinkPropertyDialog(api, { source })
+  await flush()
+
+  const text = handle.root.textContent ?? ''
+  assert.doesNotMatch(text, /workbench\.(?:link[.-]property|auto)\./u)
+  for (const label of ['质量', '自重', '参考长度', '参考面积', '转动惯量', 'P-Delta 参数', '有效刚度 ke', '有效阻尼 ce', '频变属性']) {
+    assert.ok(text.includes(label), `缺少本地化字段：${label}`)
+  }
+
+  const pane = byClass(handle.root, 'defs-form-pane')
+  assert.match(String(pane.childNodes[0]?.className ?? ''), /lp-fields-error/u)
+  assert.match(String(pane.childNodes[1]?.className ?? ''), /lp-form/u)
+  assert.equal(pane.childNodes[0]?.hidden, true, '未编辑的空白表单不应先展示错误')
+  assert.equal(byClass(handle.root, 'lp-rotInertia-row').childNodes.length, 3)
+  assert.equal(byClass(handle.root, 'lp-pDelta-row').childNodes.length, 4)
+  const cards = findByClass(handle.root, 'lp-direction-card')
+  assert.equal(cards.length, 6)
+  assert.equal(cards.filter((card) => card.getAttribute('open') === '').length, 1)
+  assert.ok(!byClass(handle.root, 'lp-advanced').getAttribute('open'))
 })
 
 test('Link 属性对话框：coupled-linear 显示 6×6 矩阵并校验对称；gap 显示必填字段', async () => {
@@ -222,6 +249,12 @@ test('Link 属性对话框：coupled-linear 显示 6×6 矩阵并校验对称；
   choose(byClass(handle.root, 'lp-type'), 'gap')
   assert.equal(findByClass(handle.root, 'lp-direction-U1-stiffness').length, 1)
   assert.equal(findByClass(handle.root, 'lp-direction-U1-opening').length, 1)
+  // 默认六个方向仍是固结，固结方向不需要 gap 参数，可以保存。
+  assert.equal(byClass(handle.root, 'defs-apply').disabled, false)
+  // 放开固结，才需要按 gap 类型填写每个方向的本构参数。
+  for (const dof of ['U1', 'U2', 'U3', 'R1', 'R2', 'R3']) {
+    toggle(byClass(handle.root, `lp-direction-${dof}-fixed`), false)
+  }
   assert.equal(byClass(handle.root, 'defs-apply').disabled, true)
   for (const dof of ['U1', 'U2', 'U3', 'R1', 'R2', 'R3']) {
     typeInto(byClass(handle.root, `lp-direction-${dof}-stiffness`), '1e5')
@@ -237,6 +270,41 @@ test('Link 属性对话框：coupled-linear 显示 6×6 矩阵并校验对称；
   assert.equal(payload.linkProperty.directions.U1.opening, 0.001)
   // gap 草稿没有耦合矩阵字段；仍不写 coupledStiffness。
   assert.equal('coupledStiffness' in payload.linkProperty, false)
+})
+
+test('Link 属性对话框：默认刚性切到多线性弹性不报六方向缺曲线；放开固结后才要求曲线', async () => {
+  const doc = createStubDocument()
+  const source = createSource([])
+  const { api } = makeApi(doc, source)
+  const handle = openLinkPropertyDialog(api, { source })
+  await flush()
+
+  byClass(handle.root, 'defs-new').dispatch('click')
+  await flush()
+  choose(byClass(handle.root, 'lp-type'), 'multi-linear-elastic')
+
+  // 默认固结的六个方向不需要力-位移曲线：切类型不应立即产生校验错误。
+  assert.equal(byClass(handle.root, 'defs-apply').disabled, false)
+  assert.equal(findByClass(handle.root, 'lp-fields-error')[0].textContent, '')
+
+  // 放开 U1 的固结后，它才真正需要曲线；其它固结方向不应被一起报错。
+  toggle(byClass(handle.root, 'lp-direction-U1-fixed'), false)
+  assert.equal(byClass(handle.root, 'defs-apply').disabled, true)
+  const message = findByClass(handle.root, 'lp-fields-error')[0].textContent
+  assert.match(message, /U1 缺少曲线/)
+  assert.doesNotMatch(message, /U2 缺少曲线/)
+  assert.doesNotMatch(message, /R3 缺少曲线/)
+
+  // 填入合法曲线并恢复所有方向固结，默认模板仍可保存。
+  typeInto(byClass(handle.root, 'lp-direction-U1-curve'), '0, 0\n0.01, 1000')
+  toggle(byClass(handle.root, 'lp-direction-U1-fixed'), true)
+  assert.equal(byClass(handle.root, 'defs-apply').disabled, false)
+  byClass(handle.root, 'defs-apply').dispatch('click')
+  await flush()
+  const payload = source.calls.saveLinkProperty.at(-1)
+  assert.equal(payload.linkProperty.type, 'multi-linear-elastic')
+  assert.equal(payload.linkProperty.directions.U1.fixed, true)
+  assert.equal(payload.linkProperty.directions.U1.curve.length, 2)
 })
 
 test('Link 属性对话框：删除走 confirm，向宿主发 delete；宿主无 saveLinkProperty 时明确报错', async () => {

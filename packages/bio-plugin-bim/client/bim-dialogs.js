@@ -20,6 +20,7 @@
  * `ribbon.test.js` 的对话框用例），不需要真实浏览器。
  */
 
+import { t } from './i18n.js'
 import { createEl } from './dom.js'
 import { disciplineIcon, disciplineLabel } from '@building-in-one/bio-bim-view'
 import {
@@ -60,7 +61,7 @@ export function openBimDialog(api, options = {}) {
     }
   } catch (error) {
     api?.notify?.(
-      `无法打开「${shared.title}」：${error instanceof Error ? error.message : String(error)}`,
+      t("bim.cannot-open-0-1", { 0: shared.title, 1: error instanceof Error ? error.message : String(error) }),
       'error',
     )
     return null
@@ -155,10 +156,10 @@ export async function promptPath(api, options = {}) {
       try {
         const value = await fallback({
           title: options.title,
-          label: options.label ?? '文件路径',
+          label: options.label ?? t("bim.file-path"),
           message: options.message,
           placeholder: options.placeholder,
-          confirmLabel: options.confirmLabel ?? '确定',
+          confirmLabel: options.confirmLabel ?? t("bim.ok"),
           validate: options.validate,
         })
         if (value === null || value === undefined) return null
@@ -166,13 +167,13 @@ export async function promptPath(api, options = {}) {
         return text === '' ? null : text
       } catch (error) {
         api?.notify?.(
-          `输入路径失败：${error instanceof Error ? error.message : String(error)}`,
+          t("bim.failed-to-enter-a-path-0", { 0: error instanceof Error ? error.message : String(error) }),
           'error',
         )
         return null
       }
     }
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法输入文件路径。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog"), 'error')
     return null
   }
 
@@ -184,14 +185,14 @@ export async function promptPath(api, options = {}) {
     form.append(createEl(doc, 'p', 'bio-bim-dialog-hint', options.hint))
   }
   const input = textInput(doc, options.value, options.placeholder)
-  form.append(fieldRow(doc, options.label ?? '文件路径', input))
+  form.append(fieldRow(doc, options.label ?? t("bim.file-path"), input))
   const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
   errorEl.hidden = true
   form.append(errorEl)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const confirm = button(doc, options.confirmLabel ?? '确定', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.ok"), true)
   footer.append(cancel, confirm)
 
   return new Promise((resolve) => {
@@ -205,7 +206,7 @@ export async function promptPath(api, options = {}) {
     const submit = () => {
       const text = String(input.value ?? '').trim()
       if (text === '') {
-        showError(handle, errorEl, '路径不能为空。')
+        showError(handle, errorEl, t("bim.the-path-cannot-be-empty"))
         input.focus?.()
         return
       }
@@ -255,12 +256,12 @@ export async function pickFileWithHost(api, options = {}) {
   try {
     picked = await fileIO.pick({
       accept: typeof options.accept === 'string' ? options.accept : '',
-      title: typeof options.title === 'string' && options.title !== '' ? options.title : '选择文件',
+      title: typeof options.title === 'string' && options.title !== '' ? options.title : t("bim.choose-file"),
       allowPath: true,
     })
   } catch (error) {
     api?.notify?.(
-      `选择文件失败：${error instanceof Error ? error.message : String(error)}`,
+      t("bim.failed-to-choose-a-file-0", { 0: error instanceof Error ? error.message : String(error) }),
       'error',
     )
     return null
@@ -286,13 +287,13 @@ export async function pickFileWithHost(api, options = {}) {
           : null
     } catch (error) {
       api?.notify?.(
-        `读取所选文件失败：${error instanceof Error ? error.message : String(error)}`,
+        t("bim.failed-to-read-the-chosen-file-0", { 0: error instanceof Error ? error.message : String(error) }),
         'error',
       )
       return null
     }
     if (source === null || source === undefined) {
-      api?.notify?.('选中的文件无法转换为可上传的来源。', 'error')
+      api?.notify?.(t("bim.the-chosen-file-cannot-be-converted-into-an"), 'error')
       return null
     }
     return {
@@ -320,7 +321,7 @@ export async function promptFields(api, options = {}) {
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法完成这个操作。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-2"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -343,8 +344,8 @@ export async function promptFields(api, options = {}) {
   form.append(errorEl)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const confirm = button(doc, options.confirmLabel ?? '确定', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.ok"), true)
   footer.append(cancel, confirm)
 
   return new Promise((resolve) => {
@@ -361,7 +362,7 @@ export async function promptFields(api, options = {}) {
       for (const field of fields) {
         if (field.required === false) continue
         if (values[field.key] === '') {
-          showError(handle, errorEl, `请填写${field.label}。`)
+          showError(handle, errorEl, t("bim.enter-0", { 0: field.label }))
           controls.get(field.key).focus?.()
           return
         }
@@ -406,8 +407,8 @@ export async function confirmAction(api, options = {}) {
   handle.body.append(body)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const confirm = button(doc, options.confirmLabel ?? '确定', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.ok"), true)
   footer.append(cancel, confirm)
   return new Promise((resolve) => {
     let settled = false
@@ -433,17 +434,17 @@ export async function confirmAction(api, options = {}) {
 export async function unloadLinkDialog(api, options = {}) {
   const list = Array.isArray(options.links) ? options.links : []
   if (list.length === 0) {
-    api?.notify?.('当前项目没有链接可卸载。', 'warn')
+    api?.notify?.(t("bim.the-current-project-has-no-links-to-unload"), 'warn')
     return null
   }
   const handle = openBimDialog(api, {
     id: options.id ?? 'bio-bim-unload',
-    title: options.title ?? '卸载 IFC',
-    description: options.description ?? '选择要从项目里移除的链接。只移除链接与会话，不删除磁盘文件。',
+    title: options.title ?? t("bim.unload-ifc"),
+    description: options.description ?? t("bim.choose-links-to-remove-from-the-project-only"),
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开卸载列表。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-3"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -454,8 +455,8 @@ export async function unloadLinkDialog(api, options = {}) {
   handle.body.append(errorEl)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const confirm = button(doc, options.confirmLabel ?? '卸载', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.unload"), true)
   footer.append(cancel, confirm)
 
   /** 当前选中的链接 id；一开始没有选中，避免误删。 */
@@ -514,7 +515,7 @@ export async function unloadLinkDialog(api, options = {}) {
         finish(target)
         return
       }
-      showError(handle, errorEl, result?.message ?? '卸载失败，请重试。')
+      showError(handle, errorEl, result?.message ?? t("bim.unload-failed-try-again"))
       sync()
     })
     sync()
@@ -550,20 +551,20 @@ function numberInput(doc, value, step) {
 export async function linkTransformDialog(api, options = {}) {
   const links = Array.isArray(options.links) ? options.links : []
   if (links.length === 0) {
-    api?.notify?.('当前项目没有 IFC 链接，无法设置坐标对齐。', 'warn')
+    api?.notify?.(t("bim.the-current-project-has-no-ifc-links-so"), 'warn')
     return null
   }
   const transformOf = typeof options.transformOf === 'function' ? options.transformOf : () => null
   const handle = openBimDialog(api, {
     id: options.id ?? 'bio-bim-link-transform',
-    title: options.title ?? '坐标对齐',
+    title: options.title ?? t("bim.coordinate-alignment"),
     description:
       options.description ??
-      '把这条链接的模型平移/旋转/缩放到统一的项目坐标；变换只写入项目文档，不改 IFC 文件。',
+      t("bim.translate-rotate-or-scale-this-link-s-model"),
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法设置坐标对齐。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-4"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -575,7 +576,7 @@ export async function linkTransformDialog(api, options = {}) {
       doc,
       'p',
       'bio-bim-dialog-hint',
-      '平移单位：米；旋转绕 Z 轴，单位：度；缩放默认 1。缺省（0 / 0 / 1）就是不做任何变换。',
+      t("bim.translation-is-in-metres-rotation-is-about-z-in"),
     ),
   )
 
@@ -590,30 +591,30 @@ export async function linkTransformDialog(api, options = {}) {
       label: `${link.displayName ?? link.id}（${disciplineLabel(link.discipline)}）`,
     })),
   )
-  form.append(fieldRow(doc, '链接', linkSelect))
+  form.append(fieldRow(doc, t("bim.links"), linkSelect))
 
   const translateInputs = [
     numberInput(doc, '0'),
     numberInput(doc, '0'),
     numberInput(doc, '0'),
   ]
-  const labels = ['平移 X（m）', '平移 Y（m）', '平移 Z（m）']
+  const labels = [t("bim.translate-x-m"), t("bim.translate-y-m"), t("bim.translate-z-m")]
   for (let index = 0; index < translateInputs.length; index += 1) {
     form.append(fieldRow(doc, labels[index], translateInputs[index]))
   }
   const rotateInput = numberInput(doc, '0')
-  form.append(fieldRow(doc, '绕 Z 旋转（°）', rotateInput))
+  form.append(fieldRow(doc, t("bim.rotate-about-z"), rotateInput))
   const scaleInput = numberInput(doc, '1', '0.001')
-  form.append(fieldRow(doc, '缩放', scaleInput))
+  form.append(fieldRow(doc, t("bim.scale"), scaleInput))
 
   const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
   errorEl.hidden = true
   form.append(errorEl)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const reset = button(doc, options.resetLabel ?? '重置', false)
-  const confirm = button(doc, options.confirmLabel ?? '应用', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const reset = button(doc, options.resetLabel ?? t("bim.reset"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.apply"), true)
   footer.append(cancel, reset, confirm)
 
   /** 当前链接的 unitScale（对话框不暴露，但应用时不能悄悄改成 1）。 */
@@ -658,11 +659,11 @@ export async function linkTransformDialog(api, options = {}) {
       const scaleText = String(scaleInput.value ?? '').trim()
       const scale = scaleText === '' ? 1 : Number(scaleText)
       if (translate.some((value) => value === null) || rotateZ === null) {
-        showError(handle, errorEl, '平移与旋转必须是有限数（可以留空表示 0）。')
+        showError(handle, errorEl, t("bim.translation-and-rotation-must-be-finite-numbers"))
         return
       }
       if (!Number.isFinite(scale) || scale <= 0) {
-        showError(handle, errorEl, '缩放必须是大于 0 的有限数。')
+        showError(handle, errorEl, t("bim.scale-must-be-a-finite-number-greater-than-0"))
         return
       }
       finish({
@@ -694,19 +695,19 @@ export async function linkTransformDialog(api, options = {}) {
 export async function clashCheckDialog(api, options = {}) {
   const links = Array.isArray(options.links) ? options.links : []
   if (links.length < 2) {
-    api?.notify?.('碰撞检查至少需要两个 IFC 链接；请先导入/打开第二个链接。', 'warn')
+    api?.notify?.(t("bim.a-clash-check-needs-at-least-two-ifc-links"), 'warn')
     return null
   }
   const handle = openBimDialog(api, {
     id: options.id ?? 'bio-bim-clash',
-    title: options.title ?? '碰撞检查',
+    title: options.title ?? t("bim.clash-check-2"),
     description:
       options.description ??
-      '选择两个专业/链接，计算构件之间的硬碰撞与间隙。计算在宿主完成，结果进入底部栏「碰撞结果」标签页。',
+      t("bim.choose-two-disciplines-links-to-compute-hard"),
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开碰撞检查。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-5"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -718,7 +719,7 @@ export async function clashCheckDialog(api, options = {}) {
       doc,
       'p',
       'bio-bim-dialog-hint',
-      '坐标口径：按文件世界坐标计算，并应用链接当前的对齐变换；若两条链接还没有对齐，结果可能偏移。',
+      t("bim.coordinate-basis-file-world-coordinates-with"),
     ),
   )
 
@@ -745,8 +746,8 @@ export async function clashCheckDialog(api, options = {}) {
       if (other !== undefined) linkA.value = other.id
     }
   })
-  form.append(fieldRow(doc, '链接 A', linkA))
-  form.append(fieldRow(doc, '链接 B', linkB))
+  form.append(fieldRow(doc, t("bim.link-a"), linkA))
+  form.append(fieldRow(doc, t("bim.link-b"), linkB))
 
   const clearanceInput = numberInput(doc, '0')
   clearanceInput.min = '0'
@@ -756,7 +757,7 @@ export async function clashCheckDialog(api, options = {}) {
   ])
   const clearanceRow = createEl(doc, 'div', 'bio-bim-dialog-inline')
   clearanceRow.append(clearanceInput, unitSelect)
-  form.append(fieldRow(doc, '间隙（clearance）', clearanceRow))
+  form.append(fieldRow(doc, t("bim.clearance"), clearanceRow))
 
   const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
   errorEl.hidden = true
@@ -766,8 +767,8 @@ export async function clashCheckDialog(api, options = {}) {
 
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const confirm = button(doc, options.confirmLabel ?? '运行', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.run"), true)
   footer.append(cancel, confirm)
 
   return new Promise((resolve) => {
@@ -796,7 +797,7 @@ export async function clashCheckDialog(api, options = {}) {
       progressEl.hidden = !value
       if (value) {
         startedAt = Date.now()
-        progressEl.textContent = '正在计算… 已用 0.0 s（宿主默认上限 30 s）'
+        progressEl.textContent = t("bim.computing-0-0-s-elapsed-host-default-limit-30-s")
         const interval = globalThis.setInterval?.(() => {
           // 用户可能用 Esc/关闭按钮绕过我们的按钮直接关窗（平台壳不回调
           // 插件的 finish）：发现壳已关闭就停表并兑现 Promise。
@@ -806,7 +807,7 @@ export async function clashCheckDialog(api, options = {}) {
             return
           }
           const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
-          progressEl.textContent = `正在计算… 已用 ${elapsed} s（宿主默认上限 30 s）`
+          progressEl.textContent = t("bim.computing-0-s-elapsed-host-default-limit-30-s", { 0: elapsed })
         }, 200) ?? null
         // Node 单测里不 unref 的话，对话框没关就会把测试进程挂住。
         interval?.unref?.()
@@ -823,12 +824,12 @@ export async function clashCheckDialog(api, options = {}) {
     const submit = () => {
       if (working) return
       if (linkA.value === linkB.value) {
-        showError(handle, errorEl, '请选择两个不同的链接。')
+        showError(handle, errorEl, t("bim.choose-two-different-links"))
         return
       }
       const clearance = readClearance()
       if (clearance === null) {
-        showError(handle, errorEl, '间隙必须是 ≥0 的有限数（可以留空表示 0）。')
+        showError(handle, errorEl, t("bim.clearance-must-be-a-finite-number-0-leave-blank"))
         return
       }
       showError(handle, errorEl, '')
@@ -843,7 +844,7 @@ export async function clashCheckDialog(api, options = {}) {
             return
           }
           setWorking(false)
-          showError(handle, errorEl, result?.message ?? '碰撞检查失败，请重试。')
+          showError(handle, errorEl, result?.message ?? t("bim.clash-check-failed-try-again"))
         })
         .catch((error) => {
           if (settled) return
@@ -851,7 +852,7 @@ export async function clashCheckDialog(api, options = {}) {
           showError(
             handle,
             errorEl,
-            `碰撞检查失败：${error instanceof Error ? error.message : String(error)}`,
+            t("bim.clash-check-failed-0", { 0: error instanceof Error ? error.message : String(error) }),
           )
         })
     }
@@ -876,14 +877,14 @@ export async function sectionDialog(api, options = {}) {
   const initial = normalizeSectionCut(options.state ?? createSectionCut())
   const handle = openBimDialog(api, {
     id: options.id ?? 'bio-bim-section',
-    title: options.title ?? '剖切',
+    title: options.title ?? t("bim.section-cut-2"),
     description:
       options.description ??
-      '用水平/轴向剖切面裁剪当前项目的全部 IFC 链接；对之后加载的链接与几何页同样生效。',
+      t("bim.clip-all-ifc-links-in-the-current-project-with"),
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开剖切设置。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-6"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -895,21 +896,21 @@ export async function sectionDialog(api, options = {}) {
       doc,
       'p',
       'bio-bim-dialog-hint',
-      '偏移单位：米（项目坐标下沿剖切轴的位置，与「对齐」平移一致）。' +
-        'BIM 模型是 Y-up，默认「水平」即 Y 轴；关闭后偏移/方向/翻转仍保留。' +
-        '剖切只裁模型材质，网格/辅助对象不参与。',
+      t("bim.offset-is-in-metres-position-along-the-section") +
+        t("bim.bim-models-are-y-up-so-the-default-horizontal") +
+        t("bim.the-section-cut-clips-only-model-materials"),
     ),
   )
   const current = createEl(
     doc,
     'p',
     'bio-bim-dialog-hint bio-bim-section-current',
-    `当前：${formatSectionCut(initial)}`,
+    t("bim.current-0", { 0: formatSectionCut(initial) }),
   )
   current.dataset.bimSectionCurrent = ''
   form.append(current)
 
-  const enabled = checkboxRow(doc, '启用剖切', initial.enabled)
+  const enabled = checkboxRow(doc, t("bim.enable-section-cut"), initial.enabled)
   enabled.input.dataset.bimSectionEnabled = ''
   form.append(enabled.row)
 
@@ -919,13 +920,13 @@ export async function sectionDialog(api, options = {}) {
     SECTION_CUT_AXES.map((value) => ({ value, label: sectionAxisLabel(value) })),
   )
   axis.dataset.bimSectionAxis = ''
-  form.append(fieldRow(doc, '剖切方向', axis))
+  form.append(fieldRow(doc, t("bim.section-direction"), axis))
 
   const offset = numberInput(doc, String(initial.offset), '0.1')
   offset.dataset.bimSectionOffset = ''
-  form.append(fieldRow(doc, '偏移（m）', offset))
+  form.append(fieldRow(doc, t("bim.offset-m"), offset))
 
-  const flipped = checkboxRow(doc, '翻转保留侧（移除另一侧）', initial.flipped)
+  const flipped = checkboxRow(doc, t("bim.flip-kept-side-remove-the-other-side"), initial.flipped)
   flipped.input.dataset.bimSectionFlipped = ''
   form.append(flipped.row)
 
@@ -934,9 +935,9 @@ export async function sectionDialog(api, options = {}) {
   form.append(errorEl)
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const off = button(doc, options.offLabel ?? '关闭剖切', false)
-  const confirm = button(doc, options.confirmLabel ?? '应用', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const off = button(doc, options.offLabel ?? t("bim.disable-section-cut"), false)
+  const confirm = button(doc, options.confirmLabel ?? t("bim.apply"), true)
   footer.append(cancel, off, confirm)
 
   return new Promise((resolve) => {
@@ -961,7 +962,7 @@ export async function sectionDialog(api, options = {}) {
     const submit = () => {
       const fields = readFields()
       if (fields.offset === null) {
-        showError(handle, errorEl, '偏移必须是有限数（单位：米；可以留空表示 0）。')
+        showError(handle, errorEl, t("bim.offset-must-be-a-finite-number-in-metres-leave"))
         offset.focus?.()
         return
       }
@@ -1022,21 +1023,21 @@ function replaceSelectOptions(doc, select, options) {
 export async function propertyColorDialog(api, options = {}) {
   const links = Array.isArray(options.links) ? options.links : []
   if (links.length === 0) {
-    api?.notify?.('当前项目没有 IFC 链接，无法按属性着色。', 'warn')
+    api?.notify?.(t("bim.the-current-project-has-no-ifc-links-so-2"), 'warn')
     return null
   }
   const catalogOf = typeof options.catalogOf === 'function' ? options.catalogOf : null
   const ruleOf = typeof options.ruleOf === 'function' ? options.ruleOf : () => null
   const handle = openBimDialog(api, {
     id: options.id ?? 'bio-bim-color-by-property',
-    title: options.title ?? '按属性着色',
+    title: options.title ?? t("bim.color-by-property-2"),
     description:
       options.description ??
-      '按「属性集 / 属性名」的取值给构件着色；同一取值跨会话同色，属性缺失/空值与值不唯一各有明确颜色。',
+      t("bim.color-elements-by-the-value-of-a-property-set"),
     size: 'compact',
   })
   if (handle === null) {
-    api?.notify?.('当前宿主没有对话框能力（openDialog），无法按属性着色。', 'error')
+    api?.notify?.(t("bim.this-host-has-no-dialog-capability-opendialog-7"), 'error')
     return null
   }
   const doc = docOf(handle)
@@ -1048,8 +1049,8 @@ export async function propertyColorDialog(api, options = {}) {
       doc,
       'p',
       'bio-bim-dialog-hint',
-      '按该属性的取值确定性着色：同值同色；属性缺失或为空显示中性灰，值不唯一显示警示色并在结果中计数。' +
-        '着色只影响视口显示，不修改 IFC 文件。',
+      t("bim.color-deterministically-by-this-property-s") +
+        t("bim.coloring-affects-only-the-viewport-display-and"),
     ),
   )
   const ruleEl = createEl(doc, 'p', 'bio-bim-dialog-hint bio-bim-dialog-rule')
@@ -1067,13 +1068,13 @@ export async function propertyColorDialog(api, options = {}) {
       label: `${link.displayName ?? link.id}（${disciplineLabel(link.discipline)}）`,
     })),
   )
-  form.append(fieldRow(doc, '链接', linkSelect))
+  form.append(fieldRow(doc, t("bim.links"), linkSelect))
   const setSelect = selectInput(doc, '', [])
   setSelect.disabled = true
-  form.append(fieldRow(doc, '属性集', setSelect))
+  form.append(fieldRow(doc, t("bim.property-set"), setSelect))
   const nameSelect = selectInput(doc, '', [])
   nameSelect.disabled = true
-  form.append(fieldRow(doc, '属性名', nameSelect))
+  form.append(fieldRow(doc, t("bim.property-name"), nameSelect))
   const infoEl = createEl(doc, 'p', 'bio-bim-dialog-hint bio-bim-dialog-coverage')
   infoEl.dataset.bimColorCoverage = ''
   form.append(infoEl)
@@ -1083,9 +1084,9 @@ export async function propertyColorDialog(api, options = {}) {
 
   const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
   handle.footer.append(footer)
-  const cancel = button(doc, options.cancelLabel ?? '取消', false)
-  const restore = button(doc, options.restoreLabel ?? '恢复按类型着色', false)
-  const apply = button(doc, options.confirmLabel ?? '应用', true)
+  const cancel = button(doc, options.cancelLabel ?? t("bim.cancel"), false)
+  const restore = button(doc, options.restoreLabel ?? t("bim.restore-coloring-by-type"), false)
+  const apply = button(doc, options.confirmLabel ?? t("bim.apply"), true)
   footer.append(cancel, restore, apply)
 
   let catalog = null
@@ -1105,10 +1106,10 @@ export async function propertyColorDialog(api, options = {}) {
       typeof rule.propertyName === 'string' &&
       rule.propertyName !== ''
     if (valid) {
-      ruleEl.textContent = `当前规则：${linkName(linkId)} · ${rule.propertySet} / ${rule.propertyName}`
+      ruleEl.textContent = t("bim.current-rule-0-1-2", { 0: linkName(linkId), 1: rule.propertySet, 2: rule.propertyName })
       ruleEl.dataset.bimColorRule = `${rule.propertySet} / ${rule.propertyName}`
     } else {
-      ruleEl.textContent = `当前规则：${linkName(linkId)} · 按 IFC 类型着色`
+      ruleEl.textContent = t("bim.current-rule-0-colored-by-ifc-type", { 0: linkName(linkId) })
       ruleEl.dataset.bimColorRule = 'type'
     }
     restore.disabled = !valid
@@ -1127,9 +1128,9 @@ export async function propertyColorDialog(api, options = {}) {
     const total = Number.isFinite(catalog.totalElements) ? catalog.totalElements : 0
     const missing = Math.max(0, total - entry.elementCount)
     infoEl.textContent =
-      `该属性覆盖 ${entry.elementCount} 个构件` +
-      (missing > 0 ? `，${missing} 个构件缺失该属性` : '') +
-      (total > 0 ? `（共 ${total} 个构件）` : '')
+      t("bim.this-property-covers-0-elements", { 0: entry.elementCount }) +
+      (missing > 0 ? t("bim.0-elements-lack-it", { 0: missing }) : '') +
+      (total > 0 ? t("bim.0-elements-total", { 0: total }) : '')
   }
 
   const populateNames = (preferredRule) => {
@@ -1138,7 +1139,7 @@ export async function propertyColorDialog(api, options = {}) {
       .filter((entry) => entry.propertySet === propertySet)
       .map((entry) => ({
         value: entry.propertyName,
-        label: `${entry.propertyName}（${entry.elementCount} 个构件）`,
+        label: t("bim.0-1-elements", { 0: entry.propertyName, 1: entry.elementCount }),
       }))
     replaceSelectOptions(doc, nameSelect, names)
     nameSelect.disabled = names.length === 0
@@ -1173,7 +1174,7 @@ export async function propertyColorDialog(api, options = {}) {
       nameSelect.disabled = true
       replaceSelectOptions(doc, nameSelect, [])
       nameSelect.value = ''
-      infoEl.textContent = '这个链接没有可供着色的属性集。'
+      infoEl.textContent = t("bim.this-link-has-no-property-sets-available-for")
       apply.disabled = true
       return
     }
@@ -1195,7 +1196,7 @@ export async function propertyColorDialog(api, options = {}) {
     setSelect.disabled = true
     nameSelect.disabled = true
     apply.disabled = true
-    infoEl.textContent = '正在读取属性目录…'
+    infoEl.textContent = t("bim.loading-the-property-catalog")
     replaceSelectOptions(doc, setSelect, [])
     setSelect.value = ''
     replaceSelectOptions(doc, nameSelect, [])
@@ -1203,7 +1204,7 @@ export async function propertyColorDialog(api, options = {}) {
     showError(handle, errorEl, '')
     if (catalogOf === null) {
       infoEl.textContent = ''
-      showError(handle, errorEl, '当前宿主不支持读取属性目录，无法按属性着色。')
+      showError(handle, errorEl, t("bim.this-host-cannot-read-the-property-catalog-so"))
       return
     }
     try {
@@ -1236,7 +1237,7 @@ export async function propertyColorDialog(api, options = {}) {
       showError(
         handle,
         errorEl,
-        `读取属性目录失败：${error instanceof Error ? error.message : String(error)}`,
+        t("bim.failed-to-read-the-property-catalog-0", { 0: error instanceof Error ? error.message : String(error) }),
       )
     }
   }
@@ -1264,19 +1265,19 @@ export async function propertyColorDialog(api, options = {}) {
     }
     const submit = () => {
       if (catalog === null) {
-        showError(handle, errorEl, '属性目录尚未加载完成，请稍候。')
+        showError(handle, errorEl, t("bim.the-property-catalog-is-still-loading-please"))
         return
       }
       const linkId = linkSelect.value
       const propertySet = setSelect.value
       const propertyName = nameSelect.value
       if (typeof linkId !== 'string' || linkId === '') {
-        showError(handle, errorEl, '请选择链接。')
+        showError(handle, errorEl, t("bim.choose-a-link"))
         return
       }
       if (typeof propertySet !== 'string' || propertySet === '' ||
           typeof propertyName !== 'string' || propertyName === '') {
-        showError(handle, errorEl, '请选择属性集与属性名。')
+        showError(handle, errorEl, t("bim.choose-a-property-set-and-property-name"))
         return
       }
       finish({ action: 'apply', linkId, propertySet, propertyName })

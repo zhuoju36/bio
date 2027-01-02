@@ -2,8 +2,7 @@
  * 连接（Link）在模型树 / 属性面板里的纯函数契约。
  *
  * 锁的是用户能看到的与跨包边界：
- *  - 刚度摘要只列非零项、单位区分平动/转动；
- *  - 6 个刚度行里 0 显示为"不连接"；
+ *  - 连接只显示已引用的连接属性；未设置 / 缺失时明确提示，不回退六刚度；
  *  - 属性面板的悬空告警**只过滤服务端 `warnings`**（按 `code` + `linkId`），
  *    不按文档几何重算——单一数据源是这次的债务清理目标；
  *  - 编辑/删除经窗口事件交给视口；没人接住时**如实提示**，不静默。
@@ -19,16 +18,35 @@ import {
   linkGroundText,
   linkPropertyBriefText,
   linkPropertyRowsOf,
-  linkStiffnessRows,
-  linkStiffnessSummary,
   linkTreeDetail,
   linkTreeLabel,
   linkWarnings,
   requestLinkDelete,
   requestLinkEdit,
 } from '../link-model.js'
+import { t } from '../i18n.js'
 
 const validStiffness = [0, 0, 1e6, 0, 0, 0]
+
+const linkProperties = [
+  {
+    id: 'lp-1',
+    name: '弹簧',
+    type: 'linear',
+    directions: {
+      U1: { effectiveStiffness: 5, effectiveDamping: 2 },
+      U3: { effectiveStiffness: 1e6 },
+      R1: { effectiveStiffness: 0, fixed: true },
+    },
+  },
+  {
+    id: 'lp-2',
+    name: '耦合',
+    type: 'coupled-linear',
+    directions: {},
+    coupledStiffness: Array.from({ length: 36 }, (_, index) => (index === 0 ? 1e6 : 0)),
+  },
+]
 
 /** 带事件记录的 window 替身；`handledBy` 模拟视口接住请求。 */
 function fakeWindow({ handledBy = () => true } = {}) {
@@ -54,12 +72,12 @@ function sampleLink(overrides = {}) {
     name: '端部弹簧',
     kind: 'link',
     joints: [1, 2],
-    stiffness: validStiffness,
+    linkPropertyId: 'lp-1',
     ...overrides,
   }
 }
 
-function linkDocument(link = sampleLink()) {
+function linkDocument(link = sampleLink(), properties = linkProperties) {
   return {
     formatVersion: 7,
     joints: [
@@ -69,6 +87,7 @@ function linkDocument(link = sampleLink()) {
     members: [link],
     supports: [],
     groups: [],
+    linkProperties: properties,
   }
 }
 
@@ -84,46 +103,22 @@ function danglingWarning(linkId) {
   }
 }
 
-test('linkStiffnessSummary：只列非零分量，平动 N/m / 转动 N·m/rad', () => {
-  assert.equal(linkStiffnessSummary(sampleLink()), 'k3=1e6 N/m')
-  assert.equal(
-    linkStiffnessSummary(sampleLink({ stiffness: [0, 0, 1e6, 0, 0, 2.5e5] })),
-    'k3=1e6 N/m · k6=2.5e5 N·m/rad',
-  )
-  assert.equal(
-    linkStiffnessSummary(sampleLink({ stiffness: [0, 0, 0, 0, 0, 0] })),
-    '刚度全为 0（不连接）',
-  )
-  assert.equal(linkStiffnessSummary(null), '刚度全为 0（不连接）')
-})
-
-test('linkTreeDetail：两端坐标（joint → coords）+ 刚度摘要', () => {
+test('linkTreeDetail：两端坐标（joint → coords）+ 连接属性摘要；未设置 / 缺失明确提示', () => {
   const document = linkDocument()
   assert.equal(
     linkTreeDetail(document, document.members[0]),
-    'k3=1e6 N/m · (6, 0, 4) ↔ (6, 0, 3.999)',
+    '连接属性：弹簧（线性） · (6, 0, 4) ↔ (6, 0, 3.999)',
   )
-  // 缺字段不抛；坐标用破折号，摘要说"不连接"。
+  // 即使旧文档还留着 stiffness，树里也只显示连接属性引用的状态。
+  const unset = linkDocument(sampleLink({ linkPropertyId: undefined, stiffness: validStiffness }))
+  assert.equal(
+    linkTreeDetail(unset, unset.members[0]),
+    '未设置（请在连接编辑中选择连接属性） · (6, 0, 4) ↔ (6, 0, 3.999)',
+  )
+  const missing = linkDocument(sampleLink({ linkPropertyId: 'gone', stiffness: validStiffness }))
+  assert.match(linkTreeDetail(missing, missing.members[0]), /属性 #gone（不在文档中）/)
+  // 缺字段不抛；坐标用破折号，摘要给出未设置提示。
   assert.doesNotThrow(() => linkTreeDetail(document, { id: 1 }))
-})
-
-test('linkStiffnessRows：0 显示"不连接"，非零带单位；6 行顺序固定', () => {
-  const rows = linkStiffnessRows(sampleLink({ stiffness: [1, 0, 1e6, 0, 2.5e5, 0] }))
-  assert.deepEqual(
-    rows.map((row) => `${row.axis}:${row.value}`),
-    [
-      'UX:1 N/m',
-      'UY:不连接',
-      'UZ:1e6 N/m',
-      'RX:不连接',
-      'RY:2.5e5 N·m/rad',
-      'RZ:不连接',
-    ],
-  )
-  assert.deepEqual(
-    rows.map((row) => row.kind),
-    ['translation', 'translation', 'translation', 'rotation', 'rotation', 'rotation'],
-  )
 })
 
 test('linkTreeLabel：缺 id 不显示 #undefined', () => {
@@ -178,8 +173,18 @@ test('linkPropertyRowsOf：linkPropertyId 解析 document.linkProperties（linea
   assert.match(rows.find((row) => row.label === '方向 U1').value, /ce=2 N·s\/m/)
   assert.match(rows.find((row) => row.label === '方向 R1').value, /固结/)
   assert.match(rows.find((row) => row.label === '方向 R1').value, /N·m\/rad/)
-  // 旧文档没有 linkPropertyId：调用方继续显示六刚度。
-  assert.equal(linkPropertyRowsOf(document, sampleLink()), undefined)
+  // 没有 linkPropertyId：明确显示"未设置"，不回退到旧六刚度。
+  const unset = linkPropertyRowsOf(
+    document,
+    sampleLink({ linkPropertyId: undefined, stiffness: validStiffness }),
+  )
+  assert.deepEqual(unset, [
+    {
+      label: t('workbench.link.property'),
+      value: t('workbench.link.property-unset'),
+    },
+  ])
+  assert.equal(linkPropertyBriefText(document, { id: 12 }), t('workbench.link.property-unset'))
 
   const coupledRows = linkPropertyRowsOf(document, sampleLink({ linkPropertyId: 'lp-2' }))
   assert.match(coupledRows.find((row) => row.label === '耦合刚度矩阵').value, /K11=1e6/)
@@ -187,7 +192,7 @@ test('linkPropertyRowsOf：linkPropertyId 解析 document.linkProperties（linea
   const missing = linkPropertyRowsOf(document, sampleLink({ linkPropertyId: 'nope' }))
   assert.match(missing[0].value, /属性 #nope（不在文档中）/)
   assert.match(linkPropertyBriefText(document, sampleLink({ linkPropertyId: 'lp-1' })), /弹簧（线性）/)
-  assert.match(linkTreeDetail(document, document.members[0]), /Link 属性：弹簧（线性）/)
+  assert.match(linkTreeDetail(document, document.members[0]), /连接属性：弹簧（线性）/)
 })
 
 test('悬空告警：只过滤服务端 warnings 里属于该 Link 的 link-dangling-endpoint', () => {
@@ -218,7 +223,9 @@ test('悬空告警：没有服务端 warning / 清单读不到 / 畸形输入 �
 
 test('requestLinkEdit：派发 bio:struct-link-edit；接住返回 true', () => {
   const target = fakeWindow()
-  const document = linkDocument()
+  // 即使旧文档里还残留 stiffness，跨包副本也不携带它。
+  const link = sampleLink({ stiffness: validStiffness })
+  const document = linkDocument(link)
   assert.equal(requestLinkEdit({ document }, document.members[0], target), true)
   assert.equal(target.events.length, 1)
   assert.equal(target.events[0].type, LINK_EDIT_EVENT)
@@ -230,11 +237,9 @@ test('requestLinkEdit：派发 bio:struct-link-edit；接住返回 true', () => 
       [6, 0, 4],
       [6, 0, 3.999],
     ],
-    stiffness: validStiffness,
+    linkPropertyId: 'lp-1',
   })
-  // 传出去的是值副本：接收方改不动面板里的 Link。
-  target.events[0].detail.link.stiffness[2] = 0
-  assert.equal(validStiffness[2], 1e6)
+  assert.equal('stiffness' in target.events[0].detail.link, false)
 })
 
 test('requestLinkEdit：v10 字段（β / linkAxes / linkGround / linkPropertyId）随值副本传给视口', () => {

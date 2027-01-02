@@ -11,6 +11,7 @@
  *  - `histogram`：服务端分桶的柱状分布。
  */
 
+import { t } from './i18n.js'
 export const CHART_TYPES = ['scatter', 'bar', 'histogram']
 
 export function normalizeChartType(value) {
@@ -111,12 +112,12 @@ export function histogramBars(bins, { width = 720, height = 280, padding = 36 } 
 export function statCards(stats) {
   if (stats === null || typeof stats !== 'object') return []
   return [
-    { label: '构件数', value: String(stats.count ?? '—') },
-    { label: '有 D/C', value: String(stats.checkedCount ?? '—') },
-    { label: '均值', value: formatStat(stats.mean) },
-    { label: '最大', value: formatStat(stats.max) },
-    { label: '超限数（>1）', value: String(stats.overLimitCount ?? '—') },
-    { label: '超限比例', value: percent(stats.overLimitRatio) },
+    { label: t('steel.ui.members'), value: String(stats.count ?? '—') },
+    { label: t('steel.ui.with-d-c'), value: String(stats.checkedCount ?? '—') },
+    { label: t('steel.ui.mean'), value: formatStat(stats.mean) },
+    { label: t('steel.ui.max'), value: formatStat(stats.max) },
+    { label: t('steel.ui.over-limit-1'), value: String(stats.overLimitCount ?? '—') },
+    { label: t('steel.ui.over-limit-ratio'), value: percent(stats.overLimitRatio) },
     { label: 'P50', value: formatStat(stats.quantiles?.p50) },
     { label: 'P75', value: formatStat(stats.quantiles?.p75) },
     { label: 'P90', value: formatStat(stats.quantiles?.p90) },
@@ -135,7 +136,13 @@ function percent(value) {
 
 /** 图表切换按钮的稳定顺序与文案。 */
 export const CHART_LABELS = Object.freeze({
-  scatter: '散点图',
-  bar: '柱状图',
-  histogram: '直方图',
+  get scatter() {
+    return t('steel.ui.scatter')
+  },
+  get bar() {
+    return t('steel.ui.bar')
+  },
+  get histogram() {
+    return t('steel.ui.histogram')
+  },
 })

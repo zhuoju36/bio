@@ -35,6 +35,7 @@
  *   导致重复计入，因此调用方必须传归一化后的分段。
  */
 
+import { t } from '../i18n.js'
 import { FACADE_ORIENTATIONS } from './building-spec.js'
 import { readMeshData } from './slice.js'
 
@@ -195,27 +196,27 @@ function triangleAreaInBand(positions, indices, triangle, from, to) {
 /** 校验一段立面输入；非法返回可读 reason（不抛）。 */
 function validateFacade(facade, index) {
   const label = `facades[${index}]`
-  if (!isRecord(facade)) return `${label} 必须是对象`
+  if (!isRecord(facade)) return t('archmass.0-must-be-an-object', { 0: label })
   if (
     typeof facade.orientation !== 'string' ||
     !FACADE_ORIENTATIONS.includes(facade.orientation)
   ) {
-    return `${label}.orientation 必须是 ${FACADE_ORIENTATIONS.join(' / ')} 之一`
+    return t('archmass.0-orientation-must-be-one-of-1', { 0: label, 1: FACADE_ORIENTATIONS.join(' / ') })
   }
   if (!isFiniteNumber(facade.from) || facade.from < 0) {
-    return `${label}.from 必须是 ≥ 0 的有限数（mm）`
+    return t('archmass.0-from-must-be-a-finite-number-0-mm', { 0: label })
   }
   if (!isFiniteNumber(facade.to) || !(facade.to > facade.from)) {
-    return `${label}.to 必须大于 from（收到 ${String(facade.to)}）`
+    return t('archmass.0-to-must-be-greater-than-from-got-1', { 0: label, 1: String(facade.to) })
   }
   if (!isFiniteNumber(facade.wwr) || facade.wwr < 0 || facade.wwr > 1) {
-    return `${label}.wwr 必须是 0–1 的有限数`
+    return t('archmass.0-wwr-must-be-a-finite-number-within-0-1', { 0: label })
   }
   if (
     facade.area !== undefined &&
     (!isFiniteNumber(facade.area) || facade.area < 0)
   ) {
-    return `${label}.area 必须是 ≥ 0 的有限数（m²）`
+    return t('archmass.0-area-must-be-a-finite-number-0-m', { 0: label })
   }
   return null
 }
@@ -236,7 +237,7 @@ function validateFacade(facade, index) {
  */
 export function computeFacadeAreas(mesh, facades) {
   if (!Array.isArray(facades)) {
-    return { ok: false, reason: 'facades 必须是数组（BuildingSpec.facades）' }
+    return { ok: false, reason: t('archmass.facades-must-be-an-array-buildingspec-facades') }
   }
   if (facades.length === 0) {
     return {
@@ -245,7 +246,7 @@ export function computeFacadeAreas(mesh, facades) {
       totalAreaM2: 0,
       totalWindowAreaM2: 0,
       warnings: [],
-      criterion: '法向与朝向夹角 < 45° 的三角形面积之和，按立面高度区间裁剪',
+      criterion: t('archmass.sum-of-triangle-areas-whose-normal-is-within-45'),
       units: { height: 'mm', area: 'm2' },
     }
   }
@@ -280,7 +281,7 @@ export function computeFacadeAreas(mesh, facades) {
       source = 'manual'
       if (areaM2 === 0) {
         warnings.push(
-          `立面 ${orientation} [${from}, ${to}] mm 的人工面积是 0 m²：窗面积也记 0（不猜）。`,
+          t('archmass.manual-area-for-facade-0-1-2-mm-is-0-m-window', { 0: orientation, 1: from, 2: to }),
         )
       }
     } else {
@@ -301,8 +302,8 @@ export function computeFacadeAreas(mesh, facades) {
       source = 'mesh'
       if (matchedTriangles === 0) {
         warnings.push(
-          `立面 ${orientation} [${from}, ${to}] mm 没有匹配的三角形` +
-            '（法向与朝向夹角 < 45°）：面积记 0 m²，不猜。',
+          t('archmass.no-matching-triangles-for-facade-0-1-2-mm', { 0: orientation, 1: from, 2: to }) +
+            t('archmass.normal-within-45-of-the-orientation-area-is'),
         )
       }
     }
@@ -329,8 +330,8 @@ export function computeFacadeAreas(mesh, facades) {
     totalWindowAreaM2,
     warnings,
     criterion:
-      '法向与朝向夹角 < 45°（n̂·d > √2/2）的三角形面积之和，按立面高度区间 ' +
-      '[from, to]（mm，闭区间）裁剪；不是把斜面投影到竖直面。',
+      t('archmass.sum-of-triangle-areas-whose-normal-is-within-45-2') +
+      t('archmass.from-to-mm-closed-interval-sloped-surfaces-are'),
     units: { height: 'mm', area: 'm2' },
   }
 }

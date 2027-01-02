@@ -83,7 +83,7 @@ export async function requestIsolatedJointDelete(view, item, targetWindow = defa
     !(await confirmOrAllow(
       view,
       t('workbench.isolated.delete-confirm', { id: String(joint) }),
-      { title: '删除孤立节点', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+      { title: t('workbench.confirm.delete-isolated-title'), detail: t('workbench.confirm.undo-detail'), confirmLabel: t('workbench.confirm.delete-label'), tone: 'danger' },
     ))
   ) {
     return false

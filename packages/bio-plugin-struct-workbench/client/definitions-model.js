@@ -34,6 +34,8 @@
  * 当矩形。
  */
 
+import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 import {
   frameSectionDerived,
   materialSummary,
@@ -53,20 +55,20 @@ export const STRESS_MPA_TO_KPA = 1e3
 
 /** v8 材料种类（顺序即下拉顺序）。 */
 export const MATERIAL_KIND_OPTIONS = [
-  { value: 'concrete', label: '混凝土' },
-  { value: 'steel', label: '钢材' },
-  { value: 'rebar', label: '钢筋' },
-  { value: 'aluminum', label: '铝合金' },
-  { value: 'timber', label: '木材' },
-  { value: 'other', label: '其它' },
+  { value: 'concrete', get label() { return t('workbench.material.concrete') } },
+  { value: 'steel', get label() { return t('workbench.material.steel') } },
+  { value: 'rebar', get label() { return t('workbench.material.rebar') } },
+  { value: 'aluminum', get label() { return t('workbench.material.aluminum') } },
+  { value: 'timber', get label() { return t('workbench.material.timber') } },
+  { value: 'other', get label() { return t('workbench.material.other') } },
 ]
 
 /** 定义类别（三个入口 / 三个端点）。 */
 export const SECTION_KIND_OPTIONS = [
-  { value: 'frame', label: '框架截面' },
-  { value: 'surface', label: '面截面' },
-  { value: 'solid', label: '体块截面' },
-  { value: 'cable', label: '索截面' },
+  { value: 'frame', get label() { return t('workbench.definitions.frame-section') } },
+  { value: 'surface', get label() { return t('workbench.definitions.surface-section') } },
+  { value: 'solid', get label() { return t('workbench.definitions.solid-section') } },
+  { value: 'cable', get label() { return t('workbench.definitions.cable-section') } },
 ]
 
 /** v8 材料种类 → part 默认角色（role 与 kind 的兼容表见 ADR-0059）。 */
@@ -118,15 +120,15 @@ export function materialsForRole(materials, role) {
  * 填了就必须是非负数 MPa。
  */
 export const DESIGN_FIELDS = Object.freeze({
-  fc: { label: '轴心抗压 fc', kind: 'concrete' },
-  ft: { label: '轴心抗拉 ft', kind: 'concrete' },
-  fcu: { label: '立方体抗压 fcu', kind: 'concrete' },
-  fy: { label: '屈服强度 fy', kind: 'metal' },
-  fu: { label: '抗拉极限 fu', kind: 'metal' },
-  ft0: { label: '顺纹抗拉 ft0', kind: 'timber' },
-  fc0: { label: '顺纹抗压 fc0', kind: 'timber' },
-  fm: { label: '抗弯 fm', kind: 'timber' },
-  fv: { label: '顺纹抗剪 fv', kind: 'timber' },
+  fc: { get label() { return t('workbench.defs.field.fc') }, kind: 'concrete' },
+  ft: { get label() { return t('workbench.defs.field.ft') }, kind: 'concrete' },
+  fcu: { get label() { return t('workbench.defs.field.fcu') }, kind: 'concrete' },
+  fy: { get label() { return t('workbench.defs.field.fy') }, kind: 'metal' },
+  fu: { get label() { return t('workbench.defs.field.fu') }, kind: 'metal' },
+  ft0: { get label() { return t('workbench.defs.field.ft0') }, kind: 'timber' },
+  fc0: { get label() { return t('workbench.defs.field.fc0') }, kind: 'timber' },
+  fm: { get label() { return t('workbench.defs.field.fm') }, kind: 'timber' },
+  fv: { get label() { return t('workbench.defs.field.fv') }, kind: 'timber' },
 })
 
 /** 某材料种类在界面上应显示的设计强度字段。 */
@@ -221,6 +223,54 @@ export function blankMaterialDraft(kind = 'concrete') {
   }
 }
 
+/**
+ * 各材料种类的常用初始化参数（界面单位：E=GPa、density=kN/m³）。
+ *
+ * 这些只是新建后的起点，最终仍以用户确认的值为准；设计强度等可选字段
+ * 保持空值，让规范插件或用户按项目补充。
+ */
+export function materialKindDefaults(kind = 'concrete') {
+  switch (kind) {
+    case 'steel':
+      return { grade: 'Q355', E: '206', nu: '0.3', density: '78.5' }
+    case 'rebar':
+      return { grade: 'HRB400', E: '200', nu: '0.3', density: '78.5' }
+    case 'aluminum':
+      return { grade: '6061-T6', E: '70', nu: '0.33', density: '27' }
+    case 'timber':
+      return { grade: 'TC17', E: '10', nu: '0.35', density: '5' }
+    case 'other':
+      return { grade: '', E: '1', nu: '0.3', density: '0' }
+    case 'concrete':
+    default:
+      return { grade: 'C30', E: '30', nu: '0.2', density: '25' }
+  }
+}
+
+/** 新建材料：名称唯一 + 按种类填入常用默认参数，打开即可保存。 */
+export function newMaterialDraft(kind = 'concrete', options = {}) {
+  const nextKind = MATERIAL_KIND_OPTIONS.some((item) => item.value === kind) ? kind : 'concrete'
+  return {
+    ...blankMaterialDraft(nextKind),
+    name: uniqueDefinitionName(t('workbench.default-name.material'), options.existingNames),
+    ...materialKindDefaults(nextKind),
+  }
+}
+
+/**
+ * 切换材料种类时更新仍等于旧种类默认值的字段；用户手改过的值不覆盖。
+ * 设计强度字段不在默认值内，切换时只改变显隐，不擅自填值。
+ */
+export function applyMaterialKindDefaults(draft, previousKind, nextKind) {
+  const from = materialKindDefaults(previousKind)
+  const to = materialKindDefaults(nextKind)
+  for (const key of ['grade', 'E', 'nu', 'density']) {
+    const current = typeof draft[key] === 'string' ? draft[key].trim() : ''
+    if (current === '' || current === from[key]) draft[key] = to[key]
+  }
+  return draft
+}
+
 /** v8 材料 → 草稿（E kPa → GPa、design kPa → MPa）。 */
 export function materialDraftOf(material) {
   const source = material ?? {}
@@ -264,7 +314,7 @@ export function materialDraftOf(material) {
 /** `[复制]`：以当前草稿为模板新建（名字加 `-副本`，不复制 id）。 */
 export function copyMaterialDraft(draft) {
   const base = typeof draft.name === 'string' ? draft.name.trim() : ''
-  return { ...draft, name: base === '' ? '新材料-副本' : `${base}-副本` }
+  return { ...draft, name: base === '' ? t('workbench.auto.5fcc2a3cb9') : t('workbench.auto.890002e9bb', { p0: base }) }
 }
 
 /**
@@ -281,52 +331,52 @@ export function validateMaterialDraft(draft, options = {}) {
 
   const name = typeof draft.name === 'string' ? draft.name.trim() : ''
   if (name === '') {
-    errors.push({ field: 'name', message: '材料名称不能为空。' })
+    errors.push({ field: 'name', message: t('workbench.auto.0d57561b62') })
   } else if (materials.some((item) => item?.id !== selfId && item?.name?.trim() === name)) {
-    errors.push({ field: 'name', message: `材料名称「${name}」已存在，请换一个名字。` })
+    errors.push({ field: 'name', message: t('workbench.auto.17c6cb1e68', { p0: name }) })
   }
 
   const kind = draft.kind
   if (!MATERIAL_KIND_OPTIONS.some((item) => item.value === kind)) {
     errors.push({
       field: 'kind',
-      message: `材料种类必须是${MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ')}之一。`,
+      message: t('workbench.auto.af0593d450', { p0: MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ') }),
     })
   }
 
   const grade = typeof draft.grade === 'string' ? draft.grade.trim() : ''
   if (grade !== '' && kind === '') {
-    errors.push({ field: 'grade', message: '牌号必须配合材料种类填写。' })
+    errors.push({ field: 'grade', message: t('workbench.auto.a70bc74685') })
   }
 
   const eGpa = parseNumberText(draft.E)
   if (typeof draft.E !== 'string' || draft.E.trim() === '') {
-    errors.push({ field: 'E', message: '弹性模量 E 必填（GPa，必须为正）。' })
+    errors.push({ field: 'E', message: t('workbench.auto.d279f989ce') })
   } else if (!isPositiveFinite(eGpa)) {
-    errors.push({ field: 'E', message: `弹性模量 E 必须为正（GPa），当前 ${draft.E.trim()}。` })
+    errors.push({ field: 'E', message: t('workbench.auto.b5002c2e4a', { p0: draft.E.trim() }) })
   }
 
   const nuText = typeof draft.nu === 'string' ? draft.nu.trim() : ''
   const nu = parseNumberText(draft.nu)
   if (nuText === '') {
-    errors.push({ field: 'nu', message: '泊松比 ν 必填（(−1, 0.5) 内的有限数）。' })
+    errors.push({ field: 'nu', message: t('workbench.auto.ef1e0fdab1') })
   } else if (!Number.isFinite(nu) || nu <= -1 || nu >= 0.5) {
-    errors.push({ field: 'nu', message: `泊松比 ν 必须在 (−1, 0.5) 之间，当前 ${nuText}。` })
+    errors.push({ field: 'nu', message: t('workbench.auto.a6994cc168', { p0: nuText }) })
   }
 
   const densityText = typeof draft.density === 'string' ? draft.density.trim() : ''
   const density = parseNumberText(draft.density)
   if (densityText === '') {
-    errors.push({ field: 'density', message: '密度 ρ 必填（kN/m³，非负；0 = 无质量 / 不自重）。' })
+    errors.push({ field: 'density', message: t('workbench.auto.d6b5f5f4aa') })
   } else if (typeof density !== 'number' || !Number.isFinite(density) || density < 0) {
-    errors.push({ field: 'density', message: `密度 ρ 必须是非负数（kN/m³），当前 ${densityText}。` })
+    errors.push({ field: 'density', message: t('workbench.auto.8dca83748d', { p0: densityText }) })
   }
 
   const alpha = optionalNumber(draft.alpha)
   if (alpha.state === 'invalid' || (alpha.state === 'value' && alpha.value < 0)) {
     errors.push({
       field: 'alpha',
-      message: `线膨胀系数 α 必须是有限的非负数（1/℃），当前 ${String(draft.alpha).trim()}。`,
+      message: t('workbench.auto.f86fbae235', { p0: String(draft.alpha).trim() }),
     })
   }
 
@@ -338,7 +388,7 @@ export function validateMaterialDraft(draft, options = {}) {
     if (parsed.state === 'invalid' || (parsed.state === 'value' && parsed.value < 0)) {
       errors.push({
         field: key,
-        message: `${DESIGN_FIELDS[key].label} 必须是有限的非负数（MPa），当前 ${String(draft[key]).trim()}。`,
+        message: t('workbench.auto.863296192d', { p0: DESIGN_FIELDS[key].label, p1: String(draft[key]).trim() }),
       })
       continue
     }
@@ -379,90 +429,90 @@ export function validateMaterialDraft(draft, options = {}) {
  */
 export const PART_SHAPE_FIELDS = Object.freeze({
   rect: [
-    { key: 'width', label: '宽 b', defaultValue: 0.3 },
-    { key: 'height', label: '高 h', defaultValue: 0.6 },
+    { key: 'width', get label() { return t('workbench.defs.field.width-b') }, defaultValue: 0.3 },
+    { key: 'height', get label() { return t('workbench.defs.field.height-h') }, defaultValue: 0.6 },
   ],
-  circle: [{ key: 'diameter', label: '直径 d', defaultValue: 0.4 }],
+  circle: [{ key: 'diameter', get label() { return t('workbench.defs.field.diameter-d') }, defaultValue: 0.4 }],
   'circle-tube': [
-    { key: 'outer', label: '外径 D', defaultValue: 0.4 },
-    { key: 'thickness', label: '壁厚 t', defaultValue: 0.01 },
+    { key: 'outer', get label() { return t('workbench.defs.field.outer-D') }, defaultValue: 0.4 },
+    { key: 'thickness', get label() { return t('workbench.defs.field.thickness-t') }, defaultValue: 0.01 },
   ],
   'rect-tube': [
-    { key: 'outer', label: '外宽 B', defaultValue: 0.4 },
-    { key: 'height', label: '外高 H', defaultValue: 0.4 },
-    { key: 'thickness', label: '壁厚 t', defaultValue: 0.01 },
+    { key: 'outer', get label() { return t('workbench.defs.field.outer-width-B') }, defaultValue: 0.4 },
+    { key: 'height', get label() { return t('workbench.defs.field.outer-height-H') }, defaultValue: 0.4 },
+    { key: 'thickness', get label() { return t('workbench.defs.field.thickness-t') }, defaultValue: 0.01 },
   ],
   I: [
-    { key: 'height', label: '总高 h', defaultValue: 0.4 },
-    { key: 'flangeWidth', label: '上翼缘宽 b', defaultValue: 0.2 },
-    { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
-    { key: 'flangeThickness', label: '上翼缘厚 tf', defaultValue: 0.012 },
+    { key: 'height', get label() { return t('workbench.defs.field.total-height-h') }, defaultValue: 0.4 },
+    { key: 'flangeWidth', get label() { return t('workbench.defs.field.top-flange-width-b') }, defaultValue: 0.2 },
+    { key: 'webThickness', get label() { return t('workbench.defs.field.web-thickness-tw') }, defaultValue: 0.008 },
+    { key: 'flangeThickness', get label() { return t('workbench.defs.field.top-flange-thickness-tf') }, defaultValue: 0.012 },
     // v10（ADR-0099）：下翼缘显式必填；新建等翼缘截面时默认联动 = 上翼缘，
     // 保存时六个尺寸全部写入文档。
-    { key: 'bottomFlangeWidth', label: '下翼缘宽 bb', defaultValue: 0.2 },
-    { key: 'bottomFlangeThickness', label: '下翼缘厚 tfb', defaultValue: 0.012 },
+    { key: 'bottomFlangeWidth', get label() { return t('workbench.defs.field.bottom-flange-width-bb') }, defaultValue: 0.2 },
+    { key: 'bottomFlangeThickness', get label() { return t('workbench.defs.field.bottom-flange-thickness-tfb') }, defaultValue: 0.012 },
   ],
   box: [
-    { key: 'width', label: '外廓宽 b', defaultValue: 0.3 },
-    { key: 'height', label: '外廓高 h', defaultValue: 0.3 },
-    { key: 'wallThickness', label: '壁厚 t', defaultValue: 0.01 },
+    { key: 'width', get label() { return t('workbench.defs.field.box-width-b') }, defaultValue: 0.3 },
+    { key: 'height', get label() { return t('workbench.defs.field.box-height-h') }, defaultValue: 0.3 },
+    { key: 'wallThickness', get label() { return t('workbench.defs.field.thickness-t') }, defaultValue: 0.01 },
   ],
   tee: [
-    { key: 'height', label: '总高 h', defaultValue: 0.3 },
-    { key: 'flangeWidth', label: '翼缘宽 bf', defaultValue: 0.2 },
-    { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
-    { key: 'flangeThickness', label: '翼缘厚 tf', defaultValue: 0.012 },
+    { key: 'height', get label() { return t('workbench.defs.field.total-height-h') }, defaultValue: 0.3 },
+    { key: 'flangeWidth', get label() { return t('workbench.defs.field.flange-width-bf') }, defaultValue: 0.2 },
+    { key: 'webThickness', get label() { return t('workbench.defs.field.web-thickness-tw') }, defaultValue: 0.008 },
+    { key: 'flangeThickness', get label() { return t('workbench.defs.field.flange-thickness-tf') }, defaultValue: 0.012 },
   ],
   channel: [
-    { key: 'height', label: '总高 h', defaultValue: 0.3 },
-    { key: 'flangeWidth', label: '翼缘宽 b', defaultValue: 0.1 },
-    { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
-    { key: 'flangeThickness', label: '翼缘厚 tf', defaultValue: 0.012 },
+    { key: 'height', get label() { return t('workbench.defs.field.total-height-h') }, defaultValue: 0.3 },
+    { key: 'flangeWidth', get label() { return t('workbench.defs.field.flange-width-b') }, defaultValue: 0.1 },
+    { key: 'webThickness', get label() { return t('workbench.defs.field.web-thickness-tw') }, defaultValue: 0.008 },
+    { key: 'flangeThickness', get label() { return t('workbench.defs.field.flange-thickness-tf') }, defaultValue: 0.012 },
   ],
   angle: [
-    { key: 'legA', label: '竖肢长 a', defaultValue: 0.1 },
-    { key: 'legB', label: '水平肢长 b', defaultValue: 0.1 },
-    { key: 'thickness', label: '肢厚 t', defaultValue: 0.01 },
+    { key: 'legA', get label() { return t('workbench.defs.field.leg-a') }, defaultValue: 0.1 },
+    { key: 'legB', get label() { return t('workbench.defs.field.leg-b') }, defaultValue: 0.1 },
+    { key: 'thickness', get label() { return t('workbench.defs.field.leg-thickness-t') }, defaultValue: 0.01 },
   ],
   zed: [
-    { key: 'height', label: '总高 h', defaultValue: 0.3 },
-    { key: 'flangeWidth', label: '翼缘宽 b', defaultValue: 0.1 },
-    { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
-    { key: 'flangeThickness', label: '翼缘厚 tf', defaultValue: 0.012 },
+    { key: 'height', get label() { return t('workbench.defs.field.total-height-h') }, defaultValue: 0.3 },
+    { key: 'flangeWidth', get label() { return t('workbench.defs.field.flange-width-b') }, defaultValue: 0.1 },
+    { key: 'webThickness', get label() { return t('workbench.defs.field.web-thickness-tw') }, defaultValue: 0.008 },
+    { key: 'flangeThickness', get label() { return t('workbench.defs.field.flange-thickness-tf') }, defaultValue: 0.012 },
   ],
   // 钢筋层：v8 part 只存 barDiameter / barCount / positions；`layers` 与 `cover`
   // 是本对话框的**布置参数**（层数 × 每层根数、保护层 → 自动生成 positions），
   // 不写进文档。重开定义时从 positions 反推（见 `rebarFieldsOfPart`）。
   'rebar-layer': [
-    { key: 'layers', label: '层数', defaultValue: 2 },
-    { key: 'barCount', label: '每层根数', defaultValue: 4 },
-    { key: 'barDiameter', label: '钢筋直径 d', defaultValue: 0.025 },
-    { key: 'cover', label: '保护层 c', defaultValue: 0.04 },
+    { key: 'layers', get label() { return t('workbench.defs.field.layers') }, defaultValue: 2 },
+    { key: 'barCount', get label() { return t('workbench.defs.field.bar-count') }, defaultValue: 4 },
+    { key: 'barDiameter', get label() { return t('workbench.defs.field.bar-diameter-d') }, defaultValue: 0.025 },
+    { key: 'cover', get label() { return t('workbench.defs.field.cover-c') }, defaultValue: 0.04 },
   ],
 })
 
 /** part 角色中文名（parts 卡标题 / 预览 / 树摘要共用）。 */
 export const PART_ROLE_LABELS = Object.freeze({
-  concrete: '混凝土',
-  steel: '型钢',
-  tube: '钢管',
-  rebar: '钢筋',
-  other: '其它',
+  get concrete() { return t('workbench.section.role.concrete') },
+  get steel() { return t('workbench.section.role.steel') },
+  get tube() { return t('workbench.section.role.tube') },
+  get rebar() { return t('workbench.section.role.rebar') },
+  get other() { return t('workbench.material.other') },
 })
 
 /** part 形状的中文名（模板下拉 / parts 卡标题）。 */
 export const PART_SHAPE_LABELS = Object.freeze({
-  rect: '矩形',
-  circle: '实心圆',
-  'circle-tube': '圆管',
-  'rect-tube': '方管',
-  I: 'H 型钢',
-  box: '箱形',
-  tee: 'T 形',
-  channel: '槽钢',
-  angle: '角钢',
-  zed: 'Z 形',
-  'rebar-layer': '钢筋层',
+  get rect() { return t('workbench.defs.template.rect') },
+  get circle() { return t('workbench.defs.template.circle') },
+  get 'circle-tube'() { return t('workbench.defs.template.circle-tube') },
+  get 'rect-tube'() { return t('workbench.defs.template.rect-tube') },
+  get I() { return t('workbench.defs.template.I') },
+  get box() { return t('workbench.defs.template.box') },
+  get tee() { return t('workbench.defs.template.tee') },
+  get channel() { return t('workbench.defs.template.channel') },
+  get angle() { return t('workbench.defs.template.angle') },
+  get zed() { return t('workbench.defs.template.zed') },
+  get 'rebar-layer'() { return t('workbench.defs.template.rebar-layer') },
 })
 
 /**
@@ -503,19 +553,19 @@ export function partFieldsOfShape(shape) {
  * 只有一个 part；SRC / CFST 是 ≥2 个 part 的组合模板。
  */
 export const FRAME_TEMPLATES = Object.freeze([
-  { value: 'rect', label: '矩形', kind: 'uniform', parts: [{ role: null, shape: 'rect' }] },
-  { value: 'circle', label: '实心圆', kind: 'uniform', parts: [{ role: null, shape: 'circle' }] },
-  { value: 'circle-tube', label: '圆管', kind: 'uniform', parts: [{ role: null, shape: 'circle-tube' }] },
-  { value: 'rect-tube', label: '方管', kind: 'uniform', parts: [{ role: null, shape: 'rect-tube' }] },
-  { value: 'I', label: 'H 型钢', kind: 'uniform', parts: [{ role: null, shape: 'I' }] },
-  { value: 'box', label: '箱形', kind: 'uniform', parts: [{ role: null, shape: 'box' }] },
-  { value: 'tee', label: 'T 形', kind: 'uniform', parts: [{ role: null, shape: 'tee' }] },
-  { value: 'channel', label: '槽钢', kind: 'uniform', parts: [{ role: null, shape: 'channel' }] },
-  { value: 'angle', label: '角钢', kind: 'uniform', parts: [{ role: null, shape: 'angle' }] },
-  { value: 'zed', label: 'Z 形', kind: 'uniform', parts: [{ role: null, shape: 'zed' }] },
+  { value: 'rect', get label() { return t('workbench.defs.template.rect') }, kind: 'uniform', parts: [{ role: null, shape: 'rect' }] },
+  { value: 'circle', get label() { return t('workbench.defs.template.circle') }, kind: 'uniform', parts: [{ role: null, shape: 'circle' }] },
+  { value: 'circle-tube', get label() { return t('workbench.defs.template.circle-tube') }, kind: 'uniform', parts: [{ role: null, shape: 'circle-tube' }] },
+  { value: 'rect-tube', get label() { return t('workbench.defs.template.rect-tube') }, kind: 'uniform', parts: [{ role: null, shape: 'rect-tube' }] },
+  { value: 'I', get label() { return t('workbench.defs.template.I') }, kind: 'uniform', parts: [{ role: null, shape: 'I' }] },
+  { value: 'box', get label() { return t('workbench.defs.template.box') }, kind: 'uniform', parts: [{ role: null, shape: 'box' }] },
+  { value: 'tee', get label() { return t('workbench.defs.template.tee') }, kind: 'uniform', parts: [{ role: null, shape: 'tee' }] },
+  { value: 'channel', get label() { return t('workbench.defs.template.channel') }, kind: 'uniform', parts: [{ role: null, shape: 'channel' }] },
+  { value: 'angle', get label() { return t('workbench.defs.template.angle') }, kind: 'uniform', parts: [{ role: null, shape: 'angle' }] },
+  { value: 'zed', get label() { return t('workbench.defs.template.zed') }, kind: 'uniform', parts: [{ role: null, shape: 'zed' }] },
   {
     value: 'SRC',
-    label: 'SRC 型钢混凝土',
+    get label() { return t('workbench.defs.template.SRC') },
     kind: 'composite',
     compositeType: 'SRC',
     parts: [
@@ -528,7 +578,7 @@ export const FRAME_TEMPLATES = Object.freeze([
   },
   {
     value: 'CFST',
-    label: 'CFST 圆钢管混凝土',
+    get label() { return t('workbench.defs.template.CFST') },
     kind: 'composite',
     compositeType: 'CFST',
     parts: [
@@ -540,7 +590,7 @@ export const FRAME_TEMPLATES = Object.freeze([
   },
   {
     value: 'CFST-RECT',
-    label: 'CFST 方钢管混凝土',
+    get label() { return t('workbench.defs.template.CFST-RECT') },
     kind: 'composite',
     compositeType: 'CFST',
     parts: [
@@ -553,15 +603,22 @@ export const FRAME_TEMPLATES = Object.freeze([
 
 /** 面截面模板：一个 part，厚度同时是 part 的几何。 */
 export const SURFACE_TEMPLATES = Object.freeze([
-  { value: 'rect', label: '矩形（板 / 墙）', shape: 'rect' },
-  { value: 'circle', label: '圆形（圆板）', shape: 'circle' },
+  { value: 'rect', get label() { return t('workbench.defs.template.surface-rect') }, shape: 'rect' },
+  { value: 'circle', get label() { return t('workbench.defs.template.surface-circle') }, shape: 'circle' },
 ])
 
 /** 面截面自动名：`面 200`（厚度 mm）。 */
 export function surfaceSectionAutoName(thicknessMm) {
   const value = Number(thicknessMm)
   if (!Number.isFinite(value) || value <= 0) return ''
-  return `面 ${formatNumber(value)}`
+  return t('workbench.defs.surface-auto-name', { value: formatNumber(value) })
+}
+
+/** 判断名称是否为面截面自动名（跟随当前语言前缀）。 */
+export function isSurfaceSectionAutoName(name) {
+  const prefix = t('workbench.defs.surface-auto-name', { value: '' })
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^${escaped}\\s*\\d+(?:\\.\\d+)?$`).test(String(name ?? '').trim())
 }
 
 /** 面截面厚度的界面值（mm 文本）；草稿存的是 mm 字符串。 */
@@ -642,6 +699,101 @@ export function blankSectionDraft(category = 'frame', template) {
   }
 }
 
+/** 截面新建时各 part 角色的首选材料种类（仅用于挑一个兼容的已有材料）。 */
+function preferredMaterialKind(category, role) {
+  if (role === 'steel' || role === 'tube') return 'steel'
+  if (role === 'concrete') return 'concrete'
+  if (role === 'rebar') return 'rebar'
+  if (category === 'surface') return 'concrete'
+  if (category === 'cable') return 'steel'
+  if (category === 'solid') return 'concrete'
+  return undefined
+}
+
+/**
+ * 新建截面：生成唯一名称，并从当前已有材料中选一个兼容的默认材料。
+ *
+ * 没有可用材料时 materialId 仍为空串，由对话框显示“先创建材料”的前置
+ * 指引；不会在这里偷偷创建材料或引用不存在的 id。
+ */
+export function newSectionDraft(category = 'frame', options = {}) {
+  const nextCategory =
+    category === 'surface' || category === 'cable' || category === 'solid'
+      ? category
+      : 'frame'
+  const draft = blankSectionDraft(nextCategory, options.template)
+  draft.name = uniqueDefinitionName(
+    t(`workbench.default-name.${nextCategory}-section`),
+    options.existingNames,
+  )
+  fillSectionDefaultMaterials(draft, options.materials)
+  if (nextCategory === 'cable') draft.areaMm2 = '1500'
+  if (nextCategory === 'surface') {
+    draft.thickness = '200'
+    // 保留面截面“厚度变 → 自动名跟着变”的体验；若 200 的名字已被占用，
+    // 退回唯一的通用名称，避免为了自动名反而撞名。
+    const autoName = surfaceSectionAutoName(draft.thickness)
+    const existingNames = Array.isArray(options.existingNames) ? options.existingNames : []
+    if (
+      autoName !== '' &&
+      !existingNames.some((name) => String(name ?? '').trim() === autoName)
+    ) {
+      draft.name = autoName
+    }
+  }
+  return draft
+}
+
+/**
+ * 给未选材料的 part / 截面补一个兼容的默认材料；已选的非空值不覆盖。
+ * 用于新建后切换模板时，新模板带来的 part 不会因为空材料红一片。
+ */
+export function fillSectionDefaultMaterials(draft, materialsInput) {
+  const materials = Array.isArray(materialsInput) ? materialsInput : []
+  const category =
+    draft?.category === 'surface' || draft?.category === 'cable' || draft?.category === 'solid'
+      ? draft.category
+      : 'frame'
+  if (category === 'solid') {
+    if (typeof draft.materialId !== 'string' || draft.materialId.trim() === '') {
+      draft.materialId = defaultMaterialForRole(materials, 'other', 'concrete')
+    }
+    return draft
+  }
+  if (category === 'cable') {
+    if (typeof draft.materialId !== 'string' || draft.materialId.trim() === '') {
+      draft.materialId = defaultMaterialForRole(materials, 'other', 'steel')
+    }
+    return draft
+  }
+  if (category === 'surface') {
+    if (typeof draft.materialId !== 'string' || draft.materialId.trim() === '') {
+      draft.materialId = defaultMaterialForRole(materials, 'other', 'concrete')
+    }
+    return draft
+  }
+  for (const part of draft.parts ?? []) {
+    if (typeof part.materialId === 'string' && part.materialId.trim() !== '') continue
+    part.materialId = defaultMaterialForRole(
+      materials,
+      part.role ?? 'other',
+      preferredMaterialKind(category, part.role ?? null),
+    )
+  }
+  if (
+    draft.composite !== undefined &&
+    (typeof draft.composite.referenceMaterialId !== 'string' ||
+      draft.composite.referenceMaterialId.trim() === '')
+  ) {
+    draft.composite.referenceMaterialId = defaultMaterialForRole(
+      materials,
+      'concrete',
+      'concrete',
+    )
+  }
+  return draft
+}
+
 function defaultFieldTexts(shape, overrides) {
   const fields = {}
   for (const field of partFieldsOfShape(shape)) {
@@ -717,7 +869,7 @@ export function copySectionDraft(draft) {
   const base = typeof draft.name === 'string' ? draft.name.trim() : ''
   return {
     ...draft,
-    name: base === '' ? '新截面-副本' : `${base}-副本`,
+    name: base === '' ? t('workbench.auto.e37a9699c5') : t('workbench.auto.890002e9bb', { p0: base }),
     ...(Array.isArray(draft.parts)
       ? { parts: draft.parts.map((part) => ({ ...part, fields: { ...part.fields } })) }
       : {}),
@@ -979,18 +1131,18 @@ export function validateSectionDraft(draft, options = {}) {
 
   const name = typeof draft?.name === 'string' ? draft.name.trim() : ''
   if (name === '') {
-    errors.push({ field: 'name', message: '截面名称不能为空。' })
+    errors.push({ field: 'name', message: t('workbench.auto.257a9cbfb4') })
   } else if (sections.some((item) => item?.id !== selfId && item?.name?.trim() === name)) {
-    errors.push({ field: 'name', message: `截面名称「${name}」已存在，请换一个名字。` })
+    errors.push({ field: 'name', message: t('workbench.auto.d1cc44bb33', { p0: name }) })
   }
 
   if (category === 'solid') {
     const materialId = typeof draft?.materialId === 'string' ? draft.materialId : ''
     const material = byId.get(materialId)
     if (materialId.trim() === '') {
-      errors.push({ field: 'materialId', message: '体块截面必须选择材料（体块的 E / ν / density 全部来自它）。' })
+      errors.push({ field: 'materialId', message: t('workbench.auto.8b91b4d30f') })
     } else if (material === undefined) {
-      errors.push({ field: 'materialId', message: `材料 #${materialId} 不存在，请重新选择。` })
+      errors.push({ field: 'materialId', message: t('workbench.auto.8abc8cf49a', { p0: materialId }) })
     }
     if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
     return {
@@ -1019,9 +1171,9 @@ function materialPreviewRows(material) {
   const summary = materialSummary(material)
   if (summary === undefined) return []
   return [
-    { key: 'E', label: '弹性模量 E', text: formatSectionValue(summary.E), unit: 'MPa' },
-    { key: 'nu', label: '泊松比 ν', text: String(summary.nu), unit: '—' },
-    { key: 'density', label: '密度 ρ', text: formatSectionValue(summary.density), unit: 'kN/m³' },
+    { key: 'E', label: t('workbench.auto.c7fb8a4476'), text: formatSectionValue(summary.E), unit: 'MPa' },
+    { key: 'nu', label: t('workbench.auto.b829dd608c'), text: String(summary.nu), unit: '—' },
+    { key: 'density', label: t('workbench.auto.aaf5c02777'), text: formatSectionValue(summary.density), unit: 'kN/m³' },
   ]
 }
 
@@ -1037,21 +1189,21 @@ function validateCableSectionDraft(draft, name, errors, byId) {
   if (materialId.trim() === '') {
     errors.push({
       field: 'materialId',
-      message: '索截面必须选择材料（E / density 全部来自材料引用，索没有独立的本构参数）。',
+      message: t('workbench.auto.756566ad23'),
     })
   } else if (material === undefined) {
     errors.push({
       field: 'materialId',
-      message: `材料 #${materialId} 不存在，请重新选择。`,
+      message: t('workbench.auto.8abc8cf49a', { p0: materialId }),
     })
   }
   const areaMm2 = parseNumberText(draft?.areaMm2)
   if (typeof draft?.areaMm2 !== 'string' || draft.areaMm2.trim() === '') {
-    errors.push({ field: 'areaMm2', message: '索截面面积必填（mm²，必须为正）。' })
+    errors.push({ field: 'areaMm2', message: t('workbench.auto.5113b42e80') })
   } else if (!isPositiveFinite(areaMm2)) {
     errors.push({
       field: 'areaMm2',
-      message: `索截面面积必须为正（mm²），当前 ${draft.areaMm2.trim()}。`,
+      message: t('workbench.auto.13d8ccc6bb', { p0: draft.areaMm2.trim() }),
     })
   }
   if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
@@ -1063,8 +1215,8 @@ function validateCableSectionDraft(draft, name, errors, byId) {
     preview: {
       ok: true,
       rows: [
-        { key: 'area', label: '面积 A', text: formatNumber(areaMm2), unit: 'mm²' },
-        { key: 'material', label: '材料', text: String(material.name ?? ''), unit: '' },
+        { key: 'area', label: t('workbench.auto.a9188b302b'), text: formatNumber(areaMm2), unit: 'mm²' },
+        { key: 'material', label: t('workbench.auto.c4da5b3b9d'), text: String(material.name ?? ''), unit: '' },
         ...materialPreviewRows(material).filter((row) => row.key !== 'nu'),
       ],
     },
@@ -1077,13 +1229,13 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
   const materialId = typeof draft?.materialId === 'string' ? draft.materialId : ''
   const material = byId.get(materialId)
   if (material === undefined) {
-    errors.push({ field: 'materialId', message: '面截面必须选择材料（膜刚度 E·t 与弯曲刚度 E·t³ 都要 E）。' })
+    errors.push({ field: 'materialId', message: t('workbench.auto.acefdbef72') })
   }
   const thicknessMm = parseNumberText(draft?.thickness)
   if (typeof draft?.thickness !== 'string' || draft.thickness.trim() === '') {
-    errors.push({ field: 'thickness', message: '面截面厚度必填（mm，必须为正）。' })
+    errors.push({ field: 'thickness', message: t('workbench.auto.7a02fe6031') })
   } else if (!isPositiveFinite(thicknessMm)) {
-    errors.push({ field: 'thickness', message: `面截面厚度必须为正（mm），当前 ${draft.thickness.trim()}。` })
+    errors.push({ field: 'thickness', message: t('workbench.auto.209e445475', { p0: draft.thickness.trim() }) })
   }
   // 张拉膜预张力（P4-B）：可选字段；空 = 0（不写键）。口径与内核一致：
   // 面内**无应力应变**、无量纲、**负值 = 预张**、必须 > −1。
@@ -1096,9 +1248,9 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
     if (typeof raw !== 'string' || raw.trim() === '') continue
     const value = Number(raw.trim())
     if (!Number.isFinite(value)) {
-      errors.push({ field, message: `张拉膜预张力 ${field} 必须是有限数（无量纲应变，负值 = 预张）。` })
+      errors.push({ field, message: t('workbench.auto.6b010fad23', { p0: field }) })
     } else if (value <= -1) {
-      errors.push({ field, message: `张拉膜预张力 ${field} 必须 > −1（−1 对应零尺寸的无应力构形）。` })
+      errors.push({ field, message: t('workbench.auto.564e5cc78e', { p0: field }) })
     } else if (value !== 0) {
       prestrain[key] = value
     }
@@ -1116,21 +1268,21 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
       : { width: thickness, height: thickness }),
   }
   // 等双轴预张时单位宽度预张力 N₀ = E·t·|ε|/(1−ν)；这里只给应变，不换算成力。
-  const units = (value) => `ε=${value}（负 = 预张）`
+  const units = (value) => t('workbench.auto.bcd1c9781f', { p0: value })
   return {
     errors,
     values: { name, family: 'surface', kind: 'uniform', parts: [part], thickness, ...prestrain },
     preview: {
       ok: true,
       rows: [
-        { key: 'thickness', label: '厚度 t', text: formatNumber(thicknessMm), unit: 'mm' },
-        { key: 'material', label: '材料', text: String(material.name ?? ''), unit: '' },
+        { key: 'thickness', label: t('workbench.auto.5121b511eb'), text: formatNumber(thicknessMm), unit: 'mm' },
+        { key: 'material', label: t('workbench.auto.c4da5b3b9d'), text: String(material.name ?? ''), unit: '' },
         ...(prestrain.prestrainX === undefined && prestrain.prestrainY === undefined
           ? []
           : [
               {
                 key: 'prestrain',
-                label: '预张应变 ε',
+                label: t('workbench.auto.2f6c46a7a3'),
                 text: `${units(prestrain.prestrainX ?? 0)} / ${units(prestrain.prestrainY ?? 0)}`,
                 unit: '',
               },
@@ -1147,8 +1299,8 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
     const shape = Array.isArray(draft?.parts) ? draft.parts[0]?.shape : undefined
     const message =
       shape === 'polygon'
-        ? '自定义轮廓（polygon）在 v8 暂不支持：请改用矩形 / 圆 / 管 / H / T / 槽钢 / 角钢 / Z 形 / 箱形模板，或删除后重建。'
-        : `截面模板「${String(draft?.template ?? '')}」不在 v8 模板表里；请从列表里选择。`
+        ? t('workbench.auto.14c6b56b7a')
+        : t('workbench.auto.1ef709fac1', { p0: String(draft?.template ?? '') })
     errors.push({ field: 'template', message })
     return { errors, preview: { ok: false, message } }
   }
@@ -1158,8 +1310,8 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
   if (unsupported !== undefined) {
     const message =
       unsupported.unsupported === 'polygon'
-        ? '自定义轮廓（polygon）在 v8 暂不支持：请改用矩形 / 圆 / 管 / H / T / 槽钢 / 角钢 / Z 形 / 箱形模板，或删除后重建。'
-        : `截面形状「${unsupported.unsupported}」没有 v8 part 表达，不能在本对话框里编辑。`
+        ? t('workbench.auto.14c6b56b7a')
+        : t('workbench.auto.f884e4131c', { p0: unsupported.unsupported })
     errors.push({ field: 'template', message })
     return { errors, preview: { ok: false, message } }
   }
@@ -1181,7 +1333,7 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
       errors.push(
         partError(
           `parts.${String(index)}.materialId`,
-          `第 ${String(index + 1)} 个 part（${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape}）必须选择材料。`,
+          t('workbench.auto.de6c79767c', { p0: String(index + 1), p1: PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape }),
           'part-material-invalid',
         ),
       )
@@ -1193,9 +1345,9 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
       errors.push(
         partError(
           `parts.${String(index)}.materialId`,
-          `第 ${String(index + 1)} 个 part 的角色是 ${effectiveRole}，只能引用 ` +
-            `${(ROLE_ALLOWED_KINDS[effectiveRole] ?? []).join(' / ')} 材料；` +
-            `当前材料「${String(material.name ?? '')}」是 ${String(material.kind)}。`,
+          t('workbench.auto.d6ceeb4eb4', { p0: String(index + 1), p1: effectiveRole }) +
+            t('workbench.auto.5941f85686', { p0: (ROLE_ALLOWED_KINDS[effectiveRole] ?? []).join(' / ') }) +
+            t('workbench.auto.c69f2c857e', { p0: String(material.name ?? ''), p1: String(material.kind) }),
           'part-material-invalid',
         ),
       )
@@ -1225,7 +1377,7 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
         errors.push(
           partError(
             `parts.${String(index)}.${field.key}`,
-            `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必填（m）。`,
+            t('workbench.auto.8b934ffa2e', { p0: PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape, p1: field.label }),
             'part-geometry-invalid',
           ),
         )
@@ -1237,7 +1389,7 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
         errors.push(
           partError(
             `parts.${String(index)}.${field.key}`,
-            `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必须为正（m），当前 ${raw.trim()}。`,
+            t('workbench.auto.93f979bf89', { p0: PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape, p1: field.label, p2: raw.trim() }),
             'part-geometry-invalid',
           ),
         )
@@ -1292,7 +1444,7 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
   }
 
   if (prepared.length !== 1 || prepared[0].invalid) {
-    return { errors, preview: { ok: false, message: errors[0]?.message ?? 'parts 未填完整。' } }
+    return { errors, preview: { ok: false, message: errors[0]?.message ?? t('workbench.auto.f9f7f45cc5') } }
   }
   const candidate = { name, family: 'frame', kind: 'uniform', parts: [buildPartOfEntry(prepared[0])] }
   if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
@@ -1310,7 +1462,7 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
 function validateCompositeSectionDraft(template, draft, prepared, expectedCount, name, errors, materials) {
   const failPreview = () => ({
     errors,
-    preview: { ok: false, message: errors[0]?.message ?? 'parts 未填完整。' },
+    preview: { ok: false, message: errors[0]?.message ?? t('workbench.auto.f9f7f45cc5') },
   })
   if (prepared.length !== expectedCount || prepared.some((entry) => entry.invalid)) {
     return failPreview()
@@ -1326,12 +1478,12 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
   if (isSrc) {
     if (concrete === undefined || concrete.descriptor.shape !== 'rect') {
       errors.push(
-        compositeError('composition', `${template.label} 需要一块矩形混凝土 part（role=concrete）。`),
+        compositeError('composition', t('workbench.auto.d329d35006', { p0: template.label })),
       )
     }
     if (steel === undefined || steel.descriptor.shape !== 'I') {
       errors.push(
-        compositeError('composition', `${template.label} 需要一块 H 型钢 part（role=steel）。`),
+        compositeError('composition', t('workbench.auto.70a0b40cf4', { p0: template.label })),
       )
     }
   } else {
@@ -1340,7 +1492,7 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       (tube.descriptor.shape !== 'circle-tube' && tube.descriptor.shape !== 'rect-tube')
     ) {
       errors.push(
-        compositeError('composition', `${template.label} 需要一块圆管 / 方管钢管 part（role=tube）。`),
+        compositeError('composition', t('workbench.auto.165036d6b4', { p0: template.label })),
       )
     }
     if (
@@ -1348,7 +1500,7 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       (concrete.descriptor.shape !== 'circle' && concrete.descriptor.shape !== 'rect')
     ) {
       errors.push(
-        compositeError('composition', `${template.label} 需要一块核心混凝土 part（role=concrete）。`),
+        compositeError('composition', t('workbench.auto.251588b5e1', { p0: template.label })),
       )
     }
   }
@@ -1363,9 +1515,9 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       errors.push(
         partError(
           `parts.${String(steel.index)}.offset`,
-          `型钢偏置后超出混凝土截面：翼缘半宽 ${mmText(steel.geometry.flangeWidth / 2)}` +
-            ` + |偏置 y| ${mmText(Math.abs(steelOffset[0]))} 必须 ≤ 混凝土半宽 ${mmText(halfWidth)}` +
-            `（混凝土宽 ${mmText(concrete.geometry.width)}）。请减小偏置或加大混凝土宽。`,
+          t('workbench.auto.19d8ae4d88', { p0: mmText(steel.geometry.flangeWidth / 2) }) +
+            t('workbench.auto.2669bc49a9', { p0: mmText(Math.abs(steelOffset[0])), p1: mmText(halfWidth) }) +
+            t('workbench.auto.b65260a85d', { p0: mmText(concrete.geometry.width) }),
           'section-composite-invalid',
         ),
       )
@@ -1374,9 +1526,9 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       errors.push(
         partError(
           `parts.${String(steel.index)}.offset`,
-          `型钢偏置后超出混凝土截面：型钢半高 ${mmText(steel.geometry.height / 2)}` +
-            ` + |偏置 z| ${mmText(Math.abs(steelOffset[1]))} 必须 ≤ 混凝土半高 ${mmText(halfHeight)}` +
-            `（混凝土高 ${mmText(concrete.geometry.height)}）。请减小偏置或加大混凝土高。`,
+          t('workbench.auto.220c7959b9', { p0: mmText(steel.geometry.height / 2) }) +
+            t('workbench.auto.4d928ca305', { p0: mmText(Math.abs(steelOffset[1])), p1: mmText(halfHeight) }) +
+            t('workbench.auto.a25a460866', { p0: mmText(concrete.geometry.height) }),
           'section-composite-invalid',
         ),
       )
@@ -1391,7 +1543,7 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       errors.push(
         partError(
           `parts.${String(rebar.index)}.layers`,
-          `SRC 纵筋至少上下两层（当前层数 ${String(rebar.geometry.layers)}）；层数决定上下排钢筋。`,
+          t('workbench.auto.4c0e2249b1', { p0: String(rebar.geometry.layers) }),
           'part-geometry-invalid',
         ),
       )
@@ -1424,9 +1576,9 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
         errors.push(
           partError(
             `parts.${String(rebar.index)}.positions`,
-            `钢筋位置 [${formatNumber(outside[0])}, ${formatNumber(outside[1])}] m 超出混凝土截面` +
-              `（宽 ${mmText(concrete.geometry.width)} × 高 ${mmText(concrete.geometry.height)}）；` +
-              '请减小根数 / 加大截面或减小保护层。',
+            t('workbench.auto.54d10dbc27', { p0: formatNumber(outside[0]), p1: formatNumber(outside[1]) }) +
+              t('workbench.auto.bbdcb23910', { p0: mmText(concrete.geometry.width), p1: mmText(concrete.geometry.height) }) +
+              t('workbench.auto.a12ae426d4'),
             'part-rebar-positions-invalid',
           ),
         )
@@ -1446,9 +1598,9 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
         errors.push(
           partError(
             `parts.${String(concrete.index)}.diameter`,
-            `核心混凝土直径 Φ${mmText(concrete.geometry.diameter)} 超出钢管内径 ` +
-              `Φ${mmText(available)}（外径 ${mmText(tube.geometry.outer)} − 2×壁厚 ${mmText(thickness)}）；` +
-              '请减小核心直径或加大钢管。',
+            t('workbench.auto.67298c7a47', { p0: mmText(concrete.geometry.diameter) }) +
+              t('workbench.auto.671b3c46aa', { p0: mmText(available), p1: mmText(tube.geometry.outer), p2: mmText(thickness) }) +
+              t('workbench.auto.04e159de52'),
             'section-composite-invalid',
           ),
         )
@@ -1463,10 +1615,10 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
         errors.push(
           partError(
             `parts.${String(concrete.index)}.width`,
-            `核心混凝土 ${mmText(concrete.geometry.width)}×${mmText(concrete.geometry.height)} 超出方钢管内腔 ` +
+            t('workbench.auto.53989c5149', { p0: mmText(concrete.geometry.width), p1: mmText(concrete.geometry.height) }) +
               `${mmText(availableWidth)}×${mmText(availableHeight)}` +
-              `（外轮廓 ${mmText(tube.geometry.outer)}×${mmText(tube.geometry.height ?? tube.geometry.outer)} − 2×壁厚 ${mmText(thickness)}）；` +
-              '请减小核心尺寸或加大钢管。',
+              t('workbench.auto.36e9aaf76f', { p0: mmText(tube.geometry.outer), p1: mmText(tube.geometry.height ?? tube.geometry.outer), p2: mmText(thickness) }) +
+              t('workbench.auto.15b6a740e3'),
             'section-composite-invalid',
           ),
         )
@@ -1475,8 +1627,8 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
       errors.push(
         compositeError(
           'composition',
-          `${template.label} 的钢管 / 核心混凝土形状不匹配：` +
-            `钢管是 ${String(tube.descriptor.shape)}，核心是 ${String(concrete.descriptor.shape)}。`,
+          t('workbench.auto.a2a99a9a99', { p0: template.label }) +
+            t('workbench.auto.1b89231275', { p0: String(tube.descriptor.shape), p1: String(concrete.descriptor.shape) }),
         ),
       )
     }
@@ -1495,7 +1647,7 @@ function validateCompositeSectionDraft(template, draft, prepared, expectedCount,
     errors.push(
       compositeError(
         'reference-material',
-        `参考材料「${wanted}」不在材料清单里；请重新选择，或留空（默认用混凝土作为参考材料）。`,
+        t('workbench.auto.d1e3ee6b14', { p0: wanted }),
       ),
     )
     return failPreview()
@@ -1545,7 +1697,10 @@ function parseOffsetDraft(offset) {
   if (!Number.isFinite(y) || !Number.isFinite(z)) {
     return {
       ok: false,
-      message: `偏置必须是有限数（m，可正可负；留空 = 0），当前 y=${yRaw || '空'}、z=${zRaw || '空'}。`,
+      message: t('workbench.defs.offset-invalid', {
+        y: yRaw || '—',
+        z: zRaw || '—',
+      }),
     }
   }
   return { ok: true, offset: [y, z] }
@@ -1581,19 +1736,19 @@ function checkPartGeometry(shape, geometry, index) {
   switch (shape) {
     case 'circle-tube': {
       if (!(geometry.thickness < geometry.outer / 2)) {
-        return fail('thickness', `圆管的壁厚 t=${geometry.thickness} 必须小于外径/2=${geometry.outer / 2}（否则管壁相交）。`)
+        return fail('thickness', t('workbench.auto.08b558abc3', { p0: geometry.thickness, p1: geometry.outer / 2 }))
       }
       break
     }
     case 'rect-tube': {
       if (!(geometry.thickness < Math.min(geometry.outer, geometry.height) / 2)) {
-        return fail('thickness', '方管壁厚 t 必须小于 min(外宽, 外高)/2（否则壁板相交）。')
+        return fail('thickness', t('workbench.auto.5efaae32c1'))
       }
       break
     }
     case 'box': {
       if (!(geometry.wallThickness < Math.min(geometry.width, geometry.height) / 2)) {
-        return fail('wallThickness', '箱形壁厚 t 必须小于 min(宽, 高)/2（否则壁板相交）。')
+        return fail('wallThickness', t('workbench.auto.dd45c17fe1'))
       }
       break
     }
@@ -1602,14 +1757,14 @@ function checkPartGeometry(shape, geometry, index) {
       if (!(webNet > 0)) {
         return fail(
           'bottomFlangeThickness',
-          `腹板净高必须 > 0（h − 上翼缘厚 − 下翼缘厚=${formatNumber(webNet)}）。`,
+          t('workbench.auto.937a643862', { p0: formatNumber(webNet) }),
         )
       }
       if (!(geometry.flangeWidth >= geometry.webThickness)) {
-        return fail('flangeWidth', '上翼缘宽必须不小于腹板厚。')
+        return fail('flangeWidth', t('workbench.auto.5acd00cb85'))
       }
       if (!(geometry.bottomFlangeWidth >= geometry.webThickness)) {
-        return fail('bottomFlangeWidth', '下翼缘宽必须不小于腹板厚。')
+        return fail('bottomFlangeWidth', t('workbench.auto.30efac0a6a'))
       }
       break
     }
@@ -1618,25 +1773,25 @@ function checkPartGeometry(shape, geometry, index) {
     case 'zed': {
       const webNet = shape === 'tee' ? geometry.height - geometry.flangeThickness : geometry.height - 2 * geometry.flangeThickness
       if (!(webNet > 0)) {
-        return fail('flangeThickness', `腹板净高必须 > 0（${shape === 'tee' ? 'h − tf' : 'h − 2·tf'}=${webNet}）。`)
+        return fail('flangeThickness', t('workbench.auto.9d42dd520e', { p0: shape === 'tee' ? 'h − tf' : 'h − 2·tf', p1: webNet }))
       }
       if (!(geometry.flangeWidth >= geometry.webThickness)) {
-        return fail('flangeWidth', '翼缘宽必须不小于腹板厚。')
+        return fail('flangeWidth', t('workbench.auto.d81f98cf27'))
       }
       break
     }
     case 'angle': {
       if (!(geometry.thickness <= geometry.legA && geometry.thickness <= geometry.legB)) {
-        return fail('thickness', '肢厚不能大于两条肢长。')
+        return fail('thickness', t('workbench.auto.1e17863e9e'))
       }
       break
     }
     case 'rebar-layer': {
       if (!Number.isInteger(geometry.layers) || geometry.layers <= 0) {
-        return fail('layers', '钢筋层数必须是正整数。')
+        return fail('layers', t('workbench.auto.44f979fc82'))
       }
       if (!Number.isInteger(geometry.barCount) || geometry.barCount <= 0) {
-        return fail('barCount', '每层钢筋根数必须是正整数。')
+        return fail('barCount', t('workbench.auto.79b8cddf58'))
       }
       break
     }
@@ -1713,19 +1868,19 @@ export function rebarLayerPositions({
   const layerCount = Math.round(layers)
   const perLayer = Math.round(barsPerLayer)
   if (!Number.isInteger(layerCount) || layerCount <= 0) {
-    return { ok: false, reason: 'layers-invalid', message: '钢筋层数必须是正整数。' }
+    return { ok: false, reason: 'layers-invalid', message: t('workbench.auto.44f979fc82') }
   }
   if (!Number.isInteger(perLayer) || perLayer <= 0) {
-    return { ok: false, reason: 'bars-per-layer-invalid', message: '每层钢筋根数必须是正整数。' }
+    return { ok: false, reason: 'bars-per-layer-invalid', message: t('workbench.auto.79b8cddf58') }
   }
   if (!isPositiveFinite(barDiameter)) {
-    return { ok: false, reason: 'bar-diameter-invalid', message: '钢筋直径必须是正的有限数（m）。' }
+    return { ok: false, reason: 'bar-diameter-invalid', message: t('workbench.auto.4b77b36769') }
   }
   if (!isPositiveFinite(cover)) {
-    return { ok: false, reason: 'cover-invalid', message: '保护层必须是正的有限数（m）。' }
+    return { ok: false, reason: 'cover-invalid', message: t('workbench.auto.eb1db59c6c') }
   }
   if (!isPositiveFinite(width) || !isPositiveFinite(height)) {
-    return { ok: false, reason: 'bounds-invalid', message: '混凝土宽 / 高必须是正的有限数（m）。' }
+    return { ok: false, reason: 'bounds-invalid', message: t('workbench.auto.6d8fff790d') }
   }
   const halfWidth = width / 2 - cover - barDiameter / 2
   const halfHeight = height / 2 - cover - barDiameter / 2
@@ -1734,9 +1889,9 @@ export function rebarLayerPositions({
       ok: false,
       reason: 'cover-too-large',
       message:
-        `保护层 c=${mmText(cover)} mm + 钢筋半径 ${mmText(barDiameter / 2)} mm ` +
-        `超出混凝土半宽 ${mmText(width / 2)} / 半高 ${mmText(height / 2)} mm；` +
-        '请减小保护层 / 直径或加大截面。',
+        t('workbench.auto.9c70cb0f84', { p0: mmText(cover), p1: mmText(barDiameter / 2) }) +
+        t('workbench.auto.761d4f6003', { p0: mmText(width / 2), p1: mmText(height / 2) }) +
+        t('workbench.auto.c09b973cf0'),
     }
   }
   const spread = (count, half) =>
@@ -1871,7 +2026,7 @@ function previewOfFrameSection(section, materials) {
   if (reference !== undefined) {
     rows.push({
       key: 'reference-material',
-      label: '参考材料',
+      label: t('workbench.auto.50edbaeb9a'),
       text: `${String(reference.name ?? '')}（E=${formatSectionValue((reference.elastic?.E ?? Number.NaN) / 1000)} MPa）`,
       unit: '',
     })
@@ -1886,18 +2041,18 @@ function previewOfFrameSection(section, materials) {
   }
   const isComposite = section.kind === 'composite'
   const definitions = [
-    ['A', isComposite ? '换算面积 A_eq' : '面积 A', 'm²'],
-    ['Iv', '惯性矩 Iv', 'm⁴'],
-    ['Iw', '惯性矩 Iw', 'm⁴'],
-    ['J', '扭转常数 J', 'm⁴'],
-    ['EA', '轴向刚度 EA', 'N'],
-    ['EIv', '弯曲刚度 EIv', 'N·m²'],
-    ['EIw', '弯曲刚度 EIw', 'N·m²'],
-    ['GJ', '扭转刚度 GJ', 'N·m²'],
-    ['Asv', '剪切面积 Asv', 'm²'],
-    ['Asw', '剪切面积 Asw', 'm²'],
+    ['A', isComposite ? t('workbench.auto.343995aa7b') : t('workbench.auto.a9188b302b'), 'm²'],
+    ['Iv', t('workbench.auto.b1a09d6262'), 'm⁴'],
+    ['Iw', t('workbench.auto.e2be058d35'), 'm⁴'],
+    ['J', t('workbench.auto.4c20ae65c8'), 'm⁴'],
+    ['EA', t('workbench.auto.e3a1257c96'), 'N'],
+    ['EIv', t('workbench.auto.e75f28b55a'), 'N·m²'],
+    ['EIw', t('workbench.auto.0ae32a9968'), 'N·m²'],
+    ['GJ', t('workbench.auto.8fd60914c8'), 'N·m²'],
+    ['Asv', t('workbench.auto.48976d9e3b'), 'm²'],
+    ['Asw', t('workbench.auto.3d8592fb94'), 'm²'],
     // 质量线密度：文档口径 density(kN/m³) × A(m²) = kN/m；组合截面按 Σρ_i·A_i。
-    ['massPerLength', '质量线密度 ρA', 'kN/m'],
+    ['massPerLength', t('workbench.auto.d8d4c1a491'), 'kN/m'],
   ]
   for (const [key, label, unit] of definitions) {
     rows.push({ key, label, text: formatSectionValue(derived[key]), unit, value: derived[key] })

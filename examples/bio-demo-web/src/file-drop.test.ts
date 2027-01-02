@@ -5,12 +5,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import {
   dropSourceForFile,
   droppedSourceForOpen,
   firstDroppedFile,
   hasFileDrag,
 } from '../public/file-drop.js'
+
+test('拖放错误文案：英文 locale 下为英文，切回中文恢复', async () => {
+  setLocale('en-US')
+  try {
+    await assert.rejects(() => dropSourceForFile(null), /not a file/u)
+    await assert.rejects(
+      () => dropSourceForFile({ name: 'a.bin' }),
+      /cannot read the contents/u,
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
+  await assert.rejects(() => dropSourceForFile(null), /拖放的不是文件/u)
+})
 
 function fakeFile(name: string, text: string): unknown {
   return {

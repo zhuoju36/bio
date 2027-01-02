@@ -20,7 +20,7 @@
  * 自起演示服务（端口 5460，隔离 /tmp/p308-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
  *  ① 钢结构结果**只在 Ribbon + 对话框**：运行验算 → 进度对话框 → 自动三维
- *    D/C 云图；steel.results 打开结果对话框（8 条命令、4 个页签、无 D/C 云图
+ *    D/C 云图；steel.results 打开结果对话框（7 条命令、5 个页签、无 D/C 云图
  *    页签、默认不取数、点「查询」后 42 行逐站结果）；右栏没有「钢结构设计」；
  *  ② 荷载页工况下拉写独立 `previewCaseName`：切荷载显示工况不改变结果当前
  *    工况（`store.caseName`），结果页换工况也不改变荷载预览；画布
@@ -250,12 +250,12 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'Ribbon「钢结构」8 条命令（P334 移除范围与限制；新增选择组合验算）', commandIds.join(','))
+  expect(commandIds.length === 7, 'Ribbon「钢结构」7 条命令（P334 移除范围与限制；新增选择组合验算；导出并入结果对话框）', commandIds.join(','))
   expect(
-    ['steel.run', 'steel.run-combinations', 'steel.results', 'steel.cloud', 'steel.export'].every((id) =>
+    ['steel.run', 'steel.run-combinations', 'steel.results', 'steel.cloud'].every((id) =>
       commandIds.includes(id),
     ),
-    '运行/结果/云图/导出都从 Ribbon 进入',
+    '运行/结果/云图都从 Ribbon 进入',
     commandIds.join(','),
   )
   expect(!commandIds.includes('steel.limits'), 'Ribbon 已无「范围与限制」命令')
@@ -425,14 +425,15 @@ try {
   expect(cloudAgain.providerId === 'steel-utilization', 'Ribbon「D/C 云图」切到三维 resultColor（不弹对话框）', String(cloudAgain.providerId))
   expect((await page.locator('.bio-steel-dialog').count()) === 0, '三维云图不弹结果对话框')
 
-  // steel.export 仍是独立导出对话框
-  await ribbonButton('steel.export').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, 'steel.export 对话框')
+  // 导出报告已并入结果对话框，作为并列页签。
+  await ribbonButton('steel.results').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '结果对话框')
+  await page.locator('.bio-steel-dialog .bio-steel-tab', { hasText: '导出报告' }).click()
   expect(
     (await page.locator('.bio-steel-dialog').innerText()).includes('Markdown'),
-    '导出对话框仍在（CSV/Markdown/HTML）',
+    '结果对话框「导出报告」页签支持 CSV/Markdown/HTML',
   )
-  await closeDialog('.bio-steel-dialog', '关闭导出对话框')
+  await closeDialog('.bio-steel-dialog', '关闭结果对话框')
 
   /* ─────────────── 2. 荷载页 previewCase 与结果 caseName 独立 ─────────────── */
   await bootWorkspace('portal-frame', '门式刚架夹具')

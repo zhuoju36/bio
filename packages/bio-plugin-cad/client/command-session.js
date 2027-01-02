@@ -10,6 +10,7 @@
  */
 import { offsetDistanceToPoint } from './geometry/offset.js'
 import { TOOLS } from './tools.js'
+import { t } from './i18n.js'
 
 export const VERB_NOUN_TOOLS = new Set([
   'move',
@@ -33,11 +34,11 @@ export const GUIDED_MODIFY_TOOLS = new Set([
 ])
 
 const OPTION_CHIP_META = {
-  c: { label: '闭合(C)', value: 'c', title: '闭合首尾并结束 [C]' },
-  u: { label: '放弃(U)', value: 'u', title: '放弃上一个点 [U]' },
-  d: { label: '直径(D)', value: 'd', title: '按直径/尺寸输入 [D]' },
-  r: { label: '半径(R)', value: 'r', title: '按半径输入 [R]' },
-  t: { label: '通过(T)', value: 't', title: '指定通过点 [T]' },
+  c: { label: t("cad.session.close-c"), value: 'c', title: t("cad.session.close-the-beginning-and-end-and-end-c") },
+  u: { label: t("cad.session.undo-u"), value: 'u', title: t("cad.session.abandon-the-previous-point-u") },
+  d: { label: t("cad.session.diameter-d"), value: 'd', title: t("cad.session.enter-d-by-diameter-size") },
+  r: { label: t("cad.session.radius-r"), value: 'r', title: t("cad.session.enter-r-by-radius") },
+  t: { label: t("cad.session.through-t"), value: 't', title: t("cad.session.specify-passing-point-t") },
 }
 
 /**
@@ -52,35 +53,35 @@ export function buildPromptChips(toolId, toolOptions = [], context = {}) {
   const chips = []
   for (const key of toolOptions) {
     if (toolId === 'rectangle' && key === 'd') {
-      chips.push({ label: '尺寸(D)', value: 'd', title: '输入矩形长,宽 [D]' })
+      chips.push({ label: t("cad.session.dimensions-d"), value: 'd', title: t("cad.session.enter-the-length-and-width-of-the-rectangle-d") })
       continue
     }
     if ((toolId === 'rotate' || toolId === 'scale') && key === 'c') {
       chips.push({
-        label: '复制(C)',
+        label: t("cad.session.copy-c"),
         value: 'c',
-        title: '保留原对象并生成副本 [C]',
+        title: t("cad.session.keep-the-original-object-and-make-a-copy-c"),
         active: context.copyMode === true,
       })
       continue
     }
     if (toolId === 'scale' && key === 'r') {
       chips.push({
-        label: '参照(R)',
+        label: t("cad.session.reference-r"),
         value: 'r',
-        title: '按参照长度与新长度计算比例 [R]',
+        title: t("cad.session.calculate-ratio-from-reference-length-to-new-len"),
       })
       continue
     }
     if (toolId === 'chamfer' && key === 'd') {
-      chips.push({ label: '距离(D)', value: 'd', title: '修改倒角距离 [D]' })
+      chips.push({ label: t("cad.session.distance-d"), value: 'd', title: t("cad.session.modify-chamfer-distance-d") })
       continue
     }
     if (toolId === 'array' && (key === 'r' || key === 'p')) {
       chips.push({
-        label: key === 'r' ? '矩形(R)' : '环形(P)',
+        label: key === 'r' ? t("cad.session.rectangle-r") : t("cad.session.polar-p"),
         value: key,
-        title: key === 'r' ? '矩形阵列（行列数与间距）' : '环形阵列（中心/数量/总张角）',
+        title: key === 'r' ? t("cad.session.rectangular-array-number-of-rows-and-spacing") : t("cad.session.ring-array-center-number-total-opening-angle"),
         active: context.arrayType === (key === 'r' ? 'rectangular' : 'polar'),
       })
       continue
@@ -94,10 +95,10 @@ export function buildPromptChips(toolId, toolOptions = [], context = {}) {
     }
   }
   if (context.canFinish === true) {
-    chips.push({ label: '完成', action: 'finish', title: '确认/完成 (Enter)' })
+    chips.push({ label: t("cad.session.finish"), action: 'finish', title: t("cad.session.confirm-complete-enter") })
   }
   if (context.active === true) {
-    chips.push({ label: '取消', action: 'cancel', title: '取消命令 (Esc)' })
+    chips.push({ label: t("cad.session.cancel"), action: 'cancel', title: t("cad.session.cancel-command-esc") })
   }
   return chips
 }
@@ -179,17 +180,17 @@ export function createModifySession(toolId, context) {
 
   function applyErase() {
     if (selectedCount() === 0) {
-      return finishMessage('尚未选中任何对象：请点选或框选后按 Enter', false)
+      return finishMessage(t("cad.session.no-object-has-been-selected-please-click-or-sele"), false)
     }
     const removed = editor.deleteSelected()
     return removed > 0
-      ? finishMessage(`已删除 ${removed} 个图元`)
-      : finishMessage('没有可删除的图元', false)
+      ? finishMessage(t("cad.commands.p0-entities-deleted", { p0: String(removed) }))
+      : finishMessage(t("cad.session.there-are-no-entities-to-delete"), false)
   }
 
   function applyExplode() {
     if (selectedCount() === 0) {
-      return finishMessage('尚未选中任何对象：请点选或框选后按 Enter', false)
+      return finishMessage(t("cad.session.no-object-has-been-selected-please-click-or-sele"), false)
     }
     const targets = editor.entities.filter(
       (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',
@@ -201,30 +202,30 @@ export function createModifySession(toolId, context) {
       typeof context.explodeBlocks === 'function' ? context.explodeBlocks() : null
     if (blockResult?.ok === true) {
       return finishMessage(
-        `${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`,
+        `${total > 0 ? t("cad.commands.the-p0-segment-has-been-exploded", { p0: String(total) }) : ''}${blockResult.message}`,
       )
     }
-    if (total > 0) return finishMessage(`已炸开 ${total} 段`)
-    return finishMessage(blockResult?.message ?? '没有可炸开的多段线或块插入', false)
+    if (total > 0) return finishMessage(t("cad.commands.exploded-segment-p0", { p0: String(total) }))
+    return finishMessage(blockResult?.message ?? t("cad.session.no-polyline-or-block-inserts-to-explode"), false)
   }
 
   function applyArrayRect() {
-    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    if (selectedCount() === 0) return finishMessage(t("cad.session.no-object-selected"), false)
     const rows = params.arrayRows
     const cols = params.arrayCols
     if (!validPositiveInteger(rows) || !validPositiveInteger(cols)) {
-      return continueMessage('行数和列数必须是大于等于 1 的整数')
+      return continueMessage(t("cad.session.the-number-of-rows-and-columns-must-be-an-intege"))
     }
     if (rows === 1 && cols === 1) {
-      return continueMessage('行数和列数不能同时为 1')
+      return continueMessage(t("cad.session.the-number-of-rows-and-columns-cannot-be-1-at-th"))
     }
     if (!validPositiveNumber(params.arrayStepX) || !validPositiveNumber(params.arrayStepY)) {
-      return continueMessage('列间距和行间距必须大于 0')
+      return continueMessage(t("cad.session.column-and-row-spacing-must-be-greater-than-0"))
     }
     const ids = editor.arraySelected(rows, cols, params.arrayStepX, params.arrayStepY)
     return ids.length > 0
-      ? finishMessage(`已矩形阵列 ${rows}×${cols}，生成 ${ids.length} 个副本`)
-      : finishMessage('阵列参数没有产生副本', false)
+      ? finishMessage(t("cad.session.created-rectangular-array-p0-p1-generating-p2-co", { p0: String(rows), p1: String(cols), p2: String(ids.length) }))
+      : finishMessage(t("cad.session.array-parameter-is-not-copied"), false)
   }
 
   function finishMessage(message, changed = true, extra = {}) {
@@ -246,90 +247,90 @@ export function createModifySession(toolId, context) {
   }
 
   function applyTransformTwoPoints(p1, p2) {
-    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    if (selectedCount() === 0) return finishMessage(t("cad.session.no-object-selected"), false)
     if (toolId === 'move') {
       const moved = editor.moveSelected(p2[0] - p1[0], p2[1] - p1[1])
       return moved > 0
-        ? finishMessage(`已移动 ${moved} 个图元`)
-        : finishMessage('没有可移动的图元', false)
+        ? finishMessage(t("cad.commands.p0-entities-moved", { p0: String(moved) }))
+        : finishMessage(t("cad.commands.no-movable-entities"), false)
     }
     if (toolId === 'copy') {
       const ids = editor.copySelected(p2[0] - p1[0], p2[1] - p1[1])
       return ids.length > 0
-        ? finishMessage(`已复制 ${ids.length} 个图元`)
-        : finishMessage('没有可复制的图元', false)
+        ? finishMessage(t("cad.commands.p0-entities-copied", { p0: String(ids.length) }))
+        : finishMessage(t("cad.commands.no-entities-to-copy"), false)
     }
     if (toolId === 'mirror') {
       const ids = editor.mirrorSelected(p1[0], p1[1], p2[0], p2[1])
       return ids.length > 0
-        ? finishMessage(`已镜像 ${ids.length} 个图元`)
-        : finishMessage('镜像轴太短，无法镜像', false)
+        ? finishMessage(t("cad.commands.p0-entities-mirrored", { p0: String(ids.length) }))
+        : finishMessage(t("cad.commands.mirror-axis-is-too-short-to-mirror"), false)
     }
     if (toolId === 'rotate') {
       const angle = Math.atan2(p2[1] - p1[1], p2[0] - p1[0])
       return applyRotateAngle(p1[0], p1[1], angle)
     }
-    return finishMessage('未知命令阶段', false)
+    return finishMessage(t("cad.session.unknown-command-phase"), false)
   }
 
   function applyRotateAngle(cx, cy, angleRad) {
-    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    if (selectedCount() === 0) return finishMessage(t("cad.session.no-object-selected"), false)
     const before = [...editor.selection]
-    if (copyMode) duplicateAndSelect(editor, before, '复制旋转')
+    if (copyMode) duplicateAndSelect(editor, before, t("cad.session.copy-and-rotate"))
     const rotated = editor.rotateSelected(cx, cy, angleRad)
     return rotated > 0
-      ? finishMessage(`已${copyMode ? '复制' : ''}旋转 ${rotated} 个图元（${((angleRad * 180) / Math.PI).toFixed(1)}°）`)
-      : finishMessage('旋转角度为 0 或没有可旋转的图元', false)
+      ? finishMessage(t("cad.session.p0rotated-p1-entities-p2", { p0: String(copyMode ? t("cad.commands.copy") : ''), p1: String(rotated), p2: String(((angleRad * 180) / Math.PI).toFixed(1)) }))
+      : finishMessage(t("cad.session.the-rotation-angle-is-0-or-there-are-no-entities"), false)
   }
 
   function applyScaleFactor(cx, cy, factor) {
-    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    if (selectedCount() === 0) return finishMessage(t("cad.session.no-object-selected"), false)
     if (!Number.isFinite(factor) || factor <= 0) {
-      return continueMessage('比例因子必须大于 0')
+      return continueMessage(t("cad.session.scale-factor-must-be-greater-than-0"))
     }
     params.scaleFactor = factor
     const before = [...editor.selection]
-    if (copyMode) duplicateAndSelect(editor, before, '复制缩放')
+    if (copyMode) duplicateAndSelect(editor, before, t("cad.session.copy-and-scale"))
     const scaled = editor.scaleSelected(cx, cy, factor)
     return scaled > 0
-      ? finishMessage(`已${copyMode ? '复制' : ''}缩放 ${scaled} 个图元（×${factor}）`)
-      : finishMessage('没有可缩放的图元（比例不能等于 1）', false)
+      ? finishMessage(t("cad.session.p0scaled-p1-entities-p2", { p0: String(copyMode ? t("cad.commands.copy") : ''), p1: String(scaled), p2: String(factor) }))
+      : finishMessage(t("cad.session.no-scalable-entities-scale-cannot-equal-1"), false)
   }
 
   function applyArrayPolar(cx, cy, count) {
-    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    if (selectedCount() === 0) return finishMessage(t("cad.session.no-object-selected"), false)
     const n = Math.round(count)
     if (!Number.isFinite(n) || n < 2) {
-      return continueMessage('项目数必须为大于等于 2 的整数')
+      return continueMessage(t("cad.session.the-number-of-items-must-be-an-integer-greater-t"))
     }
     params.polarCount = n
     const ids = editor.arrayPolarSelected(cx, cy, n, params.polarAngle)
     return ids.length > 0
-      ? finishMessage(`已环形阵列 ${n} 个（${params.polarAngle}°）`)
-      : finishMessage('环形阵列参数没有产生副本', false)
+      ? finishMessage(t("cad.commands.there-are-p0-circular-arrays-p1", { p0: String(n), p1: String(params.polarAngle) }))
+      : finishMessage(t("cad.session.circular-array-parameters-are-not-copied"), false)
   }
 
   function applyDivide(id, segments) {
     const n = Math.round(segments)
     if (!Number.isFinite(n) || n < 2) {
-      return continueMessage('等分段数必须是大于等于 2 的整数')
+      return continueMessage(t("cad.session.the-number-of-equal-segments-must-be-an-integer"))
     }
     params.divideSegments = n
     const ids = editor.divideEntity(id, n)
     return ids.length > 0
-      ? finishMessage(`已放置 ${ids.length} 个等分点`)
-      : finishMessage('该图元不支持定数等分或长度为 0', false)
+      ? finishMessage(t("cad.commands.p0-aliquots-have-been-placed", { p0: String(ids.length) }))
+      : finishMessage(t("cad.session.this-entity-does-not-support-fixed-number-equal"), false)
   }
 
   function applyMeasure(id, dist) {
     if (!Number.isFinite(dist) || dist <= 0) {
-      return continueMessage('定距长度必须大于 0')
+      return continueMessage(t("cad.session.the-distance-length-must-be-greater-than-0"))
     }
     params.measureDistance = dist
     const ids = editor.measureEntity(id, dist)
     return ids.length > 0
-      ? finishMessage(`已放置 ${ids.length} 个定距点`)
-      : finishMessage('该图元不支持定距等分或长度不足', false)
+      ? finishMessage(t("cad.commands.p0-distance-points-placed", { p0: String(ids.length) }))
+      : finishMessage(t("cad.session.this-entity-does-not-support-regular-intervals-o"), false)
   }
 
   return {
@@ -410,73 +411,73 @@ export function createModifySession(toolId, context) {
         (toolId === 'offset' && (stage === 'pickEntity' || stage === 'pickSide'))
       let text = `${label}`
       if (stage === 'select') {
-        text = `${label}：选择对象（已选 ${selectedCount()} 个，点击添加/Shift 切换，框选，Enter 确认，Esc 取消）`
+        text = t("cad.session.p0-select-objects-p1-have-been-selected-click-ad", { p0: String(label), p1: String(selectedCount()) })
       } else if (stage === 'apply') {
         text = toolId === 'erase'
-          ? `删除：将删除选中 ${selectedCount()} 个对象`
-          : `炸开：将炸开选中的多段线/块插入（${selectedCount()} 个）`
+          ? t("cad.session.delete-p0-selected-objects-will-be-deleted", { p0: String(selectedCount()) })
+          : t("cad.session.explode-insert-the-polylines-blocks-selected-for", { p0: String(selectedCount()) })
       } else if (stage === 'arrayType') {
-        text = `阵列：选择阵列类型 [矩形(R)/环形(P)] <${arrayType === 'polar' ? '环形' : '矩形'}>`
+        text = t("cad.session.array-select-array-type-rectangular-r-circular-p", { p0: String(arrayType === 'polar' ? t("cad.session.polar") : t("cad.commands.rectangle")) })
       } else if (stage === 'arrayRows') {
-        text = `矩形阵列：输入行数 <当前 ${params.arrayRows}>`
+        text = t("cad.session.rectangular-array-input-row-number-current-p0", { p0: String(params.arrayRows) })
       } else if (stage === 'arrayCols') {
-        text = `矩形阵列：输入列数 <当前 ${params.arrayCols}>`
+        text = t("cad.session.rectangular-array-input-number-of-columns-curren", { p0: String(params.arrayCols) })
       } else if (stage === 'arrayColStep') {
-        text = `矩形阵列：输入列间距 <当前 ${params.arrayStepX}>`
+        text = t("cad.session.rectangular-array-enter-column-spacing-current-p", { p0: String(params.arrayStepX) })
       } else if (stage === 'arrayRowStep') {
-        text = `矩形阵列：输入行间距 <当前 ${params.arrayStepY}>`
+        text = t("cad.session.rectangular-array-input-line-spacing-current-p0", { p0: String(params.arrayStepY) })
       } else if (stage === 'arrayCenter') {
-        text = '环形阵列：指定中心点'
+        text = t("cad.session.circular-array-specify-center-point")
       } else if (stage === 'arrayCount') {
-        text = `环形阵列：输入项目数 <当前 ${params.polarCount}>`
+        text = t("cad.session.circular-array-input-number-of-items-current-p0", { p0: String(params.polarCount) })
       } else if (stage === 'arrayAngle') {
-        text = `环形阵列：输入总张角（°）<当前 ${params.polarAngle}>`
+        text = t("cad.session.circular-array-input-total-opening-angle-current", { p0: String(params.polarAngle) })
       } else if (stage === 'basePoint') {
-        text = `${label}：指定基点`
+        text = t("cad.session.p0-specify-the-base-point", { p0: String(label) })
       } else if (stage === 'secondPoint') {
-        text = `${label}：指定目标点或 @dx,dy / 直接距离`
+        text = t("cad.session.p0-specify-the-target-point-or-dx-dy-direct-dist", { p0: String(label) })
       } else if (stage === 'axis1') {
-        text = '镜像：指定镜像轴第一点'
+        text = t("cad.session.mirror-specify-the-first-point-of-the-mirror-axi")
       } else if (stage === 'axis2') {
-        text = '镜像：指定镜像轴第二点'
+        text = t("cad.session.mirror-specify-the-second-point-of-the-mirror-ax")
       } else if (stage === 'angle') {
-        text = `旋转：指定旋转角度（度数）或 [复制(C)] / 点方向${copyMode ? ' [已开启复制]' : ''}`
+        text = t("cad.session.rotation-specify-rotation-angle-degrees-or-copy", { p0: String(copyMode ? t("cad.session.copy-mode-on") : '') })
       } else if (stage === 'factor') {
-        text = `缩放：指定比例因子或 [复制(C)/参照(R)] <当前 ${params.scaleFactor}>${copyMode ? ' [已开启复制]' : ''}`
+        text = t("cad.session.scale-specify-scale-factor-or-copy-reference-cur", { p0: String(params.scaleFactor), p1: String(copyMode ? t("cad.session.copy-mode-on") : '') })
       } else if (stage === 'referenceLength') {
-        text = '缩放：指定参照长度（大于 0）'
+        text = t("cad.session.scale-specify-reference-length-greater-than-0")
       } else if (stage === 'newLength') {
-        text = `缩放：指定新长度（参照长度 ${referenceLength}，大于 0）`
+        text = t("cad.session.scale-specify-new-length-reference-length-p0-gre", { p0: String(referenceLength) })
       } else if (stage === 'center') {
-        text = '环形阵列：指定中心点'
+        text = t("cad.session.circular-array-specify-center-point")
       } else if (stage === 'count') {
-        text = `环形阵列：输入项目数 <当前 ${params.polarCount}> 或回车完成`
+        text = t("cad.session.circular-array-enter-the-number-of-items-current", { p0: String(params.polarCount) })
       } else if (stage === 'pickFirst') {
         text = toolId === 'fillet'
-          ? `圆角：选择第一条线或 [半径(R)] <R=${params.filletRadius}>`
-          : `倒角：选择第一条线或 [距离(D)] <D=${params.chamferDistance}>`
+          ? t("cad.session.fillet-select-first-line-or-radius-r-r-p0", { p0: String(params.filletRadius) })
+          : t("cad.session.bevel-select-first-line-or-distance-d-d-p0", { p0: String(params.chamferDistance) })
       } else if (stage === 'pickSecond') {
         text = toolId === 'fillet'
-          ? `圆角：选择第二条线或 [半径(R)] <R=${params.filletRadius}>`
-          : `倒角：选择第二条线或 [距离(D)] <D=${params.chamferDistance}>`
+          ? t("cad.session.fillet-select-second-line-or-radius-r-r-p0", { p0: String(params.filletRadius) })
+          : t("cad.session.bevel-select-second-line-or-distance-d-d-p0", { p0: String(params.chamferDistance) })
       } else if (stage === 'awaitRadius') {
-        text = `圆角：输入新的圆角半径 <当前 ${params.filletRadius}>`
+        text = t("cad.session.fillet-enter-new-corner-radius-current-p0", { p0: String(params.filletRadius) })
       } else if (stage === 'awaitDistance' && toolId === 'chamfer') {
-        text = `倒角：输入新的倒角距离 <当前 ${params.chamferDistance}>`
+        text = t("cad.session.chamfer-enter-new-chamfer-distance-current-p0", { p0: String(params.chamferDistance) })
       } else if (stage === 'pickEntity' && toolId === 'divide') {
-        text = `定数等分：选择要等分的对象 <分段 ${params.divideSegments}>`
+        text = t("cad.session.fixed-number-equal-division-select-the-object-to", { p0: String(params.divideSegments) })
       } else if (stage === 'awaitSegments') {
-        text = `定数等分：输入线段数目 <当前 ${params.divideSegments}>`
+        text = t("cad.session.fixed-number-equal-division-enter-the-number-of", { p0: String(params.divideSegments) })
       } else if (stage === 'pickEntity' && toolId === 'measure') {
-        text = `定距等分：选择要定距等分的对象 <距离 ${params.measureDistance}>`
+        text = t("cad.session.divide-at-regular-intervals-select-the-objects-t", { p0: String(params.measureDistance) })
       } else if (stage === 'awaitDistance' && toolId === 'measure') {
-        text = `定距等分：指定线段长度 <当前 ${params.measureDistance}>`
+        text = t("cad.session.divide-at-regular-intervals-specify-the-length-o", { p0: String(params.measureDistance) })
       } else if (stage === 'awaitDistance' && toolId === 'offset') {
-        text = `偏移：指定偏移距离或 [通过(T)] <当前 ${offsetDistance}>`
+        text = t("cad.session.offset-specify-offset-distance-or-by-t-current-p", { p0: String(offsetDistance) })
       } else if (stage === 'pickEntity' && toolId === 'offset') {
-        text = throughMode ? '偏移：选择要偏移的对象（通过点模式）' : `偏移：选择要偏移的对象（距离 ${offsetDistance}）`
+        text = throughMode ? t("cad.session.offset-select-objects-to-offset-via-point-mode") : t("cad.session.offset-select-the-object-to-offset-distance-p0", { p0: String(offsetDistance) })
       } else if (stage === 'pickSide' && toolId === 'offset') {
-        text = throughMode ? '偏移：指定通过点' : `偏移：指定偏移一侧的点（距离 ${offsetDistance}）`
+        text = throughMode ? t("cad.session.offset-specify-through-point") : t("cad.session.offset-specify-a-point-on-one-side-of-the-offset", { p0: String(offsetDistance) })
       }
       return {
         text,
@@ -500,38 +501,38 @@ export function createModifySession(toolId, context) {
         if (option === 'r') {
           arrayType = 'rectangular'
           stage = 'arrayRows'
-          return continueMessage(`矩形阵列：请输入行数 <当前 ${params.arrayRows}>`)
+          return continueMessage(t("cad.session.rectangular-array-please-enter-the-number-of-row", { p0: String(params.arrayRows) }))
         }
         if (option === 'p') {
           arrayType = 'polar'
           stage = 'arrayCenter'
-          return continueMessage('环形阵列：请指定中心点')
+          return continueMessage(t("cad.session.circular-array-please-specify-the-center-point"))
         }
       }
       if ((toolId === 'rotate' && stage === 'angle') || (toolId === 'scale' && stage === 'factor')) {
         if (option === 'c') {
           copyMode = !copyMode
-          return continueMessage(copyMode ? '已开启复制模式' : '已关闭复制模式')
+          return continueMessage(copyMode ? t("cad.session.copy-mode-on-2") : t("cad.session.copy-mode-off"))
         }
       }
       if (toolId === 'scale' && stage === 'factor' && option === 'r') {
         stage = 'referenceLength'
-        return continueMessage('缩放：请输入参照长度（大于 0）')
+        return continueMessage(t("cad.session.scale-please-enter-a-reference-length-greater-th"))
       }
       if (toolId === 'fillet' && option === 'r' && (stage === 'pickFirst' || stage === 'pickSecond')) {
         stage = 'awaitRadius'
-        return continueMessage(`请输入圆角半径 <${params.filletRadius}>`)
+        return continueMessage(t("cad.session.please-enter-the-fillet-radius-p0", { p0: String(params.filletRadius) }))
       }
       if (toolId === 'chamfer' && option === 'd' && (stage === 'pickFirst' || stage === 'pickSecond')) {
         stage = 'awaitDistance'
-        return continueMessage(`请输入倒角距离 <${params.chamferDistance}>`)
+        return continueMessage(t("cad.session.please-enter-the-chamfer-distance-p0", { p0: String(params.chamferDistance) }))
       }
       if (toolId === 'offset' && stage === 'awaitDistance' && option === 't') {
         throughMode = true
         stage = 'pickEntity'
-        return continueMessage('已切换为通过点偏移：请选择要偏移的对象')
+        return continueMessage(t("cad.session.switched-to-offset-by-point-please-select-the-ob"))
       }
-      return continueMessage('当前步骤不支持该选项')
+      return continueMessage(t("cad.session.this-option-is-not-supported-for-the-current-ste"))
     },
 
     commitScalar(value) {
@@ -546,19 +547,19 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'scale' && stage === 'referenceLength') {
         if (!validPositiveNumber(value)) {
-          return continueMessage('参照长度必须大于 0')
+          return continueMessage(t("cad.session.reference-length-must-be-greater-than-0"))
         }
         referenceLength = value
         stage = 'newLength'
-        return continueMessage(`参照长度已设为 ${value}，请输入新长度（大于 0）`)
+        return continueMessage(t("cad.session.reference-length-has-been-set-to-p0-please-enter", { p0: String(value) }))
       }
       if (toolId === 'scale' && stage === 'newLength') {
         if (!validPositiveNumber(value)) {
-          return continueMessage('新长度必须大于 0')
+          return continueMessage(t("cad.session.new-length-must-be-greater-than-0"))
         }
         if (!validPositiveNumber(referenceLength)) {
           stage = 'referenceLength'
-          return continueMessage('参照长度无效，请重新输入参照长度（大于 0）')
+          return continueMessage(t("cad.session.the-reference-length-is-invalid-please-re-enter"))
         }
         const factor = value / referenceLength
         const res = applyScaleFactor(collectedPoints[0][0], collectedPoints[0][1], factor)
@@ -573,34 +574,34 @@ export function createModifySession(toolId, context) {
       if (toolId === 'array') {
         if (stage === 'arrayRows') {
           if (!validPositiveInteger(value)) {
-            return continueMessage('行数必须是大于等于 1 的整数')
+            return continueMessage(t("cad.session.the-number-of-rows-must-be-an-integer-greater-th"))
           }
           params.arrayRows = value
           stage = 'arrayCols'
-          return continueMessage(`行数已设为 ${value}，请输入列数 <当前 ${params.arrayCols}>`)
+          return continueMessage(t("cad.session.number-of-rows-set-to-p0-please-enter-number-of", { p0: String(value), p1: String(params.arrayCols) }))
         }
         if (stage === 'arrayCols') {
           if (!validPositiveInteger(value)) {
-            return continueMessage('列数必须是大于等于 1 的整数')
+            return continueMessage(t("cad.session.the-number-of-columns-must-be-an-integer-greater"))
           }
           if (params.arrayRows === 1 && value === 1) {
-            return continueMessage('行数和列数不能同时为 1')
+            return continueMessage(t("cad.session.the-number-of-rows-and-columns-cannot-be-1-at-th"))
           }
           params.arrayCols = value
           stage = 'arrayColStep'
-          return continueMessage(`列数已设为 ${value}，请输入列间距 <当前 ${params.arrayStepX}>`)
+          return continueMessage(t("cad.session.number-of-columns-set-to-p0-please-enter-column", { p0: String(value), p1: String(params.arrayStepX) }))
         }
         if (stage === 'arrayColStep') {
           if (!validPositiveNumber(value)) {
-            return continueMessage('列间距必须大于 0')
+            return continueMessage(t("cad.session.column-spacing-must-be-greater-than-0"))
           }
           params.arrayStepX = value
           stage = 'arrayRowStep'
-          return continueMessage(`列间距已设为 ${value}，请输入行间距 <当前 ${params.arrayStepY}>`)
+          return continueMessage(t("cad.session.column-spacing-is-set-to-p0-please-enter-row-spa", { p0: String(value), p1: String(params.arrayStepY) }))
         }
         if (stage === 'arrayRowStep') {
           if (!validPositiveNumber(value)) {
-            return continueMessage('行间距必须大于 0')
+            return continueMessage(t("cad.session.line-spacing-must-be-greater-than-0"))
           }
           params.arrayStepY = value
           const res = applyArrayRect()
@@ -609,15 +610,15 @@ export function createModifySession(toolId, context) {
         }
         if (stage === 'arrayCount') {
           if (!Number.isInteger(value) || value < 2) {
-            return continueMessage('项目数必须是大于等于 2 的整数')
+            return continueMessage(t("cad.session.the-number-of-items-must-be-an-integer-greater-t-2"))
           }
           params.polarCount = value
           stage = 'arrayAngle'
-          return continueMessage(`项目数已设为 ${value}，请输入总张角 <当前 ${params.polarAngle}>`)
+          return continueMessage(t("cad.session.the-number-of-items-has-been-set-to-p0-please-en", { p0: String(value), p1: String(params.polarAngle) }))
         }
         if (stage === 'arrayAngle') {
           if (!validPolarAngle(value)) {
-            return continueMessage('总张角必须是 -360 ~ 360 之间的非零数值')
+            return continueMessage(t("cad.session.the-total-opening-angle-must-be-a-non-zero-value"))
           }
           params.polarAngle = value
           const center = collectedPoints[0]
@@ -628,26 +629,26 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'fillet' && stage === 'awaitRadius') {
         if (!Number.isFinite(value) || value < 0) {
-          return continueMessage('圆角半径必须是非负数')
+          return continueMessage(t("cad.session.corner-radius-must-be-non-negative"))
         }
         params.filletRadius = value
         stage = firstLineId === null ? 'pickFirst' : 'pickSecond'
-        return continueMessage(`圆角半径已设为 ${value}`)
+        return continueMessage(t("cad.session.corner-radius-set-to-p0", { p0: String(value) }))
       }
       if (toolId === 'chamfer' && stage === 'awaitDistance') {
         if (!Number.isFinite(value) || value < 0) {
-          return continueMessage('倒角距离必须是非负数')
+          return continueMessage(t("cad.session.the-chamfer-distance-must-be-non-negative"))
         }
         params.chamferDistance = value
         stage = firstLineId === null ? 'pickFirst' : 'pickSecond'
-        return continueMessage(`倒角距离已设为 ${value}`)
+        return continueMessage(t("cad.session.the-chamfer-distance-has-been-set-to-p0", { p0: String(value) }))
       }
       if (toolId === 'divide') {
         if (stage === 'pickEntity') {
           const n = Math.round(value)
-          if (!Number.isFinite(n) || n < 2) return continueMessage('分段数须 ≥ 2')
+          if (!Number.isFinite(n) || n < 2) return continueMessage(t("cad.session.the-number-of-segments-must-be-2"))
           params.divideSegments = n
-          return continueMessage(`分段数已设为 ${n}，请选择要等分的对象`)
+          return continueMessage(t("cad.session.the-number-of-segments-has-been-set-to-p0-please", { p0: String(n) }))
         }
         if (stage === 'awaitSegments') {
           const res = applyDivide(targetId, value)
@@ -657,9 +658,9 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'measure') {
         if (stage === 'pickEntity') {
-          if (!Number.isFinite(value) || value <= 0) return continueMessage('定距长度须 > 0')
+          if (!Number.isFinite(value) || value <= 0) return continueMessage(t("cad.session.the-distance-length-must-be-0"))
           params.measureDistance = value
-          return continueMessage(`定距长度已设为 ${value}，请选择对象`)
+          return continueMessage(t("cad.session.gap-length-is-set-to-p0-please-select-object", { p0: String(value) }))
         }
         if (stage === 'awaitDistance') {
           const res = applyMeasure(targetId, value)
@@ -669,13 +670,13 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'offset' && stage === 'awaitDistance') {
         if (!Number.isFinite(value) || value <= 0) {
-          return continueMessage('偏移距离必须大于 0')
+          return continueMessage(t("cad.session.offset-distance-must-be-greater-than-0"))
         }
         offsetDistance = value
         throughMode = false
         context.onOffsetDistance?.(value)
         stage = 'pickEntity'
-        return continueMessage(`偏移距离已设为 ${value}，请选择要偏移的对象`)
+        return continueMessage(t("cad.session.offset-distance-set-to-p0-please-select-objects", { p0: String(value) }))
       }
       return null
     },
@@ -686,9 +687,9 @@ export function createModifySession(toolId, context) {
         if (hit !== null) {
           if (editor.selection.has(hit)) editor.removeSelection([hit])
           else editor.select(hit, true)
-          return continueMessage(`已选 ${selectedCount()} 个对象（Enter 确认继续）`)
+          return continueMessage(t("cad.session.p0-objects-selected-enter-to-confirm-to-continue", { p0: String(selectedCount()) }))
         }
-        return continueMessage('未点中图元（可框选或点中图元后按 Enter）')
+        return continueMessage(t("cad.session.the-entity-is-not-clicked-you-can-select-it-with"))
       }
 
       if (stage === 'basePoint') {
@@ -728,7 +729,7 @@ export function createModifySession(toolId, context) {
       if (stage === 'arrayCenter') {
         collectedPoints.push([x, y])
         stage = 'arrayCount'
-        return continueMessage(`已指定中心，请输入项目数 <当前 ${params.polarCount}>`)
+        return continueMessage(t("cad.session.center-specified-please-enter-the-number-of-item", { p0: String(params.polarCount) }))
       }
       if (stage === 'count') {
         done = true
@@ -737,14 +738,14 @@ export function createModifySession(toolId, context) {
 
       if (toolId === 'fillet' || toolId === 'chamfer') {
         const id = editor.hitTest(x, y, hitTolerance())
-        if (id === null) return continueMessage('请点击一条线段')
+        if (id === null) return continueMessage(t("cad.session.click-a-line"))
         if (stage === 'pickFirst') {
           firstLineId = id
           stage = 'pickSecond'
-          return continueMessage('已选第一条线，请选第二条线')
+          return continueMessage(t("cad.session.the-first-line-has-been-selected-please-select-t"))
         }
         if (stage === 'pickSecond') {
-          if (firstLineId === id) return continueMessage('不能选同一条线')
+          if (firstLineId === id) return continueMessage(t("cad.commands.cannot-select-the-same-line-twice"))
           const first = firstLineId
           firstLineId = null
           stage = 'pickFirst'
@@ -752,13 +753,13 @@ export function createModifySession(toolId, context) {
           if (toolId === 'fillet') {
             const res = editor.fillet(first, id, params.filletRadius)
             return finishMessage(
-              res.changed ? `已圆角（R=${params.filletRadius}）` : res.reason,
+              res.changed ? t("cad.commands.corners-rounded-r-p0", { p0: String(params.filletRadius) }) : res.reason,
               res.changed,
             )
           }
           const res = editor.chamfer(first, id, params.chamferDistance)
           return finishMessage(
-            res.changed ? `已倒角（${params.chamferDistance}）` : res.reason,
+            res.changed ? t("cad.commands.beveled-p0", { p0: String(params.chamferDistance) }) : res.reason,
             res.changed,
           )
         }
@@ -766,34 +767,34 @@ export function createModifySession(toolId, context) {
 
       if (toolId === 'divide' && stage === 'pickEntity') {
         const id = editor.hitTest(x, y, hitTolerance())
-        if (id === null) return continueMessage('请点击要定数等分的图元')
+        if (id === null) return continueMessage(t("cad.session.please-click-on-the-entity-you-want-to-determine"))
         targetId = id
         stage = 'awaitSegments'
-        return continueMessage(`请输入等分段数 <当前 ${params.divideSegments}>`)
+        return continueMessage(t("cad.session.please-enter-the-number-of-equal-segments-curren", { p0: String(params.divideSegments) }))
       }
 
       if (toolId === 'measure' && stage === 'pickEntity') {
         const id = editor.hitTest(x, y, hitTolerance())
-        if (id === null) return continueMessage('请点击要定距等分的图元')
+        if (id === null) return continueMessage(t("cad.session.please-click-on-the-entity-you-want-to-divide-in"))
         targetId = id
         stage = 'awaitDistance'
-        return continueMessage(`请输入定距长度 <当前 ${params.measureDistance}>`)
+        return continueMessage(t("cad.session.please-enter-the-distance-length-current-p0", { p0: String(params.measureDistance) }))
       }
 
       if (toolId === 'offset') {
         if (stage === 'pickEntity') {
           const id = editor.hitTest(x, y, hitTolerance())
-          if (id === null) return continueMessage('请点击要偏移的图元')
+          if (id === null) return continueMessage(t("cad.commands.please-click-on-the-entity-you-want-to-offset"))
           targetId = id
           stage = 'pickSide'
-          return continueMessage(throughMode ? '请指定通过点' : '请点击偏移一侧')
+          return continueMessage(throughMode ? t("cad.session.specify-through-point") : t("cad.session.click-the-side-to-offset"))
         }
         if (stage === 'pickSide') {
           const source = editor.entities.find((entity) => entity.id === targetId)
           if (source === undefined) {
             stage = 'pickEntity'
             targetId = null
-            return continueMessage('原图元不存在，请重新选择')
+            return continueMessage(t("cad.session.the-original-image-entity-does-not-exist-please"))
           }
           const dist = throughMode
             ? offsetDistanceToPoint(source, { x, y })
@@ -805,25 +806,25 @@ export function createModifySession(toolId, context) {
           stage = 'pickEntity'
           targetId = null
           if (finishedId === null) {
-            return continueMessage('该图元不支持此距离/方向的偏移，请重选图元')
+            return continueMessage(t("cad.session.this-entity-does-not-support-offset-in-this-dist"))
           }
           return {
             done: false,
             changed: true,
             message: throughMode
-              ? `已按通过点偏移（距离 ${dist.toFixed(1)}）`
-              : `已偏移（距离 ${dist}），继续选图元或 Enter 结束`,
+              ? t("cad.session.pressed-through-point-offset-distance-p0", { p0: String(dist.toFixed(1)) })
+              : t("cad.session.offset-distance-p0-continue-to-select-entities-o", { p0: String(dist) }),
           }
         }
       }
 
-      return continueMessage('请按当前提示完成输入')
+      return continueMessage(t("cad.session.please-complete-the-input-according-to-the-curre"))
     },
 
     finish() {
       if (stage === 'select') {
         if (selectedCount() === 0) {
-          return continueMessage('尚未选中任何对象：请点选或框选后按 Enter')
+          return continueMessage(t("cad.session.no-object-has-been-selected-please-click-or-sele"))
         }
         if (toolId === 'erase' || toolId === 'explode') {
           const res = toolId === 'erase' ? applyErase() : applyExplode()
@@ -831,7 +832,7 @@ export function createModifySession(toolId, context) {
           return res
         }
         stage = firstActiveStage()
-        return continueMessage(`已选中 ${selectedCount()} 个对象`)
+        return continueMessage(t("cad.session.p0-objects-selected", { p0: String(selectedCount()) }))
       }
       if (stage === 'apply' && (toolId === 'erase' || toolId === 'explode')) {
         const res = toolId === 'erase' ? applyErase() : applyExplode()
@@ -842,53 +843,53 @@ export function createModifySession(toolId, context) {
         if (stage === 'arrayType') {
           arrayType = 'rectangular'
           stage = 'arrayRows'
-          return continueMessage(`使用矩形阵列，请输入行数 <当前 ${params.arrayRows}>`)
+          return continueMessage(t("cad.session.using-a-rectangular-array-please-enter-the-numbe", { p0: String(params.arrayRows) }))
         }
         if (stage === 'arrayRows') {
           if (!validPositiveInteger(params.arrayRows)) {
-            return continueMessage('行数必须是大于等于 1 的整数')
+            return continueMessage(t("cad.session.the-number-of-rows-must-be-an-integer-greater-th"))
           }
           stage = 'arrayCols'
-          return continueMessage(`行数保持 ${params.arrayRows}，请输入列数 <当前 ${params.arrayCols}>`)
+          return continueMessage(t("cad.session.the-number-of-rows-remains-p0-please-enter-the-n", { p0: String(params.arrayRows), p1: String(params.arrayCols) }))
         }
         if (stage === 'arrayCols') {
           if (!validPositiveInteger(params.arrayCols)) {
-            return continueMessage('列数必须是大于等于 1 的整数')
+            return continueMessage(t("cad.session.the-number-of-columns-must-be-an-integer-greater"))
           }
           if (params.arrayRows === 1 && params.arrayCols === 1) {
-            return continueMessage('行数和列数不能同时为 1')
+            return continueMessage(t("cad.session.the-number-of-rows-and-columns-cannot-be-1-at-th"))
           }
           stage = 'arrayColStep'
-          return continueMessage(`列数保持 ${params.arrayCols}，请输入列间距 <当前 ${params.arrayStepX}>`)
+          return continueMessage(t("cad.session.the-number-of-columns-remains-p0-please-enter-th", { p0: String(params.arrayCols), p1: String(params.arrayStepX) }))
         }
         if (stage === 'arrayColStep') {
           if (!validPositiveNumber(params.arrayStepX)) {
-            return continueMessage('列间距必须大于 0')
+            return continueMessage(t("cad.session.column-spacing-must-be-greater-than-0"))
           }
           stage = 'arrayRowStep'
-          return continueMessage(`列间距保持 ${params.arrayStepX}，请输入行间距 <当前 ${params.arrayStepY}>`)
+          return continueMessage(t("cad.session.column-spacing-remains-p0-please-enter-row-spaci", { p0: String(params.arrayStepX), p1: String(params.arrayStepY) }))
         }
         if (stage === 'arrayRowStep') {
           if (!validPositiveNumber(params.arrayStepY)) {
-            return continueMessage('行间距必须大于 0')
+            return continueMessage(t("cad.session.line-spacing-must-be-greater-than-0"))
           }
           const res = applyArrayRect()
           if (res.done) done = true
           return res
         }
         if (stage === 'arrayCenter') {
-          return continueMessage('请指定环形阵列中心点（点击或输入 x,y）')
+          return continueMessage(t("cad.session.please-specify-the-center-point-of-the-circular"))
         }
         if (stage === 'arrayCount') {
           if (!Number.isInteger(params.polarCount) || params.polarCount < 2) {
-            return continueMessage('项目数必须是大于等于 2 的整数')
+            return continueMessage(t("cad.session.the-number-of-items-must-be-an-integer-greater-t-2"))
           }
           stage = 'arrayAngle'
-          return continueMessage(`项目数保持 ${params.polarCount}，请输入总张角 <当前 ${params.polarAngle}>`)
+          return continueMessage(t("cad.session.the-number-of-items-remains-p0-please-enter-the", { p0: String(params.polarCount), p1: String(params.polarAngle) }))
         }
         if (stage === 'arrayAngle') {
           if (!validPolarAngle(params.polarAngle)) {
-            return continueMessage('总张角必须是 -360 ~ 360 之间的非零数值')
+            return continueMessage(t("cad.session.the-total-opening-angle-must-be-a-non-zero-value"))
           }
           const center = collectedPoints[0]
           const res = applyArrayPolar(center[0], center[1], params.polarCount)
@@ -901,10 +902,10 @@ export function createModifySession(toolId, context) {
         return applyScaleFactor(collectedPoints[0][0], collectedPoints[0][1], params.scaleFactor)
       }
       if (toolId === 'scale' && stage === 'referenceLength') {
-        return continueMessage('请输入参照长度（大于 0）')
+        return continueMessage(t("cad.session.please-enter-a-reference-length-greater-than-0"))
       }
       if (toolId === 'scale' && stage === 'newLength') {
-        return continueMessage('请输入新长度（大于 0）')
+        return continueMessage(t("cad.session.please-enter-a-new-length-greater-than-0"))
       }
       if (toolId === 'arrayPolar' && stage === 'count') {
         done = true
@@ -920,17 +921,17 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'offset' && stage === 'awaitDistance') {
         stage = 'pickEntity'
-        return continueMessage(`使用偏移距离 ${offsetDistance}，请选择要偏移的对象`)
+        return continueMessage(t("cad.session.using-offset-distance-p0-select-the-object-to-of", { p0: String(offsetDistance) }))
       }
       if (toolId === 'offset' && (stage === 'pickEntity' || stage === 'pickSide')) {
         done = true
-        return finishMessage('已结束偏移', false)
+        return finishMessage(t("cad.session.offset-ended"), false)
       }
       if ((toolId === 'fillet' && stage === 'awaitRadius') || (toolId === 'chamfer' && stage === 'awaitDistance')) {
         stage = firstLineId === null ? 'pickFirst' : 'pickSecond'
-        return continueMessage('沿用当前参数，请选择对象')
+        return continueMessage(t("cad.session.inherit-current-parameters-please-select-object"))
       }
-      return finishMessage('已取消当前操作', false)
+      return finishMessage(t("cad.session.current-operation-cancelled"), false)
     },
 
     preview(cursorX, cursorY) {

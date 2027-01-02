@@ -35,6 +35,7 @@ import {
   clearLastWorkspace,
   createWorkspaceOpener,
   describeWorkbenchStatus,
+  projectDocumentOfState,
   readLastWorkspace,
   readWorkbenchState,
   rememberLastWorkspace,
@@ -1061,4 +1062,49 @@ test('上次工作区：没有任何来源时保持现有默认（列表第一�
   assert.equal(decision.prefetched, null)
   assert.equal(decision.failure, null)
   assert.equal(readLastWorkspace(storage), null)
+})
+
+test('工作区打开文案：英文 locale 下错误/问题摘要/进行中识别都走英文', async () => {
+  setLocale('en-US')
+  try {
+    assert.equal(
+      readWorkbenchState(undefined).documentError,
+      'The host provided no struct workbench data source',
+    )
+    const badState = projectDocumentOfState(null)
+    assert.ok('error' in badState)
+    assert.match(badState.error, /The response from \/api\/state is not a JSON object/u)
+    const issues = summarizeIssues(
+      [
+        { code: 'first', message: 'one' },
+        { code: 'second', message: 'two' },
+        { code: 'third', message: 'three' },
+        { code: 'fourth', message: 'four' },
+      ],
+      3,
+    )
+    assert.match(issues, /first: one; second: two; third: three; 1 more/u)
+    assert.equal(
+      selectStatusText('Solving…', 'Edit only · Derived default/v31'),
+      'Solving…',
+      '英文的进行时提示也必须压过工作台状态',
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
+  const badStateZh = projectDocumentOfState(null)
+  assert.ok('error' in badStateZh)
+  assert.match(badStateZh.error, /的响应不是 JSON 对象/u)
+  assert.match(
+    summarizeIssues(
+      [
+        { code: 'a' },
+        { code: 'b' },
+        { code: 'c' },
+        { code: 'd' },
+      ],
+      3,
+    ),
+    /另有 1 条/u,
+  )
 })

@@ -41,6 +41,7 @@
  *   不静默吞掉。
  */
 
+import { t } from './i18n.js'
 import {
   BUILDING_USE_TYPES,
   DEFAULT_BUILDING_USE_TYPE,
@@ -57,6 +58,26 @@ export const MASS_PANEL_ID = 'bio-plugin-arch-mass.panel'
 /** 默认层高（mm）：新增层/第一次打底用。 */
 export const DEFAULT_LEVEL_HEIGHT = 3000
 
+/**
+ * 业态标签：文档里存的是固定中文数据值，界面按当前语言显示；
+ * 未识别的值原样显示，避免把用户自定义值翻译坏。
+ */
+const USE_TYPE_LABEL_KEYS = Object.freeze({
+  '住宅': 'archmass.use-type.residential',
+  '办公': 'archmass.use-type.office',
+  '商业': 'archmass.use-type.commercial',
+  '酒店': 'archmass.use-type.hotel',
+  '配套': 'archmass.use-type.ancillary',
+  '架空': 'archmass.use-type.open-ground',
+  '地下': 'archmass.use-type.basement',
+  '未分类': 'archmass.use-type.uncategorized',
+})
+
+export function useTypeLabel(value) {
+  const key = typeof value === 'string' ? USE_TYPE_LABEL_KEYS[value] : undefined
+  return key === undefined ? String(value ?? '') : t(key)
+}
+
 function createElement(doc, tagName, className, text) {
   const element = doc.createElement(tagName)
   if (className !== undefined) element.className = className
@@ -69,7 +90,7 @@ export function parseNumberInput(input) {
   const text = String(input?.value ?? '').trim()
   if (text === '') return { ok: true, value: undefined }
   const value = Number(text)
-  if (!Number.isFinite(value)) return { ok: false, reason: `「${text}」不是有效数字` }
+  if (!Number.isFinite(value)) return { ok: false, reason: t('archmass.0-is-not-a-valid-number', { 0: text }) }
   return { ok: true, value }
 }
 
@@ -141,18 +162,18 @@ export function appendLevel(levels) {
 export function createMassPanel(options) {
   const store = options?.store
   if (store === null || typeof store !== 'object' || typeof store.get !== 'function') {
-    throw new TypeError('createMassPanel 需要 document store 实例。')
+    throw new TypeError(t('archmass.createmasspanel-needs-a-document-store-instance'))
   }
   const state = options.state
   if (state === null || typeof state !== 'object' || typeof state.get !== 'function') {
-    throw new TypeError('createMassPanel 需要 mass-state 实例。')
+    throw new TypeError(t('archmass.createmasspanel-needs-a-mass-state-instance'))
   }
   const viewport = options.viewport ?? null
   const notify = typeof options.notify === 'function' ? options.notify : null
 
   return {
     id: MASS_PANEL_ID,
-    title: '体块',
+    title: t('archmass.massing'),
     slot: 'right',
     group: 'analysis',
     order: 29,
@@ -160,7 +181,7 @@ export function createMassPanel(options) {
       void panelContext
       const doc = container?.ownerDocument ?? globalThis.document
       if (doc === null || typeof doc?.createElement !== 'function') {
-        throw new TypeError('体块面板需要 DOM 容器（container.ownerDocument）。')
+        throw new TypeError(t('archmass.the-massing-panel-needs-a-dom-container'))
       }
       if (typeof options.injectStylesOnce === 'function') {
         options.injectStylesOnce(MASS_PANEL_ID, options.styles ?? MASS_STYLES)
@@ -189,14 +210,14 @@ export function createMassPanel(options) {
       /* ── 标高 ─────────────────────────────────────────────────── */
       const levelsSection = createElement(doc, 'section', 'bio-mass-section')
       levelsSection.dataset.section = 'levels'
-      levelsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '标高'))
+      levelsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', t('archmass.levels')))
       const levelsList = createElement(doc, 'ul', 'bio-mass-list')
       levelsList.dataset.role = 'mass-levels-list'
       levelsSection.append(levelsList)
       const levelNote = createElement(doc, 'p', 'bio-mass-note')
       levelNote.dataset.role = 'mass-levels-note'
       levelsSection.append(levelNote)
-      const levelAddButton = createElement(doc, 'button', 'bio-mass-button', '添加层')
+      const levelAddButton = createElement(doc, 'button', 'bio-mass-button', t('archmass.add-level'))
       levelAddButton.type = 'button'
       levelAddButton.dataset.role = 'mass-level-add'
       levelAddButton.disabled = false
@@ -206,10 +227,10 @@ export function createMassPanel(options) {
       /* ── 体块 ─────────────────────────────────────────────────── */
       const buildingsSection = createElement(doc, 'section', 'bio-mass-section')
       buildingsSection.dataset.section = 'buildings'
-      buildingsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '体块标注'))
+      buildingsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', t('archmass.mass-annotation')))
 
       const buildingRow = createElement(doc, 'div', 'bio-mass-row')
-      buildingRow.append(createElement(doc, 'label', 'bio-mass-label', '体块'))
+      buildingRow.append(createElement(doc, 'label', 'bio-mass-label', t('archmass.massing')))
       const buildingSelect = createElement(doc, 'select', 'bio-mass-select')
       buildingSelect.dataset.role = 'mass-building-select'
       buildingRow.append(buildingSelect)
@@ -220,13 +241,13 @@ export function createMassPanel(options) {
       buildingsSection.append(buildingNote)
 
       const useTypeRow = createElement(doc, 'div', 'bio-mass-row')
-      useTypeRow.append(createElement(doc, 'label', 'bio-mass-label', '业态'))
+      useTypeRow.append(createElement(doc, 'label', 'bio-mass-label', t('archmass.use-type')))
       const useTypeSelect = createElement(doc, 'select', 'bio-mass-select')
       useTypeSelect.dataset.role = 'mass-building-usetype'
       for (const useType of BUILDING_USE_TYPES) {
         const option = doc.createElement('option')
         option.value = useType
-        option.textContent = useType
+        option.textContent = useTypeLabel(useType)
         useTypeSelect.append(option)
       }
       useTypeRow.append(useTypeSelect)
@@ -236,19 +257,19 @@ export function createMassPanel(options) {
       const countedInput = createElement(doc, 'input')
       countedInput.type = 'checkbox'
       countedInput.dataset.role = 'mass-building-counted'
-      const countedLabel = createElement(doc, 'label', 'bio-mass-label', '计容')
+      const countedLabel = createElement(doc, 'label', 'bio-mass-label', t('archmass.counted'))
       countedRow.append(countedInput, countedLabel)
       buildingsSection.append(countedRow)
 
       const wwrRow = createElement(doc, 'div', 'bio-mass-row')
-      wwrRow.append(createElement(doc, 'label', 'bio-mass-label', '窗墙比'))
+      wwrRow.append(createElement(doc, 'label', 'bio-mass-label', t('archmass.window-to-wall-ratio')))
       const wwrInput = createElement(doc, 'input', 'bio-mass-input')
       wwrInput.type = 'number'
       wwrInput.dataset.role = 'mass-building-wwr'
       wwrInput.setAttribute('step', '0.05')
       wwrInput.setAttribute('min', '0')
       wwrInput.setAttribute('max', '1')
-      wwrInput.title = '0–1；留空 = 不写窗墙比（M1 只存不联动分析）'
+      wwrInput.title = t('archmass.0-1-leave-blank-to-omit-the-ratio-m1-stores-it')
       wwrRow.append(wwrInput)
       buildingsSection.append(wwrRow)
 
@@ -256,7 +277,7 @@ export function createMassPanel(options) {
       const enableLevelsInput = createElement(doc, 'input')
       enableLevelsInput.type = 'checkbox'
       enableLevelsInput.dataset.role = 'mass-building-enable-levels'
-      const enableLevelsLabel = createElement(doc, 'label', 'bio-mass-label', '参与逐层切片')
+      const enableLevelsLabel = createElement(doc, 'label', 'bio-mass-label', t('archmass.participate-in-storey-slicing'))
       enableLevelsRow.append(enableLevelsInput, enableLevelsLabel)
       buildingsSection.append(enableLevelsRow)
       root.append(buildingsSection)
@@ -264,7 +285,7 @@ export function createMassPanel(options) {
       /* ── 立面 / 窗墙比（M2） ──────────────────────────────────── */
       const facadeSection = createElement(doc, 'section', 'bio-mass-section')
       facadeSection.dataset.section = 'facades'
-      facadeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '立面 / 窗墙比'))
+      facadeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', t('archmass.facades-window-to-wall-ratio')))
 
       const facadeNote = createElement(doc, 'p', 'bio-mass-note')
       facadeNote.dataset.role = 'mass-facade-note'
@@ -272,11 +293,11 @@ export function createMassPanel(options) {
 
       /** 当前选中体块的整栋 wwr（已有控件）之外，再来四个朝向输入。 */
       const wwrByOrientationInputs = {}
-      const orientationLabels = { north: '北', east: '东', south: '南', west: '西' }
+      const orientationLabels = { north: t('archmass.north'), east: t('archmass.east'), south: t('archmass.south'), west: t('archmass.west') }
       for (const orientation of WWR_ORIENTATIONS) {
         const row = createElement(doc, 'div', 'bio-mass-row')
         row.append(
-          createElement(doc, 'label', 'bio-mass-label', `${orientationLabels[orientation]}向窗墙比`),
+          createElement(doc, 'label', 'bio-mass-label', t('archmass.0-window-to-wall-ratio', { 0: orientationLabels[orientation] })),
         )
         const input = createElement(doc, 'input', 'bio-mass-input')
         input.type = 'number'
@@ -284,7 +305,7 @@ export function createMassPanel(options) {
         input.setAttribute('step', '0.05')
         input.setAttribute('min', '0')
         input.setAttribute('max', '1')
-        input.title = `${orientationLabels[orientation]}向窗墙比（0–1）；留空 = 不单独设置该朝向`
+        input.title = t('archmass.0-window-to-wall-ratio-0-1-leave-blank-to-leave', { 0: orientationLabels[orientation] })
         row.append(input)
         facadeSection.append(row)
         wwrByOrientationInputs[orientation] = input
@@ -294,7 +315,7 @@ export function createMassPanel(options) {
       facadeList.dataset.role = 'mass-facade-list'
       facadeSection.append(facadeList)
 
-      const facadeAddButton = createElement(doc, 'button', 'bio-mass-button', '添加立面段')
+      const facadeAddButton = createElement(doc, 'button', 'bio-mass-button', t('archmass.add-facade-segment'))
       facadeAddButton.type = 'button'
       facadeAddButton.dataset.role = 'mass-facade-add'
       facadeSection.append(facadeAddButton)
@@ -303,24 +324,24 @@ export function createMassPanel(options) {
       /* ── 体形系数（M2） ──────────────────────────────────────── */
       const shapeSection = createElement(doc, 'section', 'bio-mass-section')
       shapeSection.dataset.section = 'shape'
-      shapeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '体形系数'))
+      shapeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', t('archmass.shape-coefficient')))
       const shapeText = createElement(doc, 'p', 'bio-mass-shape')
       shapeText.dataset.role = 'mass-shape-coefficient'
       shapeSection.append(shapeText)
       const shapeNote = createElement(doc, 'p', 'bio-mass-note')
       shapeNote.dataset.role = 'mass-shape-note'
       shapeNote.textContent =
-        '口径：体形系数 = 外表面积 / 体积（1/m）；只对闭合、外向绕序的体块有效，未闭合明确失败。'
+        t('archmass.basis-shape-coefficient-exterior-surface-area')
       shapeSection.append(shapeNote)
       root.append(shapeSection)
 
       /* ── 轴网 ─────────────────────────────────────────────────── */
       const gridsSection = createElement(doc, 'section', 'bio-mass-section')
       gridsSection.dataset.section = 'grids'
-      gridsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '轴网'))
+      gridsSection.append(createElement(doc, 'h3', 'bio-mass-section-title', t('archmass.grids')))
 
       const gridXRow = createElement(doc, 'div', 'bio-mass-row')
-      gridXRow.append(createElement(doc, 'label', 'bio-mass-label', 'X 轴线（mm）'))
+      gridXRow.append(createElement(doc, 'label', 'bio-mass-label', t('archmass.x-grid-lines-mm')))
       const gridsXInput = createElement(doc, 'input', 'bio-mass-input')
       gridsXInput.type = 'text'
       gridsXInput.dataset.role = 'mass-grids-x'
@@ -329,7 +350,7 @@ export function createMassPanel(options) {
       gridsSection.append(gridXRow)
 
       const gridYRow = createElement(doc, 'div', 'bio-mass-row')
-      gridYRow.append(createElement(doc, 'label', 'bio-mass-label', 'Y 轴线（mm）'))
+      gridYRow.append(createElement(doc, 'label', 'bio-mass-label', t('archmass.y-grid-lines-mm')))
       const gridsYInput = createElement(doc, 'input', 'bio-mass-input')
       gridsYInput.type = 'text'
       gridsYInput.dataset.role = 'mass-grids-y'
@@ -341,7 +362,7 @@ export function createMassPanel(options) {
       gridNote.dataset.role = 'mass-grids-note'
       gridsSection.append(gridNote)
 
-      const gridsApplyButton = createElement(doc, 'button', 'bio-mass-button', '应用轴网')
+      const gridsApplyButton = createElement(doc, 'button', 'bio-mass-button', t('archmass.apply-grids'))
       gridsApplyButton.type = 'button'
       gridsApplyButton.dataset.role = 'mass-grids-apply'
       gridsSection.append(gridsApplyButton)
@@ -384,13 +405,13 @@ export function createMassPanel(options) {
         if (viewport === null) {
           viewportWarning.hidden = false
           viewportWarning.textContent =
-            '三维视口未就绪（没有 api.viewport）：读不到场景体块，体块控件不可用；' +
-            '标高与轴网仍可编辑并写回文档。'
+            t('archmass.3d-viewport-not-ready-no-api-viewport-scene') +
+            t('archmass.levels-and-grids-can-still-be-edited-and')
           return
         }
         if (viewport.attached === false) {
           viewportWarning.hidden = false
-          viewportWarning.textContent = '三维视口尚未附着宿主：场景体块列表要等视口就绪后才出现。'
+          viewportWarning.textContent = t('archmass.the-3d-viewport-is-not-attached-yet-the-scene')
           return
         }
         viewportWarning.hidden = true
@@ -411,10 +432,10 @@ export function createMassPanel(options) {
       function syncActiveSection(snapshot) {
         if (snapshot.activeSection === syncedSection) return
         syncedSection = snapshot.activeSection
-        const labels = { levels: '标高', buildings: '体块标注', grids: '轴网' }
+        const labels = { levels: t('archmass.levels'), buildings: t('archmass.mass-annotation'), grids: t('archmass.grids') }
         const label = labels[snapshot.activeSection]
         sectionHint.hidden = label === undefined
-        sectionHint.textContent = label === undefined ? '' : `当前命令目标：${label}`
+        sectionHint.textContent = label === undefined ? '' : t('archmass.current-command-target-0', { 0: label })
         const target = sectionElements.get(snapshot.activeSection)
         if (target !== undefined && typeof target.scrollIntoView === 'function') {
           target.scrollIntoView({ block: 'nearest' })
@@ -456,22 +477,22 @@ export function createMassPanel(options) {
           item.dataset.role = 'mass-level-item'
           item.dataset.levelId = level.id
           const name = createElement(doc, 'span', 'bio-mass-level-name', `${level.name}（${level.id}）`)
-          name.title = `底标高 ${level.elevation} mm · 层高 ${level.height} mm`
+          name.title = t('archmass.base-elevation-0-mm-storey-height-1-mm', { 0: level.elevation, 1: level.height })
           const elevationInput = createElement(doc, 'input', 'bio-mass-input')
           elevationInput.type = 'number'
           elevationInput.dataset.role = 'mass-level-elevation'
           elevationInput.dataset.levelId = level.id
           elevationInput.setAttribute('step', '100')
-          elevationInput.title = '层底标高（mm，可为负）'
+          elevationInput.title = t('archmass.level-base-elevation-mm-may-be-negative')
           elevationInput.value = String(level.elevation)
           const heightInput = createElement(doc, 'input', 'bio-mass-input')
           heightInput.type = 'number'
           heightInput.dataset.role = 'mass-level-height'
           heightInput.dataset.levelId = level.id
           heightInput.setAttribute('step', '100')
-          heightInput.title = '层高（mm，必须 > 0）'
+          heightInput.title = t('archmass.storey-height-mm-must-be-0')
           heightInput.value = String(level.height)
-          const removeButton = createElement(doc, 'button', 'bio-mass-button', '删除')
+          const removeButton = createElement(doc, 'button', 'bio-mass-button', t('archmass.delete'))
           removeButton.type = 'button'
           removeButton.dataset.role = 'mass-level-remove'
           removeButton.dataset.levelId = level.id
@@ -487,8 +508,8 @@ export function createMassPanel(options) {
         }
         levelNote.textContent =
           levels.length === 0
-            ? '文档还没有标高表：点「添加层」创建（保存后写入文档，一条 undo）。'
-            : `${levels.length} 层，底标高/层高单位 mm；改完即保存（一次写 = 一条 undo）。`
+            ? t('archmass.the-document-has-no-level-table-click-add-level')
+            : t('archmass.0-levels-base-elevation-and-storey-height-are', { 0: levels.length })
       }
 
       function renderGrids(documentSnapshot) {
@@ -500,12 +521,12 @@ export function createMassPanel(options) {
         const labels = grids?.labels
         const labelText =
           labels !== undefined && (labels.x !== undefined || labels.y !== undefined)
-            ? `；轴号 X ${labels.x ?? '—'} / Y ${labels.y ?? '—'}`
+            ? t('archmass.grid-labels-x-0-y-1', { 0: labels.x ?? '—', 1: labels.y ?? '—' })
             : ''
         gridNote.textContent =
           xCount + yCount === 0
-            ? '还没有轴线：输入 X / Y 坐标（逗号或空格分隔）后点「应用轴网」。'
-            : `X ${xCount} 条 / Y ${yCount} 条轴线${labelText}；视口里按场景包围盒截断绘制。`
+            ? t('archmass.no-grid-lines-yet-enter-x-y-coordinates-comma')
+            : t('archmass.0-x-1-y-grid-lines-2-drawn-clipped-to-the-scene', { 0: xCount, 1: yCount, 2: labelText })
       }
 
       function renderBuildings(documentSnapshot) {
@@ -521,7 +542,7 @@ export function createMassPanel(options) {
         const placeholder = doc.createElement('option')
         placeholder.value = ''
         placeholder.textContent =
-          bodies.length === 0 ? '（场景没有体块）' : '（选择一个体块）'
+          bodies.length === 0 ? t('archmass.no-bodies-in-the-scene') : t('archmass.choose-a-body')
         buildingSelect.append(placeholder)
         for (const bodyId of bodies) {
           const option = doc.createElement('option')
@@ -529,8 +550,8 @@ export function createMassPanel(options) {
           const spec = specs?.[bodyId]
           option.textContent =
             spec !== undefined
-              ? `${bodyId} · ${spec.useType ?? DEFAULT_BUILDING_USE_TYPE}`
-              : `${bodyId} · 未标注`
+              ? `${bodyId} · ${useTypeLabel(spec.useType ?? DEFAULT_BUILDING_USE_TYPE)}`
+              : t('archmass.0-unannotated', { 0: bodyId })
           buildingSelect.append(option)
         }
 
@@ -547,19 +568,19 @@ export function createMassPanel(options) {
 
         if (viewport === null) {
           buildingNote.textContent =
-            '三维视口未就绪（没有 api.viewport.sceneMesh）：读不到场景体块，不能标注。'
+            t('archmass.3d-viewport-not-ready-no-api-viewport-scenemesh')
         } else if (snapshot.sceneBodiesNote !== null && snapshot.sceneBodiesNote !== undefined) {
           buildingNote.textContent = snapshot.sceneBodiesNote
         } else if (bodies.length === 0) {
-          buildingNote.textContent = '场景没有体块（sceneMesh 为空）：先在三维 CAD 里拉一个体块。'
+          buildingNote.textContent = t('archmass.the-scene-has-no-bodies-scenemesh-is-empty')
         } else if (selected === null) {
-          buildingNote.textContent = `场景有 ${bodies.length} 个体块：选一个后设置业态/计容/窗墙比。`
+          buildingNote.textContent = t('archmass.the-scene-has-0-bodies-choose-one-to-set-use', { 0: bodies.length })
         } else {
           const spec = specs?.[selected]
           buildingNote.textContent =
             spec === undefined
-              ? `体块 ${selected} 还没有标注：修改任意字段即写入文档。`
-              : `体块 ${selected} 已标注：修改任意字段即写入文档（一条 undo）。`
+              ? t('archmass.body-0-is-not-annotated-yet-changing-any-field', { 0: selected })
+              : t('archmass.body-0-is-annotated-changing-any-field-writes', { 0: selected })
         }
 
         const spec = selected === null ? undefined : specs?.[selected]
@@ -635,22 +656,22 @@ export function createMassPanel(options) {
 
       function readFacadeRow(controls) {
         const from = parseNumberInput(controls.from)
-        if (!from.ok) return { ok: false, reason: `底标高${from.reason}` }
+        if (!from.ok) return { ok: false, reason: t('archmass.base-elevation-0', { 0: from.reason }) }
         const to = parseNumberInput(controls.to)
-        if (!to.ok) return { ok: false, reason: `顶标高${to.reason}` }
+        if (!to.ok) return { ok: false, reason: t('archmass.top-elevation-0', { 0: to.reason }) }
         const wwr = parseNumberInput(controls.wwr)
-        if (!wwr.ok) return { ok: false, reason: `窗墙比${wwr.reason}` }
+        if (!wwr.ok) return { ok: false, reason: t('archmass.window-to-wall-ratio-0', { 0: wwr.reason }) }
         if (from.value === undefined || to.value === undefined) {
-          return { ok: false, reason: '立面分段的底标高 / 顶标高不能为空' }
+          return { ok: false, reason: t('archmass.a-facade-segment-s-base-and-top-elevations') }
         }
         if (!(from.value >= 0)) {
-          return { ok: false, reason: `底标高必须 ≥ 0（收到 ${from.value} mm）` }
+          return { ok: false, reason: t('archmass.base-elevation-must-be-0-got-0-mm', { 0: from.value }) }
         }
         if (!(to.value > from.value)) {
-          return { ok: false, reason: `顶标高必须大于底标高（收到 ${from.value} → ${to.value} mm）` }
+          return { ok: false, reason: t('archmass.top-elevation-must-be-greater-than-base', { 0: from.value, 1: to.value }) }
         }
         if (wwr.value === undefined || wwr.value < 0 || wwr.value > 1) {
-          return { ok: false, reason: `窗墙比必须在 0–1 内（收到 ${String(wwr.value)}）` }
+          return { ok: false, reason: t('archmass.window-to-wall-ratio-must-be-within-0-1-got-0', { 0: String(wwr.value) }) }
         }
         return {
           ok: true,
@@ -696,13 +717,13 @@ export function createMassPanel(options) {
           fromInput.type = 'number'
           fromInput.dataset.role = 'mass-facade-from'
           fromInput.setAttribute('step', '100')
-          fromInput.title = '立面分段底标高（mm，≥ 0）'
+          fromInput.title = t('archmass.facade-segment-base-elevation-mm-0')
           fromInput.value = String(facade.from)
           const toInput = createElement(doc, 'input', 'bio-mass-input')
           toInput.type = 'number'
           toInput.dataset.role = 'mass-facade-to'
           toInput.setAttribute('step', '100')
-          toInput.title = '立面分段顶标高（mm，> 底标高）'
+          toInput.title = t('archmass.facade-segment-top-elevation-mm-base-elevation')
           toInput.value = String(facade.to)
           const wwrInput = createElement(doc, 'input', 'bio-mass-input')
           wwrInput.type = 'number'
@@ -710,9 +731,9 @@ export function createMassPanel(options) {
           wwrInput.setAttribute('step', '0.05')
           wwrInput.setAttribute('min', '0')
           wwrInput.setAttribute('max', '1')
-          wwrInput.title = '该分段窗墙比（0–1）'
+          wwrInput.title = t('archmass.window-to-wall-ratio-for-this-segment-0-1')
           wwrInput.value = String(facade.wwr)
-          const removeButton = createElement(doc, 'button', 'bio-mass-button', '删除')
+          const removeButton = createElement(doc, 'button', 'bio-mass-button', t('archmass.delete'))
           removeButton.type = 'button'
           removeButton.dataset.role = 'mass-facade-remove'
           removeButton.dataset.index = String(index)
@@ -724,7 +745,7 @@ export function createMassPanel(options) {
               wwr: wwrInput,
             })
             if (!read.ok) {
-              reportError(`立面分段${read.reason}`)
+              reportError(t('archmass.facade-segment-0', { 0: read.reason }))
               rerenderFacades()
               return
             }
@@ -741,18 +762,18 @@ export function createMassPanel(options) {
 
         if (bodyId === null) {
           facadeNote.textContent =
-            '先在「体块标注」里选一个体块：可设整栋 / 按朝向窗墙比，或按标高区间增删立面分段。'
+            t('archmass.choose-a-body-in-mass-annotation-first-set-a')
         } else {
           const counts = WWR_ORIENTATIONS.filter((orientation) =>
             typeof byOrientation[orientation] === 'number',
           ).length
           const whole = typeof spec?.wwr === 'number' ? spec.wwr : null
           facadeNote.textContent =
-            `体块 ${bodyId}：整栋窗墙比 ${whole === null ? '未设置' : whole} · ` +
-            `按朝向 ${counts} 个 · 立面分段 ${facades.length} 段` +
+            t('archmass.body-0-whole-building-window-to-wall-ratio-1', { 0: bodyId, 1: whole === null ? t('archmass.not-set') : whole }) +
+            t('archmass.0-per-orientation-1-facade-segments', { 0: counts, 1: facades.length }) +
             (facades.length > 0
-              ? '；立面面积按法向分类（法向与朝向夹角 < 45°）计算，单位 mm 区间。'
-              : '；点「添加立面段」按体块高度补一段默认区间。')
+              ? t('archmass.facade-areas-are-classified-by-normal-angle')
+              : t('archmass.click-add-facade-segment-to-append-a-default'))
         }
       }
 
@@ -762,25 +783,23 @@ export function createMassPanel(options) {
         const bodies = Array.isArray(snapshot.sceneBodies) ? snapshot.sceneBodies : []
         if (viewport === null || typeof viewport.sceneMesh !== 'function') {
           shapeText.textContent =
-            '体形系数需要三维视口（api.viewport.sceneMesh）：当前读不到网格，不显示 0 值。'
+            t('archmass.the-shape-coefficient-needs-the-3d-viewport-api')
           return
         }
         if (bodies.length === 0) {
-          shapeText.textContent = '场景没有体块：没有可计算的体形系数。'
+          shapeText.textContent = t('archmass.the-scene-has-no-bodies-no-shape-coefficient-to')
           return
         }
         let meshSnapshot
         try {
           meshSnapshot = viewport.sceneMesh()
         } catch (error) {
-          shapeText.textContent = `读取场景网格失败：${
-            error instanceof Error ? error.message : String(error)
-          }`
+          shapeText.textContent = t('archmass.failed-to-read-the-scene-mesh-0', { 0: error instanceof Error ? error.message : String(error) })
           return
         }
         const meshes = Array.isArray(meshSnapshot?.meshes) ? meshSnapshot.meshes : []
         if (meshes.length === 0) {
-          shapeText.textContent = '视口没有网格（sceneMesh().meshes 为空）：不显示 0 值。'
+          shapeText.textContent = t('archmass.the-viewport-has-no-mesh-scenemesh-meshes-is')
           return
         }
         const scale = meshSnapshot?.lengthUnit === 'm' ? 1000 : 1
@@ -791,7 +810,7 @@ export function createMassPanel(options) {
             return id === bodyId
           })
           if (mesh === undefined) {
-            parts.push(`${bodyId}：场景里找不到这个体块的网格`)
+            parts.push(t('archmass.0-this-body-s-mesh-was-not-found-in-the-scene', { 0: bodyId }))
             continue
           }
           const positions = mesh.positions
@@ -803,21 +822,21 @@ export function createMassPanel(options) {
             indices === null ||
             indices === undefined
           ) {
-            parts.push(`${bodyId}：网格缺少 positions / indices`)
+            parts.push(t('archmass.0-the-mesh-is-missing-positions-indices', { 0: bodyId }))
             continue
           }
           const scaledPositions =
             scale === 1 ? positions : Float64Array.from(positions, (value) => Number(value) * scale)
           const result = shapeCoefficient({ positions: scaledPositions, indices })
           if (result.ok !== true) {
-            parts.push(`${bodyId}：不可用——${result.reason}`)
+            parts.push(t('archmass.0-unavailable-1', { 0: bodyId, 1: result.reason }))
             continue
           }
           parts.push(
             `${bodyId}：${formatRatio(result.coefficient)} 1/m` +
-              `（外表面积 ${formatArea(result.surfaceAreaM2)} m² / 体积 ${formatArea(
+              t('archmass.exterior-surface-0-m-volume-1-m', { 0: formatArea(result.surfaceAreaM2), 1: formatArea(
                 result.volumeM3,
-              )} m³）`,
+              ) }),
           )
         }
         shapeText.textContent = parts.join('；')
@@ -848,11 +867,11 @@ export function createMassPanel(options) {
         const bodyCount = Array.isArray(snapshot.sceneBodies) ? snapshot.sceneBodies.length : 0
         const parts = []
         if (documentSnapshot === null) {
-          parts.push('文档还没有体块语义（bio.arch-mass.doc.v1）：保存任意一项后创建。')
+          parts.push(t('archmass.the-document-has-no-massing-semantics-bio-arch'))
         } else {
           parts.push(
-            `标高 ${levelCount} 层 · 已标注单体 ${buildingCount} 个 · ` +
-              `轴网 X ${xCount} / Y ${yCount} · 场景体块 ${bodyCount} 个`,
+            t('archmass.0-levels-1-annotated-buildings', { 0: levelCount, 1: buildingCount }) +
+              t('archmass.grids-x-0-y-1-2-scene-bodies', { 0: xCount, 1: yCount, 2: bodyCount }),
           )
         }
         if (typeof snapshot.overlayNote === 'string' && snapshot.overlayNote !== '') {
@@ -902,7 +921,7 @@ export function createMassPanel(options) {
           state.set({
             sceneBodies: [],
             sceneBodiesNote:
-              '三维视口未就绪（没有 api.viewport.sceneMesh）：读不到场景体块，不能标注。',
+              t('archmass.3d-viewport-not-ready-no-api-viewport-scenemesh'),
           })
           return
         }
@@ -912,16 +931,14 @@ export function createMassPanel(options) {
         } catch (error) {
           state.set({
             sceneBodies: [],
-            sceneBodiesNote: `读取场景网格失败：${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            sceneBodiesNote: t('archmass.failed-to-read-the-scene-mesh-0', { 0: error instanceof Error ? error.message : String(error) }),
           })
           return
         }
         if (snapshot === null || snapshot === undefined) {
           state.set({
             sceneBodies: [],
-            sceneBodiesNote: '视口还没有网格快照（宿主尚未附着或场景未加载）：读不到体块。',
+            sceneBodiesNote: t('archmass.the-viewport-has-no-mesh-snapshot-yet-host-not'),
           })
           return
         }
@@ -929,14 +946,14 @@ export function createMassPanel(options) {
         state.set({
           sceneBodies: bodies,
           sceneBodiesNote:
-            bodies.length === 0 ? '场景没有体块（sceneMesh().meshes 为空）。' : null,
+            bodies.length === 0 ? t('archmass.the-scene-has-no-bodies-scenemesh-meshes-is') : null,
         })
       }
 
       async function reload() {
         const result = await store.readDocStore()
         if (!result.ok) {
-          reportError(result.message ?? result.reason ?? '重新读取文档失败')
+          reportError(result.message ?? result.reason ?? t('archmass.failed-to-reload-the-document'))
         }
       }
 
@@ -953,7 +970,7 @@ export function createMassPanel(options) {
             busy: false,
             status: {
               kind: 'error',
-              message: `${label}失败：${error instanceof Error ? error.message : String(error)}`,
+              message: t('archmass.0-failed-1', { 0: label, 1: error instanceof Error ? error.message : String(error) }),
             },
           })
           return
@@ -963,7 +980,7 @@ export function createMassPanel(options) {
             busy: false,
             status: {
               kind: 'error',
-              message: result?.message ?? result?.reason ?? `${label}失败`,
+              message: result?.message ?? result?.reason ?? t('archmass.0-failed', { 0: label }),
             },
           })
           return
@@ -977,19 +994,19 @@ export function createMassPanel(options) {
         const levels = levelsOf(store.get())
         const target = levels.find((level) => level.id === levelId)
         if (target === undefined) {
-          reportError(`找不到标高 ${levelId}`)
+          reportError(t('archmass.level-0-was-not-found', { 0: levelId }))
           return
         }
         const patch = {}
         if (inputs.elevation !== undefined) {
           const elevation = parseNumberInput(inputs.elevation)
           if (!elevation.ok) {
-            reportError(`底标高${elevation.reason}`)
+            reportError(t('archmass.base-elevation-0', { 0: elevation.reason }))
             render()
             return
           }
           if (elevation.value === undefined) {
-            reportError('底标高不能为空')
+            reportError(t('archmass.base-elevation-cannot-be-empty'))
             render()
             return
           }
@@ -998,17 +1015,17 @@ export function createMassPanel(options) {
         if (inputs.height !== undefined) {
           const height = parseNumberInput(inputs.height)
           if (!height.ok) {
-            reportError(`层高${height.reason}`)
+            reportError(t('archmass.storey-height-0', { 0: height.reason }))
             render()
             return
           }
           if (height.value === undefined) {
-            reportError('层高不能为空')
+            reportError(t('archmass.storey-height-cannot-be-empty'))
             render()
             return
           }
           if (!(height.value > 0)) {
-            reportError(`层高必须 > 0（收到 ${height.value} mm）`)
+            reportError(t('archmass.storey-height-must-be-0-got-0-mm', { 0: height.value }))
             render()
             return
           }
@@ -1018,9 +1035,9 @@ export function createMassPanel(options) {
           level.id === levelId ? { ...level, ...patch } : level,
         )
         await runWrite(
-          '保存标高表',
+          t('archmass.save-level-table'),
           () => store.setLevels({ version: 1, levels: nextLevels }),
-          `已保存标高表（${nextLevels.length} 层，一条 undo）`,
+          t('archmass.saved-the-level-table-0-levels-one-undo', { 0: nextLevels.length }),
         )
       }
 
@@ -1029,34 +1046,34 @@ export function createMassPanel(options) {
         const next = appendLevel(levels)
         const nextLevels = [...levels, next]
         await runWrite(
-          '添加标高',
+          t('archmass.add-level-2'),
           () => store.setLevels({ version: 1, levels: nextLevels }),
-          `已添加 ${next.name}（底标高 ${next.elevation} mm，层高 ${next.height} mm，一条 undo）`,
+          t('archmass.added-0-base-elevation-1-mm-storey-height-2-mm', { 0: next.name, 1: next.elevation, 2: next.height }),
         )
       }
 
       async function removeLevel(levelId) {
         const levels = levelsOf(store.get())
         if (!levels.some((level) => level.id === levelId)) {
-          reportError(`找不到标高 ${levelId}`)
+          reportError(t('archmass.level-0-was-not-found', { 0: levelId }))
           return
         }
         const nextLevels = levels.filter((level) => level.id !== levelId)
         if (nextLevels.length === 0) {
-          reportError('至少保留 1 层标高：层表不能为空')
+          reportError(t('archmass.keep-at-least-1-level-the-level-table-cannot-be'))
           return
         }
         await runWrite(
-          '删除标高',
+          t('archmass.delete-level'),
           () => store.setLevels({ version: 1, levels: nextLevels }),
-          `已删除标高 ${levelId}（剩 ${nextLevels.length} 层，一条 undo）`,
+          t('archmass.deleted-level-0-1-levels-left-one-undo', { 0: levelId, 1: nextLevels.length }),
         )
       }
 
       async function saveBuilding() {
         const bodyId = state.get().selectedBodyId
         if (typeof bodyId !== 'string' || bodyId === '') {
-          reportError('先在「体块」下拉里选一个场景体块')
+          reportError(t('archmass.choose-a-scene-body-in-the-massing-dropdown'))
           return
         }
         const documentSnapshot = store.get()
@@ -1066,14 +1083,14 @@ export function createMassPanel(options) {
             : { version: 1 }
         const wwr = parseNumberInput(wwrInput)
         if (!wwr.ok) {
-          reportError(`窗墙比${wwr.reason}`)
+          reportError(t('archmass.window-to-wall-ratio-0', { 0: wwr.reason }))
           return
         }
         if (
           wwr.value !== undefined &&
           (wwr.value < 0 || wwr.value > 1)
         ) {
-          reportError(`窗墙比必须在 0–1 内（收到 ${wwr.value}）；已拒绝写入，不钳制`)
+          reportError(t('archmass.window-to-wall-ratio-must-be-within-0-1-got-0-2', { 0: wwr.value }))
           return
         }
         const spec = {
@@ -1086,9 +1103,9 @@ export function createMassPanel(options) {
         if (wwr.value === undefined) delete spec.wwr
         else spec.wwr = wwr.value
         await runWrite(
-          '保存体块语义',
+          t('archmass.save-mass-semantics'),
           () => store.setBuilding(bodyId, spec),
-          `已保存体块 ${bodyId} 的语义（业态 ${spec.useType}，一条 undo）`,
+          t('archmass.saved-semantics-for-body-0-use-type-1-one-undo', { 0: bodyId, 1: useTypeLabel(spec.useType) }),
         )
       }
 
@@ -1108,7 +1125,7 @@ export function createMassPanel(options) {
       async function updateFacade(index, patch) {
         const bodyId = state.get().selectedBodyId
         if (typeof bodyId !== 'string' || bodyId === '') {
-          reportError('先在「体块」下拉里选一个场景体块')
+          reportError(t('archmass.choose-a-scene-body-in-the-massing-dropdown'))
           return
         }
         const existing = existingSpecOf(bodyId)
@@ -1116,7 +1133,7 @@ export function createMassPanel(options) {
           ? existing.facades.map((facade) => ({ ...facade }))
           : []
         if (index < 0 || index >= facades.length) {
-          reportError(`找不到立面分段 ${index}`)
+          reportError(t('archmass.facade-segment-0-was-not-found', { 0: index }))
           rerenderFacades()
           return
         }
@@ -1126,21 +1143,21 @@ export function createMassPanel(options) {
         await writeBuildingSpec(
           bodyId,
           { ...existing, version: 1, facades },
-          '保存立面分段',
-          `已保存体块 ${bodyId} 的立面分段（${facades.length} 段，一条 undo）`,
+          t('archmass.save-facade-segment'),
+          t('archmass.saved-facade-segments-for-body-0-1-segments-one', { 0: bodyId, 1: facades.length }),
         )
       }
 
       async function removeFacade(index) {
         const bodyId = state.get().selectedBodyId
         if (typeof bodyId !== 'string' || bodyId === '') {
-          reportError('先在「体块」下拉里选一个场景体块')
+          reportError(t('archmass.choose-a-scene-body-in-the-massing-dropdown'))
           return
         }
         const existing = existingSpecOf(bodyId)
         const facades = Array.isArray(existing.facades) ? [...existing.facades] : []
         if (index < 0 || index >= facades.length) {
-          reportError(`找不到立面分段 ${index}`)
+          reportError(t('archmass.facade-segment-0-was-not-found', { 0: index }))
           rerenderFacades()
           return
         }
@@ -1148,15 +1165,15 @@ export function createMassPanel(options) {
         await writeBuildingSpec(
           bodyId,
           { ...existing, version: 1, facades },
-          '删除立面分段',
-          `已删除 1 段立面分段（剩 ${facades.length} 段，一条 undo）`,
+          t('archmass.delete-facade-segment'),
+          t('archmass.deleted-1-facade-segment-0-left-one-undo', { 0: facades.length }),
         )
       }
 
       async function addFacade() {
         const bodyId = state.get().selectedBodyId
         if (typeof bodyId !== 'string' || bodyId === '') {
-          reportError('先在「体块」下拉里选一个场景体块')
+          reportError(t('archmass.choose-a-scene-body-in-the-massing-dropdown'))
           return
         }
         const existing = existingSpecOf(bodyId)
@@ -1168,7 +1185,7 @@ export function createMassPanel(options) {
         const next = nextFacadeDefault(facades, bodyHeight)
         if (next === null) {
           reportError(
-            `四个朝向在 [0, ${bodyHeight} mm] 内都已有分段：没有空区间可加，请先删除或调整已有分段`,
+            t('archmass.all-four-orientations-already-have-segments-in', { 0: bodyHeight }),
           )
           return
         }
@@ -1177,8 +1194,8 @@ export function createMassPanel(options) {
         await writeBuildingSpec(
           bodyId,
           { ...existing, version: 1, facades },
-          '添加立面分段',
-          `已添加立面 ${next.orientation} [${next.from}, ${next.to}] mm（窗墙比 ${wwr}，一条 undo）`,
+          t('archmass.add-facade-segment-2'),
+          t('archmass.added-facade-0-1-2-mm-window-to-wall-ratio-3', { 0: next.orientation, 1: next.from, 2: next.to, 3: wwr }),
         )
       }
 
@@ -1186,12 +1203,12 @@ export function createMassPanel(options) {
       async function saveWwrByOrientation(orientation) {
         const bodyId = state.get().selectedBodyId
         if (typeof bodyId !== 'string' || bodyId === '') {
-          reportError('先在「体块」下拉里选一个场景体块')
+          reportError(t('archmass.choose-a-scene-body-in-the-massing-dropdown'))
           return
         }
         const parsed = parseNumberInput(wwrByOrientationInputs[orientation])
         if (!parsed.ok) {
-          reportError(`窗墙比${parsed.reason}`)
+          reportError(t('archmass.window-to-wall-ratio-0', { 0: parsed.reason }))
           rerenderFacades()
           return
         }
@@ -1199,7 +1216,7 @@ export function createMassPanel(options) {
           parsed.value !== undefined &&
           (parsed.value < 0 || parsed.value > 1)
         ) {
-          reportError(`窗墙比必须在 0–1 内（收到 ${parsed.value}）；已拒绝写入，不钳制`)
+          reportError(t('archmass.window-to-wall-ratio-must-be-within-0-1-got-0-2', { 0: parsed.value }))
           rerenderFacades()
           return
         }
@@ -1218,36 +1235,34 @@ export function createMassPanel(options) {
         await writeBuildingSpec(
           bodyId,
           next,
-          '保存朝向窗墙比',
-          `已保存 ${orientation} 向窗墙比${
-            parsed.value === undefined ? '（已清除）' : ` ${parsed.value}`
-          }（一条 undo）`,
+          t('archmass.save-orientation-window-to-wall-ratio'),
+          t('archmass.saved-0-window-to-wall-ratio-1-one-undo', { 0: orientation, 1: parsed.value === undefined ? t('archmass.cleared') : ` ${parsed.value}` }),
         )
       }
 
       async function applyGrids() {
         const x = parseGridValueList(gridsXInput.value)
         if (!x.ok) {
-          reportError(`X 轴线${x.reason}`)
+          reportError(t('archmass.x-grid-lines-0', { 0: x.reason }))
           return
         }
         const y = parseGridValueList(gridsYInput.value)
         if (!y.ok) {
-          reportError(`Y 轴线${y.reason}`)
+          reportError(t('archmass.y-grid-lines-0', { 0: y.reason }))
           return
         }
         const documentSnapshot = store.get()
         const labels =
           documentSnapshot?.grids?.labels !== undefined ? documentSnapshot.grids.labels : {}
         await runWrite(
-          '保存轴网',
+          t('archmass.save-grids'),
           () =>
             store.setGrids({
               x: { values: x.values },
               y: { values: y.values },
               labels,
             }),
-          `已保存轴网：X ${x.values.length} 条 / Y ${y.values.length} 条（一条 undo）`,
+          t('archmass.saved-grids-0-x-1-y-lines-one-undo', { 0: x.values.length, 1: y.values.length }),
         )
       }
 

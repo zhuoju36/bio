@@ -330,7 +330,7 @@ export function summarizeReferenceWarnings(warnings, max = 3) {
   if (items.length === 0) return ''
   const limit = Number.isInteger(max) && max > 0 ? max : 3
   const shown = items.slice(0, limit).join('；')
-  return items.length > limit ? `${shown}；… 等 ${items.length} 条` : shown
+  return items.length > limit ? t('struct.auto.4a1bd30f1a', { p0: shown, p1: items.length }) : shown
 }
 
 /* ─────────────────────────── DOM 小工具 ─────────────────────────── */
@@ -779,7 +779,7 @@ export function openReferenceImportDialog(api, options = {}) {
   applyMode()
 
   /* 页脚 */
-  cancelButton = element(doc, 'button', undefined, t('dialog.cancel') ?? '取消')
+  cancelButton = element(doc, 'button', undefined, t('dialog.cancel') ?? t('struct.auto.d1374e017e'))
   cancelButton.type = 'button'
   cancelButton.dataset.action = 'cancel'
   cancelButton.addEventListener('click', () => handle.close())
@@ -1424,7 +1424,7 @@ export function openReferenceManagerDialog(api, options = {}) {
           message: t('struct.references.deleteMessage', { name: String(item.name ?? item.id) }),
           detail: t('struct.references.deleteDetail'),
           confirmLabel: t('struct.references.delete'),
-          cancelLabel: t('dialog.cancel') ?? '取消',
+          cancelLabel: t('dialog.cancel') ?? t('struct.auto.d1374e017e'),
           tone: 'danger',
           id: 'struct.references.delete.confirm',
         })
@@ -1471,7 +1471,7 @@ export function openReferenceManagerDialog(api, options = {}) {
     }
   }
 
-  closeButton = element(doc, 'button', undefined, t('dialog.close') ?? '关闭')
+  closeButton = element(doc, 'button', undefined, t('dialog.close') ?? t('struct.auto.35e31de203'))
   closeButton.type = 'button'
   closeButton.dataset.action = 'close'
   closeButton.addEventListener('click', () => handle.close())

@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 对话框打开入口（P325）：**优先平台统一壳**。
  *
@@ -47,8 +48,8 @@ export function canOpenDialog(api) {
 export function openWorkbenchDialog(api, options) {
   if (!canOpenDialog(api)) {
     throw new Error(
-      '当前宿主没有对话框能力（api.openDialogShell / api.openDialog）：' +
-        '请在客户端插件 facade 上转发平台对话框能力。',
+      t('workbench.auto.36448f67e8') +
+        t('workbench.auto.8885e0db3a'),
     )
   }
   const open = typeof api.openDialogShell === 'function' ? api.openDialogShell : api.openDialog

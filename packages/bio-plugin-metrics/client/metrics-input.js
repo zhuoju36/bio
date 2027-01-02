@@ -36,6 +36,7 @@
  * 纯函数、零 DOM、零 three：Node 单测与浏览器面板跑同一份实现。
  */
 
+import { t } from './i18n.js'
 import { UNSPECIFIED_USE_TYPE } from './metrics/floor-area.js'
 
 /** 支持的快照长度单位 → 换算到 mm 的倍数。 */
@@ -67,14 +68,14 @@ export const SITE_SOURCE_NONE = 'none'
  */
 export function buildingsFromSceneMesh(snapshot) {
   if (snapshot === null || snapshot === undefined) {
-    return { ok: false, reason: '视口网格快照不可用（sceneMesh 返回 null）：没有可核算的几何' }
+    return { ok: false, reason: t('metrics.viewport-mesh-snapshot-unavailable-scenemesh') }
   }
   if (typeof snapshot !== 'object' || Array.isArray(snapshot)) {
-    return { ok: false, reason: '视口网格快照必须是对象（SceneMeshSnapshot）' }
+    return { ok: false, reason: t('metrics.the-viewport-mesh-snapshot-must-be-an-object') }
   }
   const meshes = snapshot.meshes
   if (!Array.isArray(meshes)) {
-    return { ok: false, reason: '视口网格快照缺少 meshes 数组（SceneMeshSnapshot 契约）' }
+    return { ok: false, reason: t('metrics.the-viewport-mesh-snapshot-is-missing-the') }
   }
 
   const lengthUnit =
@@ -87,8 +88,8 @@ export function buildingsFromSceneMesh(snapshot) {
     return {
       ok: false,
       reason:
-        `不支持的视口长度单位 ${JSON.stringify(lengthUnit)}：` +
-        `M1 只接受 ${Object.keys(LENGTH_UNIT_SCALE).join(' / ')}（不猜比例尺）`,
+        t('metrics.unsupported-viewport-length-unit-0', { 0: JSON.stringify(lengthUnit) }) +
+        t('metrics.m1-accepts-only-0-no-guessing-at-scale', { 0: Object.keys(LENGTH_UNIT_SCALE).join(' / ') }),
     }
   }
   const scale = LENGTH_UNIT_SCALE[lengthUnit]
@@ -98,27 +99,27 @@ export function buildingsFromSceneMesh(snapshot) {
   for (let index = 0; index < meshes.length; index += 1) {
     const mesh = meshes[index]
     const id = bodyIdOf(mesh, index)
-    const label = `建筑 "${id}"`
+    const label = t('metrics.building-0', { 0: id })
     if (mesh === null || typeof mesh !== 'object' || Array.isArray(mesh)) {
-      warnings.push(`${label}：网格条目不是对象，已跳过（不计入指标）。`)
+      warnings.push(t('metrics.0-mesh-entry-is-not-an-object-skipped-not', { 0: label }))
       continue
     }
     const positions = mesh.positions
     if (positions === null || positions === undefined || typeof positions.length !== 'number') {
-      warnings.push(`${label}：缺少 positions 顶点数组，已跳过（不计入指标）。`)
+      warnings.push(t('metrics.0-missing-the-positions-vertex-array-skipped', { 0: label }))
       continue
     }
     if (positions.length < 9 || positions.length % 3 !== 0) {
       warnings.push(
-        `${label}：positions 长度 ${positions.length} 不是 3 的正整数倍（至少 3 个顶点），` +
-          '已跳过（不计入指标）。',
+        t('metrics.0-positions-length-1-is-not-a-positive-multiple', { 0: label, 1: positions.length }) +
+          t('metrics.skipped-not-counted'),
       )
       continue
     }
 
     const box = boundsOfPositions(positions)
     if (box === null) {
-      warnings.push(`${label}：顶点含非有限坐标（NaN / Infinity），已跳过（不计入指标）。`)
+      warnings.push(t('metrics.0-vertices-contain-non-finite-coordinates-nan', { 0: label }))
       continue
     }
 
@@ -126,8 +127,8 @@ export function buildingsFromSceneMesh(snapshot) {
     const depth = (box.maxY - box.minY) * scale
     if (!(width > 0) || !(depth > 0)) {
       warnings.push(
-        `${label}：XY 包围盒退化（${formatMm(width)} × ${formatMm(depth)} mm，面积 0），` +
-          '已跳过（不计入指标）。',
+        t('metrics.0-xy-bounding-box-is-degenerate-1-2-mm-area-0', { 0: label, 1: formatMm(width), 2: formatMm(depth) }) +
+          t('metrics.skipped-not-counted'),
       )
       continue
     }
@@ -135,8 +136,8 @@ export function buildingsFromSceneMesh(snapshot) {
     const height = (box.maxZ - box.minZ) * scale
     if (!(height > 0)) {
       warnings.push(
-        `${label}：高度 maxZ - minZ = ${formatMm(height)} mm ≤ 0，` +
-          '已跳过（不计入指标）。',
+        t('metrics.0-height-maxz-minz-1-mm-0', { 0: label, 1: formatMm(height) }) +
+          t('metrics.skipped-not-counted'),
       )
       continue
     }
@@ -202,7 +203,7 @@ export function siteInputFromContext(context) {
         netArea = boundary.netArea
       } else {
         warnings.push(
-          `场地面积 netArea 不是有限正数（${String(boundary.netArea)} mm²），按未绑定处理。`,
+          t('metrics.the-site-area-netarea-is-not-a-finite-positive', { 0: String(boundary.netArea) }),
         )
       }
     }
@@ -212,7 +213,7 @@ export function siteInputFromContext(context) {
         const value = raw[key]
         if (value === undefined || value === null) continue
         if (Number.isFinite(value) && value > 0) constraints[key] = value
-        else warnings.push(`场地限值 ${key} 不是有限正数（${String(value)}），已忽略。`)
+        else warnings.push(t('metrics.site-limit-0-is-not-a-finite-positive-number-1', { 0: key, 1: String(value) }))
       }
     }
   }

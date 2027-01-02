@@ -3,7 +3,7 @@
  *
  * 覆盖：linkProperties 的 type 枚举 / id、name 唯一 / 方向字段范围 / 曲线升序 /
  * 6×6 对称矩阵 / 频变矩阵 / 按类型的关键字段；Link 构件的 linkPropertyId 引用、
- * stiffness 兼容简写、两者并存以 linkPropertyId 为准（warning）、linkAxes / beta /
+ * 成员级 stiffness 内联兼容已移除（包括与 linkPropertyId 并存）、linkAxes / beta /
  * linkGround 与 joints 数、同坐标两 joint 的零长 Link。
  */
 
@@ -431,7 +431,7 @@ test('linkProperties：pDelta 必须 4 项有限数（PDM2I/PDM2J/PDM3I/PDM3J）
   )
 })
 
-test('Link 构件：linkPropertyId 引用存在性；缺失时仍接受 stiffness 简写并校验非负 / 全零', () => {
+test('Link 构件：必须引用存在的 linkPropertyId；缺失或带内联 stiffness 都是错误', () => {
   assert.ok(
     codesOf(
       makeDoc([linkMember({ linkPropertyId: 'missing' })], [linearProperty()]),
@@ -442,54 +442,41 @@ test('Link 构件：linkPropertyId 引用存在性；缺失时仍接受 stiffnes
       'member-link-property-invalid',
     ),
   )
-  // 没有 linkPropertyId、没有 stiffness。
-  assert.ok(
-    codesOf(makeDoc([linkMember({ linkPropertyId: undefined })])).includes(
-      'member-stiffness-invalid',
-    ),
-  )
-  // stiffness 兼容简写：合法通过。
+  // 没有 linkPropertyId 时不再接受六刚度兜底。
+  const withoutProperty = codesOf(makeDoc([linkMember({ linkPropertyId: undefined })]))
+  assert.ok(withoutProperty.includes('member-link-property-required'))
+  assert.equal(withoutProperty.includes('member-stiffness-invalid'), false)
   const shorthand = { id: 1, kind: 'link', joints: [1, 2], stiffness: [1000, 0, 0, 0, 0, 0] }
-  assert.deepEqual(codesOf(makeDoc([shorthand])), [])
-  assert.ok(
-    codesOf(
-      makeDoc([{ ...shorthand, stiffness: [1000, -1, 0, 0, 0, 0] }]),
-    ).includes('member-stiffness-negative'),
-  )
-  assert.ok(
-    codesOf(makeDoc([{ ...shorthand, stiffness: [0, 0, 0, 0, 0, 0] }])).includes(
-      'member-stiffness-all-zero',
-    ),
-  )
+  const inline = codesOf(makeDoc([shorthand]))
+  assert.ok(inline.includes('member-link-property-required'))
+  assert.ok(inline.includes('member-link-stiffness-not-applicable'))
 })
 
-test('Link 构件：linkPropertyId 与 stiffness 并存 → linkPropertyId 为准，stiffness 忽略并 warning', () => {
+test('Link 构件：linkPropertyId 与 stiffness 并存 → stiffness 是硬错误，不再静默忽略', () => {
   const both = makeDoc(
     [linkMember({ stiffness: [1, 0, 0, 0, 0, 0] })],
     [linearProperty()],
   )
   const issues = issuesOf(both)
-  assert.ok(
-    issues.some((issue) => issue.code === 'member-link-property-stiffness-ignored'),
+  const stiffnessIssue = issues.find(
+    (issue) => issue.code === 'member-link-stiffness-not-applicable',
   )
-  const warning = issues.find(
-    (issue) => issue.code === 'member-link-property-stiffness-ignored',
-  )
-  assert.equal(warning?.severity, 'warning')
+  assert.equal(stiffnessIssue?.severity, 'error')
   assert.equal(
-    issues.some((issue) => issue.severity === 'error'),
+    issues.some((issue) => issue.code === 'member-link-property-stiffness-ignored'),
     false,
-    '并存时不应升为 error',
   )
 
-  // 被忽略的 stiffness 即使畸形也不报 error（linkPropertyId 权威）。
+  // 畸形的 stiffness 同样拒绝：不再因为 linkPropertyId 存在就把它当陈旧字段忽略。
   const malformedStiffness = makeDoc(
     [linkMember({ stiffness: [1, 2, 3] })],
     [linearProperty()],
   )
-  assert.equal(
-    issuesOf(malformedStiffness).some((issue) => issue.severity === 'error'),
-    false,
+  assert.ok(
+    issuesOf(malformedStiffness).some(
+      (issue) =>
+        issue.code === 'member-link-stiffness-not-applicable' && issue.severity === 'error',
+    ),
   )
 })
 

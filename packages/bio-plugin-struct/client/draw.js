@@ -588,7 +588,7 @@ export function drawPrompt(state) {
     }
   }
   if (state.mode === DRAW_MODES.link) {
-    // 任务书给的两步文案逐字保留：第一步提示吸附优先级，第二步确认刚度。
+    // 第一步提示吸附优先级，第二步提示正在创建连接（v10 只引用连接属性库）。
     if (state.start === null) {
       return {
         message: t('struct.link.prompt.start'),
@@ -597,7 +597,7 @@ export function drawPrompt(state) {
     }
     if (state.stage === DRAW_STAGES.confirming) {
       return {
-        message: t('struct.link.prompt.stiffness'),
+        message: t('struct.link.prompt.confirm'),
         hint: t('struct.draw.prompt.confirm-hint'),
       }
     }

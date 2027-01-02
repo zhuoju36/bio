@@ -13,7 +13,9 @@ import { setLocale } from '@building-in-one/bio-i18n'
 
 import {
   OFFICIAL_BUNDLED_ADDON_ENTRIES,
+  createPluginManagerSection,
   createPluginMarketSection,
+  createSuiteManagerSection,
 } from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
@@ -1567,10 +1569,10 @@ test('英文界面列表分隔符按 locale 处理（确认框中的级联列表
   }
 })
 
-test('设置页注册与 i18n：导出插件市场分区（group=plugins）并由 app.js 注册，中英标题正确', () => {
+test('设置页注册与 i18n：导出插件市场分区并由 app.js 注册，中英标题正确', () => {
   const section = createPluginMarketSection()
   assert.equal(section.id, 'bio.plugins.market')
-  assert.equal(section.group, 'plugins')
+  assert.equal(section.group, 'plugin-management')
   assert.equal(section.title, '插件市场')
   assert.equal(typeof section.description, 'string')
   assert.ok(section.description.length > 0, '分区应有说明')
@@ -1595,5 +1597,15 @@ test('设置页注册与 i18n：导出插件市场分区（group=plugins）并�
     assert.equal(english.title, 'Plugin marketplace')
   } finally {
     setLocale('zh-CN')
+  }
+})
+
+test('设置页分组：插件市场、专业套件、插件管理同属独立的「插件管理」组', () => {
+  for (const section of [
+    createPluginMarketSection(),
+    createSuiteManagerSection(),
+    createPluginManagerSection(),
+  ]) {
+    assert.equal(section.group, 'plugin-management', `${section.id} 应归入插件管理组`)
   }
 })

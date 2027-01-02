@@ -43,6 +43,7 @@
  * 半透明表皮仍未做（不属于 M2 验收）。
  */
 
+import { t } from './i18n.js'
 import {
   DOC_CONTEXT_SERVICE_ID,
   DOC_STORE_KEY,
@@ -109,19 +110,19 @@ export {
 /** 「体块」页签描述；`order: 91` 是 ADR-0066 §4 的产品位次。 */
 export const MASS_TAB = Object.freeze({
   id: 'mass',
-  title: () => '体块',
+  title: () => t('archmass.massing'),
   order: 91,
   empty: {
-    title: () => '暂无可用体块命令',
-    hint: () => '当前宿主没有功能区命令 API；体块面板仍可打开。',
+    title: () => t('archmass.no-massing-commands-available'),
+    hint: () => t('archmass.this-host-has-no-ribbon-command-api-the-massing'),
   },
 })
 
 /** 功能区分组（稳定 id；标题是函数，便于将来接 i18n）。 */
 export const MASS_GROUPS = Object.freeze({
-  levels: Object.freeze({ id: 'mass-levels', label: () => '标高' }),
-  buildings: Object.freeze({ id: 'mass-buildings', label: () => '体块标注' }),
-  grids: Object.freeze({ id: 'mass-grids', label: () => '轴网' }),
+  levels: Object.freeze({ id: 'mass-levels', label: () => t('archmass.levels') }),
+  buildings: Object.freeze({ id: 'mass-buildings', label: () => t('archmass.mass-annotation') }),
+  grids: Object.freeze({ id: 'mass-grids', label: () => t('archmass.grids') }),
 })
 
 /** 命令 id（验收/测试按它取按钮）。 */
@@ -138,7 +139,7 @@ const DEBUG_KEY = '__bioArchMass'
 /** 一条可读的文档语义摘要（命令提示用）。 */
 function describeDocStore(value) {
   if (value === null || typeof value !== 'object') {
-    return `文档还没有体块语义（${DOC_STORE_KEY}）`
+    return t('archmass.the-document-has-no-massing-semantics-0', { 0: DOC_STORE_KEY })
   }
   const levelCount = Array.isArray(value.levels?.levels) ? value.levels.levels.length : 0
   const buildingCount =
@@ -147,7 +148,7 @@ function describeDocStore(value) {
       : 0
   const xCount = Array.isArray(value.grids?.x?.values) ? value.grids.x.values.length : 0
   const yCount = Array.isArray(value.grids?.y?.values) ? value.grids.y.values.length : 0
-  return `标高 ${levelCount} 层 / 单体 ${buildingCount} 个 / 轴网 X ${xCount} · Y ${yCount}`
+  return t('archmass.0-levels-1-buildings-grids-x-2-y-3', { 0: levelCount, 1: buildingCount, 2: xCount, 3: yCount })
 }
 
 /**
@@ -172,7 +173,7 @@ const plugin = {
           api.shell.openPanel(MASS_PANEL_ID)
         } catch (error) {
           notify(
-            `打开体块面板失败：${error instanceof Error ? error.message : String(error)}`,
+            t('archmass.failed-to-open-the-massing-panel-0', { 0: error instanceof Error ? error.message : String(error) }),
             'warn',
           )
         }
@@ -184,7 +185,7 @@ const plugin = {
       typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null
     if (fetchImpl === null) {
       notify(
-        '当前运行环境没有 fetch：体块插件无法读写文档级语义（bio.arch-mass.doc.v1），面板与命令未注册。',
+        t('archmass.this-environment-has-no-fetch-the-massing'),
         'error',
       )
       return () => {}
@@ -223,8 +224,8 @@ const plugin = {
       typeof services.provide === 'function'
     if (!canProvideService) {
       notify(
-        '宿主没有 api.services（旧宿主）：体块插件无法发布 ArchMassContext 只读服务；' +
-          '面板与命令仍可使用，但其它订阅方拿不到体块语义。',
+        t('archmass.the-host-has-no-api-services-old-host-the') +
+          t('archmass.the-panel-and-commands-still-work-but-other'),
         'warn',
       )
     }
@@ -244,12 +245,12 @@ const plugin = {
       disposers.push(viewport.registerSceneProvider(provider))
     } else if (viewport === null) {
       notify(
-        '宿主没有 api.viewport：标高线、轴网与楼板线不会出现在视口里；体块语义仍可写回文档。',
+        t('archmass.the-host-has-no-api-viewport-level-lines-grids'),
         'warn',
       )
     } else {
       notify(
-        'api.viewport 没有 registerSceneProvider：标高线、轴网与楼板线不会出现在视口里。',
+        t('archmass.api-viewport-has-no-registersceneprovider-level'),
         'warn',
       )
     }
@@ -270,7 +271,7 @@ const plugin = {
         ),
       )
     } else {
-      notify('宿主没有 api.registerPanel（旧宿主）：「体块」面板未注册。', 'warn')
+      notify(t('archmass.the-host-has-no-api-registerpanel-old-host-the'), 'warn')
     }
 
     /* ── 启动读：恢复控件 + 预热服务快照（成功即通知订阅方） ───── */
@@ -278,7 +279,7 @@ const plugin = {
       if (result.ok === true) return
       // 坏 JSON 需要可诊断，但不能在首屏把"还没配置"当成错误弹给用户。
       console.warn(
-        `[bio-plugin-arch-mass] 启动读取文档体块语义失败：${result.message ?? result.reason ?? '未知原因'}`,
+        t('archmass.bio-plugin-arch-mass-failed-to-read-document', { 0: result.message ?? result.reason ?? t('archmass.unknown-reason') }),
       )
     })
 
@@ -292,7 +293,7 @@ const plugin = {
       for (const tool of tools) disposers.push(api.tools.register(tool))
     } else {
       notify(
-        '宿主没有 api.tools（旧宿主）：arch_mass.* AI 工具未注册；面板、叠加层与服务不受影响。',
+        t('archmass.the-host-has-no-api-tools-old-host-arch-mass-ai'),
         'warn',
       )
     }
@@ -302,7 +303,7 @@ const plugin = {
       disposers.push(api.registerRibbonTab(MASS_TAB))
     } else {
       notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「体块」页签未注册；体块面板仍可用。',
+        t('archmass.the-host-has-no-api-registerribbontab-old-host'),
         'warn',
       )
     }
@@ -319,8 +320,8 @@ const plugin = {
         tab: MASS_TAB.id,
         group: MASS_GROUPS.levels.id,
         groupLabel: MASS_GROUPS.levels.label,
-        title: () => '标高管理',
-        hint: '打开体块面板的标高层：增删楼层、改底标高/层高（mm），视口标高线跟随',
+        title: () => t('archmass.manage-levels'),
+        hint: t('archmass.open-the-massing-panel-s-level-section-add'),
         icon: ICON_LEVELS,
         order: 10,
         size: 'small',
@@ -331,8 +332,8 @@ const plugin = {
         tab: MASS_TAB.id,
         group: MASS_GROUPS.buildings.id,
         groupLabel: MASS_GROUPS.buildings.label,
-        title: () => '体块标注',
-        hint: '把场景里的一个 body 标注为建筑体块：业态/计容/窗墙比/是否逐层切片',
+        title: () => t('archmass.mass-annotation'),
+        hint: t('archmass.annotate-a-scene-body-as-a-building-mass-use'),
         icon: ICON_BUILDINGS,
         order: 20,
         size: 'small',
@@ -343,8 +344,8 @@ const plugin = {
         tab: MASS_TAB.id,
         group: MASS_GROUPS.grids.id,
         groupLabel: MASS_GROUPS.grids.label,
-        title: () => '轴网',
-        hint: '设置 X / Y 正交轴线坐标（mm），视口叠加正交轴网',
+        title: () => t('archmass.grids'),
+        hint: t('archmass.set-x-y-orthogonal-grid-coordinates-mm-the'),
         icon: ICON_GRIDS,
         order: 30,
         size: 'small',
@@ -355,18 +356,18 @@ const plugin = {
         tab: MASS_TAB.id,
         group: MASS_GROUPS.levels.id,
         groupLabel: MASS_GROUPS.levels.label,
-        title: () => '重新读取文档',
-        hint: '丢掉会话缓存，重新 GET 文档里的体块语义（不写文档）',
+        title: () => t('archmass.reload-document'),
+        hint: t('archmass.drop-the-session-cache-and-re-get-massing'),
         icon: ICON_SYNC,
         order: 40,
         size: 'small',
         run: () => {
           void store.readDocStore().then((result) => {
             if (result.ok !== true) {
-              notify(result.message ?? result.reason ?? '重新读取文档失败', 'warn')
+              notify(result.message ?? result.reason ?? t('archmass.failed-to-reload-the-document'), 'warn')
               return
             }
-            notify(`已重新读取文档体块语义：${describeDocStore(result.value)}`, 'info')
+            notify(t('archmass.reloaded-document-massing-semantics-0', { 0: describeDocStore(result.value) }), 'info')
           })
         },
       },
@@ -376,7 +377,7 @@ const plugin = {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
     } else {
       notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：四条体块命令未注册；面板仍可用。',
+        t('archmass.the-host-has-no-api-registerribboncommand-old'),
         'warn',
       )
     }
@@ -410,7 +411,7 @@ const plugin = {
       /** 订阅文档快照变化（订阅时立即回调一次当前值）。 */
       subscribe(listener) {
         if (typeof listener !== 'function') {
-          throw new TypeError('arch-mass.context.v1 subscribe(listener) 需要函数')
+          throw new TypeError(t('archmass.arch-mass-context-v1-subscribe-listener-needs-a'))
         }
         let closed = false
         const deliver = (value) => {
@@ -438,9 +439,7 @@ const plugin = {
         disposeService = services.provide(DOC_CONTEXT_SERVICE_ID, service)
       } catch (error) {
         notify(
-          `体块插件发布 ${DOC_CONTEXT_SERVICE_ID} 失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('archmass.the-massing-plugin-failed-to-publish-0-1', { 0: DOC_CONTEXT_SERVICE_ID, 1: error instanceof Error ? error.message : String(error) }),
           'error',
         )
       }

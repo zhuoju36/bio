@@ -1,5 +1,5 @@
 /**
- * 「指定」页的对话框：节点 / 框架 / 连接 / 面 / 体块五组属性指定。
+ * 「指定」页的对话框：节点 / 框架 / 面 / 体块四组属性指定。
  *
  * ## 一次确认 = 一条命令 = 一步撤销
  *
@@ -103,7 +103,6 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   jointSupport: 'struct.assign.joint-support',
   jointSpring: 'struct.assign.joint-spring',
   jointMass: 'struct.assign.joint-mass',
-  linkStiffness: 'struct.assign.link-stiffness',
 })
 
 /**
@@ -140,9 +139,6 @@ export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
 
 /** 反转节点顺序端点（面绕序 / 框架与索 i↔j）：一条事务 = 一步撤销。 */
 export const MEMBER_REVERSE_ENDPOINT = '/api/struct/members/reverse'
-
-/** 连接编辑端点（与视口点画同一个；patch 只认 name / positions / stiffness）。 */
-export const LINK_ENDPOINT = '/api/struct/links'
 
 /** 端部释放快选：两端铰接 = i/j 都释放 rv + rw（标准铰，不构成机构）。 */
 const TWO_END_HINGE = Object.freeze({ i: ['rv', 'rw'], j: ['rv', 'rw'] })
@@ -393,15 +389,6 @@ export async function submitNodeMove(view, from, delta, jointId) {
   return requestJson(view, `/api/struct/joints/${resolved}`, 'PATCH', { coords })
 }
 
-/** 连接刚度（6 个分量，全局坐标对角线；0 = 该分量不连接）。 */
-export async function submitLinkStiffness(view, linkId, stiffness) {
-  const id = finiteId(linkId)
-  if (id === undefined) {
-    return { ok: false, issues: [], error: { code: 'link-missing', message: t('workbench.assign.link-missing') } }
-  }
-  return postJson(view, LINK_ENDPOINT, { action: 'update', id, patch: { stiffness } })
-}
-
 /* ─────────────────────────── 纯函数（可单测） ─────────────────────────── */
 
 /**
@@ -578,8 +565,8 @@ export function jointSpringValuesOf(support) {
 /**
  * 「节点弹簧」6 个刚度输入 → 6 个有限非负数；空串按 0，任一非法返回 undefined。
  *
- * 与「连接刚度」的 `parseStiffnessInputs` 不同：弹簧**允许全 0**（= 清空弹簧），
- * 所以这里不要求"至少一个非零"；是否清空由调用方决定。
+ * 弹簧**允许全 0**（= 清空弹簧），所以这里不要求"至少一个非零"；
+ * 是否清空由调用方决定。
  */
 export function parseJointSpringInputs(texts) {
   const list = Array.isArray(texts) ? texts : []
@@ -640,22 +627,6 @@ export function jointSpringSupportOf(current, springs) {
   const onlySprings = rest.preset === 'custom' || rest.preset === 'spring'
   if (onlySprings && supportFixedMaskOf(rest) === 0) return { support: null }
   return { support: rest }
-}
-
-/** 刚度输入文本 → 6 个有限非负分量；任一非法返回 undefined（不猜 0）。 */
-export function parseStiffnessInputs(texts) {
-  const list = Array.isArray(texts) ? texts : []
-  if (list.length !== 6) return undefined
-  const values = []
-  for (const text of list) {
-    const trimmed = typeof text === 'string' ? text.trim() : ''
-    if (trimmed === '') return undefined
-    const value = Number(trimmed)
-    if (!Number.isFinite(value) || value < 0) return undefined
-    values.push(value)
-  }
-  if (values.every((value) => value === 0)) return undefined
-  return values
 }
 
 /** 节点附加质量的 6 个分量名 / 单位（顺序与 `Joint.mass` / IR 一致）。 */
@@ -919,7 +890,7 @@ export async function openMemberReleasesAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.releases,
     title: t('workbench.assign.releases.title'),
-    description: lead('框架', ids.length, t('workbench.assign.releases.action')),
+    description: lead(t('workbench.frame'), ids.length, t('workbench.assign.releases.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, doc, root }) => {
       const table = doc.createElement('table')
@@ -1059,7 +1030,7 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.orientation,
     title: t('workbench.assign.orientation.title'),
-    description: lead('框架', ids.length, t('workbench.assign.orientation.action')),
+    description: lead(t('workbench.frame'), ids.length, t('workbench.assign.orientation.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const beta = kit.number({
@@ -1100,7 +1071,7 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
         })
         root.append(
           kit.field({
-            label: `${t(`workbench.assign.orientation.end.${end}`)}偏心`,
+            label: t(`workbench.assign.orientation.end.${end}-offset`),
             control: { element: offsets.element },
             unit: 'mm',
             row: true,
@@ -1205,7 +1176,7 @@ export async function openMemberSegmentsAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.segments,
     title: t('workbench.assign.segments.title'),
-    description: lead('框架', ids.length, t('workbench.assign.segments.action')),
+    description: lead(t('workbench.frame'), ids.length, t('workbench.assign.segments.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const input = kit.number({
@@ -1325,12 +1296,12 @@ async function openSectionAssignDialog(api, options, spec) {
     // 就是动宾短语（指定框架截面 / 指定面截面），复用它做说明既连贯也不新增词条。
     description: lead(
       spec.kind === 'surface'
-        ? '面'
+        ? t('workbench.surface')
         : spec.kind === 'solid'
-          ? '体块'
+          ? t('workbench.solid')
           : spec.kind === 'cable'
-            ? '索'
-            : '框架',
+            ? t('workbench.cable')
+            : t('workbench.frame'),
       ids.length,
       dialogTitle,
     ),
@@ -1445,7 +1416,7 @@ export async function openCablePrestrainAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.cablePrestrain,
     title: t('workbench.assign.cablePrestrain.title'),
-    description: lead('索', ids.length, t('workbench.assign.cablePrestrain.action')),
+    description: lead(t('workbench.cable'), ids.length, t('workbench.assign.cablePrestrain.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const input = kit.number({
@@ -1527,7 +1498,7 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.surfaceBehavior,
     title: t('workbench.assign.surfaceBehavior.title'),
-    description: lead('面', ids.length, t('workbench.assign.surfaceBehavior.action')),
+    description: lead(t('workbench.surface'), ids.length, t('workbench.assign.surfaceBehavior.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const select = kit.select({
@@ -1631,7 +1602,7 @@ export async function openSurfaceThicknessAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.surfaceThickness,
     title: t('workbench.assign.thickness.title'),
-    description: lead('面', surfaces.length, t('workbench.assign.thickness.action')),
+    description: lead(t('workbench.surface'), surfaces.length, t('workbench.assign.thickness.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const input = kit.number({
@@ -1913,7 +1884,7 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.taper,
     title: t('workbench.assign.taper.title'),
-    description: lead('框架', ids.length, t('workbench.assign.taper.action')),
+    description: lead(t('workbench.frame'), ids.length, t('workbench.assign.taper.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       if (choices.length === 0) {
@@ -2155,7 +2126,7 @@ export async function openJointCsysAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointCsys,
     title: t('workbench.assign.jointCsys.title'),
-    description: lead('节点', ids.length, t('workbench.assign.jointCsys.action')),
+    description: lead(t('workbench.assign.kind.node'), ids.length, t('workbench.assign.jointCsys.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       // 三个方向余弦挤在同一行：Toolbar 原语负责横向排列，输入框按 4 位小数
@@ -2309,7 +2280,7 @@ export async function openJointSupportAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointSupport,
     title: t('workbench.assign.jointSupport.title'),
-    description: lead('节点', ids.length, t('workbench.assign.jointSupport.action')),
+    description: lead(t('workbench.assign.kind.node'), ids.length, t('workbench.assign.jointSupport.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const preset = kit.select({
@@ -2463,7 +2434,7 @@ export async function openJointSpringAssignDialog(api, options = {}) {
     lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointSpring,
     title: t('workbench.assign.jointSpring.title'),
-    description: lead('节点', ids.length, t('workbench.assign.jointSpring.action')),
+    description: lead(t('workbench.assign.kind.node'), ids.length, t('workbench.assign.jointSpring.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       for (const [index, name] of SUPPORT_DOF_NAMES.entries()) {
@@ -2639,77 +2610,6 @@ export async function openJointMassAssignDialog(api, options = {}) {
           api.notify?.(t('workbench.assign.jointMass.done', { count: ids.length }), 'info')
           options.onChanged?.()
           return { ok: true, payload: {} }
-        },
-      }
-    },
-  })
-}
-
-/* ─────────────────────────── 连接刚度 ─────────────────────────── */
-
-/** 连接刚度：6 个分量（UX/UY/UZ 平动 N/m，RX/RY/RZ 转动 N·m/rad）。 */
-export async function openLinkStiffnessAssignDialog(api, options = {}) {
-  const view = options.view
-  const link = options.link
-  if (link === null || typeof link !== 'object' || finiteId(link.id) === undefined) {
-    api?.notify?.(t('workbench.assign.link-missing'), 'info')
-    return undefined
-  }
-  const stiffness = Array.isArray(link.stiffness) ? link.stiffness : []
-  const specs = [
-    { key: 'k1', axis: 'UX', unit: 'N/m' },
-    { key: 'k2', axis: 'UY', unit: 'N/m' },
-    { key: 'k3', axis: 'UZ', unit: 'N/m' },
-    { key: 'k4', axis: 'RX', unit: 'N·m/rad' },
-    { key: 'k5', axis: 'RY', unit: 'N·m/rad' },
-    { key: 'k6', axis: 'RZ', unit: 'N·m/rad' },
-  ]
-  const inputs = []
-  return openAssignDialog(api, {
-    lockContext: options.store ?? options.view,
-    id: ASSIGN_DIALOG_IDS.linkStiffness,
-    title: t('workbench.assign.link.title'),
-    description: lead('连接', 1, t('workbench.assign.link.action')),
-    confirmLabel: t('workbench.assign.apply'),
-    render: ({ kit, root }) => {
-      for (const [index, spec] of specs.entries()) {
-        const value = stiffness[index]
-        const input = kit.number({
-          value: typeof value === 'number' && Number.isFinite(value) ? String(value) : '0',
-          className: `assign-link-${spec.key}`,
-          width: ASSIGN_STIFFNESS_WIDTH,
-        })
-        inputs.push(input)
-        root.append(
-          kit.field({
-            label: `${spec.key} · ${spec.axis}`,
-            control: input,
-            unit: spec.unit,
-            row: true,
-            labelWidth: ASSIGN_LABEL_WIDTH,
-            // 6 个分量共用同一条解释（全局坐标 / 0 = 不连接 / 不能全 0），
-            // 挂在第一行；每行都放一遍「?」会变成 6 个相同的悬浮说明。
-            ...(index === 0 ? { help: t('workbench.assign.link.hint') } : {}),
-          }).element,
-        )
-      }
-      return {
-        validate() {
-          const values = parseStiffnessInputs(inputs.map((input) => input.value))
-          if (values === undefined) {
-            return { ok: false, message: t('workbench.assign.link.invalid') }
-          }
-          return { ok: true, value: values }
-        },
-        async submit(values) {
-          if (!canEditModel(view, 'dialog-save')) {
-            return { ok: false, message: blockedNotice('dialog-save') }
-          }
-          const result = await submitLinkStiffness(view, link.id, values)
-          if (result.ok !== true) return result
-          api.notify?.(t('workbench.assign.link.done', { id: String(link.id) }), 'info')
-          options.onChanged?.()
-          return { ok: true, payload: result.payload }
         },
       }
     },

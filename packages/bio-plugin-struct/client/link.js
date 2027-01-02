@@ -1,21 +1,15 @@
 /**
- * 连接单元（Link）的**纯函数**：刚度校验、请求体、端点文案、派生 warning 过滤。
+ * 连接单元（Link）的**纯函数**：请求体、端点文案、连接属性选择与派生 warning 过滤。
  *
  * 视口只负责把这里的结果变成 DOM / HTTP；字段规则、错误文案与"会不会奇异"
  * 的判断都在本模块，因此可以在 Node 里逐条钉住（与 `draw.js` / `workplane.js`
  * 同一分层）。
  *
- * ## 单位与轴向
+ * ## v10：连接必须引用连接属性库
  *
- * 文档层是 SI：`stiffness` 是**全局坐标** 6 个对角刚度
- * `[k1(UX), k2(UY), k3(UZ), k4(RX), k5(RY), k6(RZ)]`，前三个 N/m、后三个
- * N·m/rad，`0 = 该分量不连接`。单位符号不是单词，界面/英文词条都不翻译。
- *
- * ## 为什么"全 0 / 负值 / 非有限"在客户端也要拦
- *
- * 服务端（`POST /api/struct/links`）会拒绝这三种输入并给字段级原因；客户端
- * 再拦一次不是为了取代服务端，而是为了**在对话框里原地标红**、不把用户已经
- * 填好的另外 5 个分量发出去再等一次往返。服务端仍是权威（返回值原样显示）。
+ * 文档层的连接只通过 `linkPropertyId` 引用 `document.linkProperties` 中的定义；
+ * 六刚度内联简写（`stiffness`）已从连接的可编辑契约与客户端界面移除。
+ * v9→v10 迁移与 v6 只读投影属于历史格式，不在本模块处理。
  *
  * ## 悬空端点：只读服务端，不再重算
  *
@@ -37,27 +31,11 @@
 import { DRAW_NODE_TOLERANCE, normalizePoint } from './draw.js'
 import { t } from './i18n.js'
 
-/** 6 个刚度分量的轴名与单位。顺序与 `DocumentLink.stiffness` 逐位一致。 */
-export const LINK_AXES = Object.freeze([
-  { key: 'k1', axis: 'UX', kind: 'translation', unit: 'N/m' },
-  { key: 'k2', axis: 'UY', kind: 'translation', unit: 'N/m' },
-  { key: 'k3', axis: 'UZ', kind: 'translation', unit: 'N/m' },
-  { key: 'k4', axis: 'RX', kind: 'rotation', unit: 'N·m/rad' },
-  { key: 'k5', axis: 'RY', kind: 'rotation', unit: 'N·m/rad' },
-  { key: 'k6', axis: 'RZ', kind: 'rotation', unit: 'N·m/rad' },
-])
-
-/** 刚度分量个数（对话框与服务端契约同值）。 */
-export const LINK_STIFFNESS_COUNT = LINK_AXES.length
-
-/** Link 的 6 个局部自由度（与 v10 `LINK_DOFS` 同序）。 */
-export const LINK_DOFS = Object.freeze(['U1', 'U2', 'U3', 'R1', 'R2', 'R3'])
-
 /** 局部轴基判定容差（与文档校验器 / 内核同量级）。 */
 const LOCAL_AXES_TOLERANCE = 1e-9
 
 /**
- * 跨包窗口事件：工作台（模型树 / 属性面板）请求打开连接的刚度对话框。
+ * 跨包窗口事件：工作台（模型树 / 属性面板）请求打开连接编辑对话框。
  *
  * `detail = { link, handled:boolean }`；视口接住后把 `handled` 置 true。
  * 用窗口事件而不是跨包 import：两个客户端插件可以单独装配（换 profile），
@@ -130,101 +108,76 @@ export function endpointLine(index, ref, point) {
   })
 }
 
-/** 一个刚度分量的紧凑写法：`1e6`、`0.5`、`1000`（与任务示例 `k3=1e6` 同形）。 */
-export function formatStiffnessNumber(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  if (value === 0) return '0'
-  const magnitude = Math.abs(value)
-  if (magnitude >= 1e4 || magnitude < 1e-3) {
-    // `toExponential()` 给 `1e+6`；用户读的是 `1e6`，去掉正号与补零。
-    return value
-      .toExponential()
-      .replace('e+', 'e')
-      .replace('e-0', 'e-')
-  }
-  return String(value)
-}
-
-/** 刚度摘要：只列非零分量，例如 `k3=1e6 N/m`（全 0 时返回"不连接"）。 */
-export function stiffnessSummary(stiffness) {
-  if (!Array.isArray(stiffness)) return t('struct.link.summary.none')
-  const parts = []
-  for (const [index, spec] of LINK_AXES.entries()) {
-    const value = stiffness[index]
-    if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) continue
-    parts.push(`${spec.key}=${formatStiffnessNumber(value)} ${spec.unit}`)
-  }
-  return parts.length === 0 ? t('struct.link.summary.none') : parts.join(' · ')
+/** 文档里可用的连接属性（只接受非空字符串 id；其余条目跳过）。 */
+function usableLinkProperties(properties) {
+  return (Array.isArray(properties) ? properties : []).filter(
+    (property) => typeof property?.id === 'string' && property.id !== '',
+  )
 }
 
 /**
- * 6 个输入 → 刚度数组。
+ * 连接属性下拉的选项与当前选中值。
  *
- * 接受字符串（DOM 输入框的 `.value`）与数字；空串按 0（输入框默认值）。
- * **一次返回全部问题**（不是第一条）：用户改一次就能保存，而不是逐个试。
+ * 空值项是必选的占位项（`disabled`），视图必须把它渲染成不可选中的提示，
+ * 不能自动选第一条属性。编辑时若引用的属性已缺失，显式追加一条"已缺失"
+ * 并保持选中，提醒用户改选现有属性后才能保存。
  *
- * @param {readonly unknown[]} rawValues
- * @returns {{ok: true, stiffness: number[]} | {ok: false, issues: {field:string,message:string}[]}}
+ * @param {readonly {id?:unknown,name?:unknown}[]|undefined} properties 文档的连接属性库
+ * @param {unknown} selectedId 当前连接引用的 linkPropertyId
+ * @returns {{options:{value:string,label:string,disabled?:boolean}[], value:string}}
  */
-export function stiffnessFromInputs(rawValues) {
-  if (!Array.isArray(rawValues) || rawValues.length !== LINK_STIFFNESS_COUNT) {
-    return {
-      ok: false,
-      issues: [{ field: 'stiffness', message: t('struct.link.error.count') }],
-    }
+export function linkPropertySelectModel(properties, selectedId) {
+  const list = usableLinkProperties(properties)
+  const options = [
+    { value: '', label: t('struct.link.field.property-placeholder'), disabled: true },
+  ]
+  for (const property of list) {
+    options.push({ value: property.id, label: String(property.name ?? property.id) })
   }
-  const issues = []
-  const stiffness = []
-  for (const [index, spec] of LINK_AXES.entries()) {
-    const raw = rawValues[index]
-    let value
-    if (typeof raw === 'number') {
-      value = raw
-    } else if (typeof raw === 'string') {
-      const trimmed = raw.trim()
-      value = trimmed === '' ? 0 : Number(trimmed)
-    } else {
-      value = Number.NaN
-    }
-    if (!Number.isFinite(value)) {
-      issues.push({
-        field: `stiffness[${index}]`,
-        message: t('struct.link.error.nonfinite', {
-          axis: spec.axis,
-          value: raw === undefined ? 'undefined' : String(raw),
-        }),
-      })
-      continue
-    }
-    if (value < 0) {
-      issues.push({
-        field: `stiffness[${index}]`,
-        message: t('struct.link.error.negative', {
-          axis: spec.axis,
-          value: formatStiffnessNumber(value),
-        }),
-      })
-      continue
-    }
-    stiffness.push(value)
+  const wanted = typeof selectedId === 'string' ? selectedId.trim() : ''
+  const existing = wanted !== '' && list.some((property) => property.id === wanted)
+  if (wanted !== '' && !existing) {
+    options.push({
+      value: wanted,
+      label: t('struct.link.field.property-missing', { id: wanted }),
+    })
+    return { options, value: wanted }
   }
-  if (issues.length > 0) return { ok: false, issues }
-  if (stiffness.every((value) => value === 0)) {
-    return {
-      ok: false,
-      issues: [{ field: 'stiffness', message: t('struct.link.error.allZero') }],
-    }
-  }
-  return { ok: true, stiffness }
+  return { options, value: existing ? wanted : '' }
 }
 
-/** 已有 Link → 输入框初值（编辑模式预填；非有限值原样给空串，让用户重填）。 */
-export function stiffnessFromLink(link) {
-  const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
-  return LINK_AXES.map((_spec, index) => {
-    const value = stiffness[index]
-    return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
-  })
+/**
+ * 提交前校验：连接必须引用当前文档里存在的一条连接属性。
+ *
+ * 没有连接属性 / 未选择 / 引用已缺失分别给可读错误；调用方据此阻止 API
+ * 调用，不能用空属性或历史六刚度简写绕过。
+ *
+ * @returns {{ok:true, linkPropertyId:string} | {ok:false, issues:{field:string,message:string}[]}}
+ */
+export function linkPropertySelection(properties, selectedId) {
+  const list = usableLinkProperties(properties)
+  const id = typeof selectedId === 'string' ? selectedId.trim() : ''
+  if (list.length === 0) {
+    return {
+      ok: false,
+      issues: [{ field: 'linkPropertyId', message: t('struct.link.error.no-properties') }],
+    }
+  }
+  if (id === '') {
+    return {
+      ok: false,
+      issues: [{ field: 'linkPropertyId', message: t('struct.link.error.property-required') }],
+    }
+  }
+  if (!list.some((property) => property.id === id)) {
+    return {
+      ok: false,
+      issues: [
+        { field: 'linkPropertyId', message: t('struct.link.error.property-missing', { id }) },
+      ],
+    }
+  }
+  return { ok: true, linkPropertyId: id }
 }
 
 /**
@@ -354,18 +307,34 @@ function linkJointsOf(jointIds, linkGround) {
   return joints
 }
 
+/** v10 连接必须给的属性引用：非空字符串，trim 后提交。 */
+function requiredLinkPropertyId(value) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(
+      t(
+        value === null
+          ? 'struct.link.error.property-invalid'
+          : 'struct.link.error.property-required',
+      ),
+    )
+  }
+  return value.trim()
+}
+
 /**
- * 新建请求体：`{ action:'create', link:{ name?, joints:[i,j], stiffness } }`。
+ * 新建请求体：`{ action:'create', link:{ name?, joints:[i,j], linkPropertyId } }`。
  *
  * v7 的连接与构件同构：两端是 **joint id**（持久身份），不再收坐标。
  * 客户端先 `POST /api/struct/joints` 把点画端点落成结点，再把 id 传进来。
+ *
+ * v10：`linkPropertyId` 必填且只能引用 `document.linkProperties` 中的定义；
+ * 请求体不再携带六刚度简写。
  *
  * 空名称**省略**（服务端把空串当非法名称；省略才是"可选"的正确表达）。
  */
 export function createLinkPayload({
   name,
   jointIds,
-  stiffness,
   beta,
   linkAxes,
   linkGround,
@@ -374,19 +343,12 @@ export function createLinkPayload({
   const ground = linkGround === true
   const joints = linkJointsOf(jointIds, ground)
   const trimmed = typeof name === 'string' ? name.trim() : ''
-  const propertyId = typeof linkPropertyId === 'string' ? linkPropertyId.trim() : ''
   const betaValue = finiteBeta(beta)
   const axes = normalizedAxes(linkAxes)
   const link = {
     ...(trimmed === '' ? {} : { name: trimmed }),
     joints,
-  }
-  if (propertyId !== '') {
-    // v10 规范方式：引用属性库；构件的 stiffness 简写不再写盘。
-    link.linkPropertyId = propertyId
-  } else {
-    if (!Array.isArray(stiffness)) throw new Error(t('struct.link.error.stiffness-required'))
-    link.stiffness = stiffness.map((value) => value)
+    linkPropertyId: requiredLinkPropertyId(linkPropertyId),
   }
   if (betaValue !== undefined && betaValue !== 0) link.beta = betaValue
   if (axes !== undefined) link.linkAxes = axes
@@ -398,16 +360,18 @@ export function createLinkPayload({
 }
 
 /**
- * 更新请求体：`{ action:'update', id, patch:{ name, stiffness } }`。
+ * 更新请求体：`{ action:'update', id, patch:{ name, linkPropertyId, ... } }`。
  *
  * 名称显式给 `null`（服务端语义：清除）而不是空串——空串会被当成"非法名称"
  * 整条 patch 被拒。端点坐标不在编辑对话框里改，所以 patch 不带 positions。
+ *
+ * v10：每次更新都必须带 `linkPropertyId`，且**不能用 `null` 清除引用**；
+ * 六刚度简写不在可提交字段里。
  */
 export function updateLinkPayload(
   id,
   {
     name,
-    stiffness,
     joints: jointIds,
     beta,
     linkAxes,
@@ -425,26 +389,7 @@ export function updateLinkPayload(
   if (jointIds !== undefined) {
     patch.joints = linkJointsOf(jointIds, linkGround === true)
   }
-  if (linkPropertyId !== undefined) {
-    if (linkPropertyId === null) {
-      patch.linkPropertyId = null
-    } else if (typeof linkPropertyId === 'string' && linkPropertyId.trim() !== '') {
-      patch.linkPropertyId = linkPropertyId.trim()
-    } else {
-      throw new Error(t('struct.link.error.property-invalid'))
-    }
-  }
-  // stiffness 显式 null = 清除旧简写（切到 Link 属性时必做，避免并存 warning）。
-  if (stiffness === null) {
-    patch.stiffness = null
-  } else if (linkPropertyId === undefined || linkPropertyId === null || linkPropertyId === '') {
-    if (stiffness !== undefined) {
-      if (!Array.isArray(stiffness)) throw new Error(t('struct.link.error.stiffness-required'))
-      patch.stiffness = stiffness.map((value) => value)
-    } else if (linkPropertyId === undefined) {
-      throw new Error(t('struct.link.error.stiffness-required'))
-    }
-  }
+  patch.linkPropertyId = requiredLinkPropertyId(linkPropertyId)
   if (beta !== undefined) {
     patch.beta = beta === null ? null : finiteBeta(beta)
   }

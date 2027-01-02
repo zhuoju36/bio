@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 标注样式 / 文字样式的客户端模型（纯逻辑）。
  *
@@ -39,11 +40,11 @@ export const DEFAULT_TEXT_HEIGHT = 300
 
 /** 管理器里可选的字体（系统缺字体时按 fallback 渲染，不阻塞打开）。 */
 export const FONT_CHOICES = Object.freeze([
-  { value: 'txt', label: 'txt（AutoCAD SHX，等宽近似）' },
-  { value: 'simsun.ttf', label: '宋体（simsun.ttf）' },
-  { value: 'simhei.ttf', label: '黑体（simhei.ttf）' },
-  { value: 'simfang.ttf', label: '仿宋（simfang.ttf）' },
-  { value: 'simkai.ttf', label: '楷体（simkai.ttf）' },
+  { value: 'txt', label: t("cad.styles.txt-autocad-shx-equal-width-approximation") },
+  { value: 'simsun.ttf', label: t("cad.styles.song-dynasty-simsun-ttf") },
+  { value: 'simhei.ttf', label: t("cad.styles.black-body-simhei-ttf") },
+  { value: 'simfang.ttf', label: t("cad.styles.imitation-song-simfang-ttf") },
+  { value: 'simkai.ttf', label: t("cad.styles.regular-script-simkai-ttf") },
   { value: 'Arial.ttf', label: 'Arial' },
   { value: 'Times New Roman.ttf', label: 'Times New Roman' },
   { value: 'Courier New.ttf', label: 'Courier New' },
@@ -51,13 +52,13 @@ export const FONT_CHOICES = Object.freeze([
 
 /** 标注样式参数的显示标签（管理器与摘要共用一份顺序）。 */
 export const DIM_STYLE_FIELDS = Object.freeze([
-  { key: 'textHeight', label: '文字高度', step: 0.5, min: 0 },
-  { key: 'arrowSize', label: '箭头大小', step: 0.5, min: 0 },
-  { key: 'extensionOffset', label: '界线偏移', step: 0.5, min: 0 },
-  { key: 'extensionExtend', label: '界线超出', step: 0.5, min: 0 },
-  { key: 'dimLineGap', label: '尺寸线间距', step: 0.5, min: 0 },
-  { key: 'precision', label: '精度（小数位）', step: 1, min: 0, max: 6, integer: true },
-  { key: 'scale', label: '总比例', step: 0.1, min: 0.01 },
+  { key: 'textHeight', label: t("cad.styles.text-height"), step: 0.5, min: 0 },
+  { key: 'arrowSize', label: t("cad.styles.arrow-size"), step: 0.5, min: 0 },
+  { key: 'extensionOffset', label: t("cad.styles.extension-line-offset"), step: 0.5, min: 0 },
+  { key: 'extensionExtend', label: t("cad.styles.extension-line-beyond-dimension-line"), step: 0.5, min: 0 },
+  { key: 'dimLineGap', label: t("cad.styles.dimension-line-spacing"), step: 0.5, min: 0 },
+  { key: 'precision', label: t("cad.styles.precision-decimals"), step: 1, min: 0, max: 6, integer: true },
+  { key: 'scale', label: t("cad.styles.overall-scale"), step: 0.1, min: 0.01 },
 ])
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
@@ -175,15 +176,15 @@ export function findTextStyle(styles, name) {
 /** 名字是否合法（非空、不含 DXF 表名禁用字符、不与别的样式重名）。 */
 export function validateStyleName(name, styles, { allowName = null } = {}) {
   const trimmed = typeof name === 'string' ? name.trim() : ''
-  if (trimmed === '') return { ok: false, message: '样式名不能为空' }
-  if (trimmed.length > 255) return { ok: false, message: '样式名过长（最多 255 个字符）' }
+  if (trimmed === '') return { ok: false, message: t("cad.styles.style-name-cannot-be-empty") }
+  if (trimmed.length > 255) return { ok: false, message: t("cad.styles.style-name-too-long-maximum-255-characters") }
   if (/[<>/\\":;?*|,=`]/.test(trimmed)) {
-    return { ok: false, message: '样式名不能包含 < > / \\ " : ; ? * | , = ` 等字符' }
+    return { ok: false, message: t("cad.styles.the-style-name-cannot-contain-characters-such-as") }
   }
   const key = trimmed.toLowerCase()
   if (key !== (allowName ?? '').trim().toLowerCase()) {
     if (styles.some((style) => style.name.toLowerCase() === key)) {
-      return { ok: false, message: `样式「${trimmed}」已存在` }
+      return { ok: false, message: t("cad.styles.style-p0-already-exists", { p0: String(trimmed) }) }
     }
   }
   return { ok: true, name: trimmed }
@@ -191,7 +192,7 @@ export function validateStyleName(name, styles, { allowName = null } = {}) {
 
 /** 生成一个不重名的副本名（`Standard 副本`、`Standard 副本 2`…）。 */
 export function copyStyleName(styles, baseName = 'Standard') {
-  const base = `${baseName} 副本`
+  const base = t("cad.styles.p0-copy", { p0: String(baseName) })
   if (!styles.some((style) => style.name.toLowerCase() === base.toLowerCase())) return base
   for (let index = 2; index < 1000; index++) {
     const candidate = `${base} ${index}`
@@ -220,39 +221,39 @@ export function copyTextStyle(styles, baseName, name) {
 export function clampStyleParam(style, key, value) {
   const field = key === 'precision' ? { integer: true, min: 0, max: 6 } : null
   const number = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(number)) return { ok: false, message: `${key} 必须是数字` }
+  if (!Number.isFinite(number)) return { ok: false, message: t("cad.styles.p0-must-be-a-number", { p0: String(key) }) }
   if (field?.integer === true) {
     const rounded = Math.round(number)
     return { ok: true, value: Math.min(field.max, Math.max(field.min, rounded)) }
   }
   if (key === 'scale') {
-    if (!(number > 0)) return { ok: false, message: '总比例必须大于 0' }
+    if (!(number > 0)) return { ok: false, message: t("cad.styles.total-proportion-must-be-greater-than-0") }
     return { ok: true, value: number }
   }
-  if (!(number >= 0)) return { ok: false, message: `${key} 不能为负` }
+  if (!(number >= 0)) return { ok: false, message: t("cad.styles.p0-cannot-be-negative", { p0: String(key) }) }
   return { ok: true, value: number }
 }
 
 /** 标注样式的一行摘要（管理器列表用）。 */
 export function dimStyleSummary(style) {
   const parts = [
-    `字高 ${formatNumber(style.textHeight)}`,
-    `箭头 ${formatNumber(style.arrowSize)}`,
-    `精度 ${style.precision}`,
+    t("cad.styles.text-height-p0", { p0: String(formatNumber(style.textHeight)) }),
+    t("cad.styles.arrow-p0", { p0: String(formatNumber(style.arrowSize)) }),
+    t("cad.styles.precision-p0", { p0: String(style.precision) }),
   ]
-  if (style.scale !== 1) parts.push(`比例 ${formatNumber(style.scale)}`)
+  if (style.scale !== 1) parts.push(t("cad.dialogs.proportion-p0", { p0: String(formatNumber(style.scale)) }))
   if (typeof style.color === 'string') parts.push(style.color)
-  parts.push(`文字 ${style.textStyle}`)
+  parts.push(t("cad.styles.text-p0", { p0: String(style.textStyle) }))
   return parts.join(' · ')
 }
 
 /** 文字样式的一行摘要。 */
 export function textStyleSummary(style) {
   const parts = [style.fontFamily]
-  if (style.bigFont !== undefined) parts.push(`大字体 ${style.bigFont}`)
-  parts.push(style.height > 0 ? `固定高 ${formatNumber(style.height)}` : '高度可变')
-  if (style.widthFactor !== 1) parts.push(`宽高比 ${formatNumber(style.widthFactor)}`)
-  if (style.oblique !== 0) parts.push(`倾斜 ${formatNumber(degrees(style.oblique))}°`)
+  if (style.bigFont !== undefined) parts.push(t("cad.styles.big-font-p0", { p0: String(style.bigFont) }))
+  parts.push(style.height > 0 ? t("cad.styles.fixed-height-p0", { p0: String(formatNumber(style.height)) }) : t("cad.styles.variable-height"))
+  if (style.widthFactor !== 1) parts.push(t("cad.styles.width-factor-p0", { p0: String(formatNumber(style.widthFactor)) }))
+  if (style.oblique !== 0) parts.push(t("cad.styles.tilt-p0", { p0: String(formatNumber(degrees(style.oblique))) }))
   return parts.join(' · ')
 }
 

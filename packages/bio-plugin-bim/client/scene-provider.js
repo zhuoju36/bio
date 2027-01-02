@@ -62,6 +62,7 @@
  * "链接 id → 页"的映射。拾取时视口逐个 provider 取最近命中。
  */
 
+import { t } from './i18n.js'
 import * as THREE from 'three'
 
 import {
@@ -529,7 +530,7 @@ export function createBimSceneProvider(options = {}) {
       ownership?.add(geometry, `bim:${elementId}:geometry`)
 
       const mesh = new THREE.Mesh(geometry, ensureMaterial())
-      mesh.name = `BIM 构件 #${elementId}`
+      mesh.name = t("bim.bim-element-0", { 0: elementId })
       mesh.userData['elementId'] = elementId
       mesh.visible = isElementVisibleById(elementId, view, indexRef)
       group.add(mesh)
@@ -739,7 +740,7 @@ export function createBimSceneProvider(options = {}) {
     const geometry = built.geometry
 
     const mesh = new THREE.Mesh(geometry, ensureMaterial())
-    mesh.name = `BIM 页 #${pageRecords.length}`
+    mesh.name = t("bim.bim-page-0", { 0: pageRecords.length })
     mesh.visible = true
     group.add(mesh)
 
@@ -1265,7 +1266,7 @@ export function createBimSceneProvider(options = {}) {
     ownership = context.ownership
     requestRender = typeof context.requestRender === 'function' ? context.requestRender : null
     group = new THREE.Group()
-    group.name = 'BIM 模型'
+    group.name = t("bim.bim-model")
     group.visible = groupVisible
     // 变换可能在 build 之前就通过 setTransform 设好（视口先创建 provider、
     // 再喂几何）；这里补应用一次，避免第一帧按单位变换画在原位。

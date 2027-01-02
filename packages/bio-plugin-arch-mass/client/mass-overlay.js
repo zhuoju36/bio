@@ -44,6 +44,7 @@
  * 插件相同（页面 import map → `/vendor/three.module.js`）。
  */
 
+import { t } from './i18n.js'
 import * as THREE from 'three'
 
 import { sliceMeshLevels } from './semantics/index.js'
@@ -108,7 +109,7 @@ function readUnitScale(snapshot) {
   if (unit === 'm') return { ok: true, scale: 1000, lengthUnit: 'm' }
   return {
     ok: false,
-    reason: `不支持的视口长度单位 ${JSON.stringify(unit)}：叠加层只接受 mm / m（不猜比例尺）`,
+    reason: t('archmass.unsupported-viewport-length-unit-0-overlays', { 0: JSON.stringify(unit) }),
   }
 }
 
@@ -121,7 +122,7 @@ function readUnitScale(snapshot) {
 function sceneBoundsOf(snapshot, scale) {
   const meshes = Array.isArray(snapshot?.meshes) ? snapshot.meshes : []
   if (meshes.length === 0) {
-    return { ok: false, reason: '场景没有体块（sceneMesh().meshes 为空）：叠加层不显示' }
+    return { ok: false, reason: t('archmass.the-scene-has-no-bodies-scenemesh-meshes-is-2') }
   }
   let minX = Infinity
   let minY = Infinity
@@ -150,7 +151,7 @@ function sceneBoundsOf(snapshot, scale) {
     }
   }
   if (vertexCount === 0) {
-    return { ok: false, reason: '场景网格里没有有限坐标顶点：叠加层不显示' }
+    return { ok: false, reason: t('archmass.the-scene-mesh-has-no-finite-coordinate') }
   }
   return {
     ok: true,
@@ -414,9 +415,9 @@ export function createMassSceneProvider(options = {}) {
         skippedSlicing: true,
         floorAreaEntries: [],
         note:
-          `已标注体块 ${info.bodyIds.length} 个 / 顶点 ${info.vertexCount} 个，超过逐层切片阈值` +
-          `（>${MAX_SLICE_BODY_COUNT} 个或 >${MAX_SLICE_VERTEX_COUNT} 顶点）：` +
-          '只画标高线与轴网，跳过楼板线。',
+          t('archmass.0-annotated-bodies-1-vertices-above-the-storey', { 0: info.bodyIds.length, 1: info.vertexCount }) +
+          t('archmass.0-bodies-or-1-vertices', { 0: MAX_SLICE_BODY_COUNT, 1: MAX_SLICE_VERTEX_COUNT }) +
+          t('archmass.showing-only-level-lines-and-grids-skipping'),
       }
     }
     let slicedBodyCount = 0
@@ -516,12 +517,12 @@ export function createMassSceneProvider(options = {}) {
     const notes = []
     if (missingBodyIds.length > 0) {
       notes.push(
-        `场景里找不到 ${missingBodyIds.length} 个已标注 body（${missingBodyIds.slice(0, 3).join('、')}` +
-          `${missingBodyIds.length > 3 ? '…' : ''}）：它们的楼板线未生成`,
+        t('archmass.0-annotated-bodies-were-not-found-in-the-scene-1', { 0: missingBodyIds.length, 1: missingBodyIds.slice(0, 3).join('、') }) +
+          t('archmass.0-their-slab-lines-were-not-generated', { 0: missingBodyIds.length > 3 ? '…' : '' }),
       )
     }
     if (failedLevelCount > 0) {
-      notes.push(`${failedLevelCount} 个楼层的切片未形成闭合环（M0 明确不猜），已跳过`)
+      notes.push(t('archmass.0-storeys-did-not-slice-into-a-closed-loop-m0', { 0: failedLevelCount }))
     }
     return {
       bodyCount: info.bodyIds.length,
@@ -536,7 +537,7 @@ export function createMassSceneProvider(options = {}) {
 
   function readSceneMesh() {
     if (viewport === null || typeof viewport.sceneMesh !== 'function') {
-      return { ok: false, reason: '宿主没有 api.viewport.sceneMesh：叠加层无法确定场景范围' }
+      return { ok: false, reason: t('archmass.the-host-has-no-api-viewport-scenemesh-overlays') }
     }
     let snapshot
     try {
@@ -544,11 +545,11 @@ export function createMassSceneProvider(options = {}) {
     } catch (error) {
       return {
         ok: false,
-        reason: `读取场景网格失败：${error instanceof Error ? error.message : String(error)}`,
+        reason: t('archmass.failed-to-read-the-scene-mesh-0', { 0: error instanceof Error ? error.message : String(error) }),
       }
     }
     if (snapshot === null || snapshot === undefined) {
-      return { ok: false, reason: '视口还没有网格快照（sceneMesh() 返回 null）：叠加层不显示' }
+      return { ok: false, reason: t('archmass.the-viewport-has-no-mesh-snapshot-yet-scenemesh') }
     }
     return { ok: true, snapshot }
   }
@@ -585,7 +586,7 @@ export function createMassSceneProvider(options = {}) {
     }
     if (documentSnapshot === null) {
       const note =
-        '文档还没有体块语义（bio.arch-mass.doc.v1）：保存标高/体块/轴网后叠加层才显示。'
+        t('archmass.the-document-has-no-massing-semantics-bio-arch-2')
       floorAreas?.clear()
       lastStats = emptyStats(note, bounds, unit)
       publishNote(note)
@@ -603,7 +604,7 @@ export function createMassSceneProvider(options = {}) {
     const notes = []
     if (floors.note !== null) notes.push(floors.note)
     if (grids.clampedCount > 0) {
-      notes.push(`${grids.clampedCount} 条轴线坐标超出场景包围盒，已截断到边界`)
+      notes.push(t('archmass.0-grid-coordinates-fell-outside-the-scene', { 0: grids.clampedCount }))
     }
     const note = notes.length === 0 ? null : notes.join('；')
     lastStats = {
@@ -664,9 +665,9 @@ export function createMassSceneProvider(options = {}) {
   const provider = {
     id,
     build(context) {
-      if (built) throw new Error('体块场景 provider 已经 build 过；请先 dispose 再重建。')
+      if (built) throw new Error(t('archmass.the-massing-scene-provider-is-already-built'))
       if (context === null || typeof context !== 'object') {
-        throw new TypeError('SceneProviderContext 缺失。')
+        throw new TypeError(t('archmass.sceneprovidercontext-is-missing'))
       }
       const targetScene = context.scene
       if (
@@ -674,7 +675,7 @@ export function createMassSceneProvider(options = {}) {
         typeof targetScene !== 'object' ||
         typeof targetScene.add !== 'function'
       ) {
-        throw new TypeError('体块场景 provider 需要 three 场景（context.scene.add 不存在）。')
+        throw new TypeError(t('archmass.the-massing-scene-provider-needs-a-three-scene'))
       }
       scene = targetScene
       ownership = context.ownership ?? null

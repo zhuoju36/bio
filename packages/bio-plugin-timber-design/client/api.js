@@ -5,6 +5,7 @@
  * 变成 `Error`。不缓存、不猜状态——缓存归 `panel.js` 的 `loadState()`。
  */
 
+import { t } from './i18n.js'
 const BASE = '/api/timber'
 
 async function request(path, init = {}) {
@@ -26,7 +27,7 @@ async function request(path, init = {}) {
   if (!response.ok || payload === null || payload.ok === false) {
     const message =
       payload?.error?.message ??
-      (text === '' ? `请求失败（HTTP ${response.status}）` : text.slice(0, 400))
+      (text === '' ? t('timber.ui.request-failed-http-status', { status: response.status }) : text.slice(0, 400))
     const error = new Error(message)
     error.status = response.status
     error.code = payload?.error?.code

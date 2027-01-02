@@ -126,7 +126,6 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-aluminum-design',
       'bio-plugin-timber-design',
       'bio-plugin-struct-drawings',
-      'bio-plugin-struct-material-takeoff',
       'bio-plugin-struct-quantity-takeoff',
       'bio-plugin-files',
     ])

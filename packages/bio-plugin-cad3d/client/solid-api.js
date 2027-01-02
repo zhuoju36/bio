@@ -24,6 +24,8 @@
  * 如实显示服务端原文 / 404，不假装成功。
  */
 
+import { t } from './i18n.js'
+
 /** `/api/solid/*` 端点（唯一来源；测试与命令都从这里取）。 */
 export const SOLID_ENDPOINTS = Object.freeze({
   status: '/api/solid/status',
@@ -114,10 +116,10 @@ export function describeHttpFailure(status, payload) {
   if (message.trim() === '') {
     message =
       status === 503
-        ? '三维内核未就绪（HTTP 503）。'
+        ? t('cad3d.kernel.n-3d-kernel-not-ready-http-503')
         : status === 404
-          ? '三维内核接口不存在（HTTP 404）：服务端可能还没有合并 P8.0。'
-          : `三维内核请求失败（HTTP ${status}）。`
+          ? t('cad3d.kernel.n-3d-kernel-endpoint-not-found-http-404-the')
+          : t('cad3d.kernel.n-3d-kernel-request-failed-http-p0', { p0: status })
   }
   if (code.trim() === '') code = status === 503 ? 'solid-kernel-not-ready' : `http-${status}`
   return { ok: false, code, status, message }
@@ -168,13 +170,13 @@ export function normalizeEdges(edges) {
  * @returns {{ok:true, mesh:{positions:Float32Array,normals:Float32Array|null,indices:Uint32Array|null,edges:Float32Array|null}, faceCount:number|null, triangleCount:number}} | {ok:false,code:string,message:string}
  */
 export function normalizeTessellation(payload) {
-  if (!isRecord(payload)) return invalid('网格响应不是对象。')
+  if (!isRecord(payload)) return invalid(t('cad3d.kernel.mesh-response-is-not-an-object'))
   if (payload.ok !== true) return { ...describePayloadFailure(payload), code: 'tessellation-failed' }
   const mesh = payload.mesh
-  if (!isRecord(mesh)) return invalid('网格响应缺少 mesh。')
-  if (!isFiniteArray(mesh.positions)) return invalid('mesh.positions 不是有限数字数组。')
+  if (!isRecord(mesh)) return invalid(t('cad3d.kernel.mesh-response-is-missing-mesh'))
+  if (!isFiniteArray(mesh.positions)) return invalid(t('cad3d.kernel.mesh-positions-is-not-an-array-of-finite-numbers'))
   if (mesh.positions.length < 9 || mesh.positions.length % 3 !== 0) {
-    return invalid(`mesh.positions 长度 ${mesh.positions.length} 不是至少 3 个顶点的三元组。`)
+    return invalid(t('cad3d.kernel.mesh-positions-length-p0-is-not-a-triple-array', { p0: mesh.positions.length }))
   }
   const vertexCount = mesh.positions.length / 3
 
@@ -182,7 +184,7 @@ export function normalizeTessellation(payload) {
   // `null` 与"缺字段"同义：内核可能显式返回 null（没有法线时由客户端计算）。
   if (mesh.normals !== undefined && mesh.normals !== null) {
     if (!isFiniteArray(mesh.normals) || mesh.normals.length !== mesh.positions.length) {
-      return invalid('mesh.normals 长度与 positions 不一致。')
+      return invalid(t('cad3d.kernel.mesh-normals-length-does-not-match-positions'))
     }
     normals = Float32Array.from(mesh.normals)
   }
@@ -197,7 +199,7 @@ export function normalizeTessellation(payload) {
         (item) => !Number.isInteger(item) || item < 0 || item >= vertexCount,
       )
     ) {
-      return invalid('mesh.indices 必须是顶点范围内的三元组索引。')
+      return invalid(t('cad3d.kernel.mesh-indices-must-be-triangle-indices-within'))
     }
     indices = Uint32Array.from(mesh.indices)
   }
@@ -222,7 +224,7 @@ export function normalizeTessellation(payload) {
           (faceCount !== null && item >= faceCount),
       )
     ) {
-      return invalid('mesh.faceOfTriangle 必须是每个三角形一项的面序号。')
+      return invalid(t('cad3d.kernel.mesh-faceoftriangle-must-provide-one-face-index'))
     }
     faceOfTriangle = Uint32Array.from(mesh.faceOfTriangle)
   }
@@ -306,7 +308,7 @@ export function normalizeStatus(payload) {
     features: [],
   }
   if (!isRecord(payload)) {
-    return { ...base, code: 'invalid-status', message: '三维内核状态响应不是对象。' }
+    return { ...base, code: 'invalid-status', message: t('cad3d.kernel.n-3d-kernel-status-response-is-not-an-object') }
   }
   if (payload.ok !== true) {
     const failure = describePayloadFailure(payload)
@@ -379,12 +381,12 @@ export function kernelCapabilitySummary(kernel) {
     .map((entry) => entry.feature)
   const nativeOnlyText =
     unavailableNativeOnly.length > 0
-      ? `${unavailableNativeOnly.join(' / ')} 为 native-only，当前 ${backend} 后端不可用`
-      : 'native-only 能力清单不可用'
+      ? t('cad3d.kernel.p0-is-native-only-the-current-p1-backend-is', { p0: unavailableNativeOnly.join(' / '), p1: backend })
+      : t('cad3d.kernel.native-only-capability-list-is-unavailable')
   return (
-    `内核 ${backend}：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；` +
-    `${nativeOnlyText}；文档级修剪/连接/恢复不依赖内核 trimHistory/untrim（历史是文档对象）；` +
-    '多边形网格支持 3..=N 原生面表、折痕法向与拓扑编辑（3dm 暂限于三角/四边，n-gon 分组待 M0b ON_MeshNgonList）。'
+    t('cad3d.kernel.kernel-p0-trim-by-curve-requires-a-closed', { p0: backend }) +
+    t('cad3d.kernel.p0-document-level-trim-join-restore-does-not', { p0: nativeOnlyText }) +
+    t('cad3d.kernel.polygon-meshes-support-3-n-native-face-tables')
   )
 }
 
@@ -402,9 +404,9 @@ export function formatMegabytes(bytes) {
  * 是两件事。点状态项会重试 status（见插件 apply）。
  */
 export function formatKernelStatusText(kernel) {
-  if (kernel?.ready !== true) return '三维内核未就绪'
+  if (kernel?.ready !== true) return t('cad3d.kernel.n-3d-kernel-not-ready')
   const count = Number.isInteger(kernel.bodyCount) && kernel.bodyCount >= 0 ? kernel.bodyCount : 0
-  return `三维内核 · ${count} 体 · ${formatMegabytes(kernel.heapBytes)} MB`
+  return t('cad3d.kernel.n-3d-kernel-p0-bodies-p1-mb', { p0: count, p1: formatMegabytes(kernel.heapBytes) })
 }
 
 /** 状态项颜色：未就绪时 muted；可用时让外壳用普通色。 */

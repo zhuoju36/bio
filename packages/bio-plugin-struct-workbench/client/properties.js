@@ -52,7 +52,6 @@ import {
   linkJointPoints,
   linkMemberById,
   linkPropertyRowsOf,
-  linkStiffnessRows,
   linkTreeLabel,
   linkWarnings,
 } from './link-model.js'
@@ -650,15 +649,17 @@ function compositeParameterText(section) {
   if (composite === null || typeof composite !== 'object') return ''
   const parts = []
   if (typeof composite.code === 'string' && composite.code.trim() !== '') {
-    parts.push(`规范 ${composite.code.trim()}`)
+    parts.push(t('workbench.properties.composite.code', { code: composite.code.trim() }))
   }
   if (typeof composite.confinement === 'string' && composite.confinement.trim() !== '') {
-    parts.push(`约束 ${composite.confinement.trim()}`)
+    parts.push(
+      t('workbench.properties.composite.confinement', { value: composite.confinement.trim() }),
+    )
   }
   if (typeof composite.slip === 'string' && composite.slip.trim() !== '') {
-    parts.push(`滑移 ${composite.slip.trim()}`)
+    parts.push(t('workbench.properties.composite.slip', { value: composite.slip.trim() }))
   }
-  return parts.join('；')
+  return parts.join(t('workbench.loads.transfer.summary-separator'))
 }
 
 /** 截面族显示名（v8 三族）。 */
@@ -2482,13 +2483,7 @@ function physicalRowLabels() {
 
 function isPhysicalRow(row) {
   const label = String(row?.label ?? '')
-  if (physicalRowLabels().has(label)) return true
-  // 连接刚度的 6 行是动态标签（`平动 UX` / `转动 RX`），按前缀归类，
-  // 不去枚举 12 个中英文组合。
-  return (
-    label.startsWith(`${t('workbench.link.translation')} `) ||
-    label.startsWith(`${t('workbench.link.rotation')} `)
-  )
+  return physicalRowLabels().has(label)
 }
 
 /* ─────────────────────────── 荷载标签的数据层 ─────────────────────────── */
@@ -3549,22 +3544,7 @@ function buildPropertiesCore(view) {
         ? []
         : [row(t('workbench.link.link-axes'), axesText)]),
       ...(ground === undefined ? [] : [row(t('workbench.link.link-ground'), ground)]),
-      ...(propertyRows === undefined
-        ? linkStiffnessRows(link).map((spec) =>
-            row(`${t(`workbench.link.${spec.kind}`)} ${spec.axis}`, spec.value),
-          )
-        : [
-            ...propertyRows.map((entry) => row(entry.label, entry.value)),
-            // 并存时以 linkPropertyId 为准；明确告诉用户旧简写被忽略，不静默。
-            ...(Array.isArray(link.stiffness)
-              ? [
-                  row(
-                    t('workbench.link.property-legacy-ignored'),
-                    t('workbench.link.property-legacy-ignored-value'),
-                  ),
-                ]
-              : []),
-          ]),
+      ...propertyRows.map((entry) => row(entry.label, entry.value)),
     ]
     return {
       empty: false,

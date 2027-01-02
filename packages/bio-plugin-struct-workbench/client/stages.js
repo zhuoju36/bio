@@ -18,6 +18,8 @@
  * 本文件只做并集与排序解释，不改文档；所有函数对畸形输入不抛异常：
  * 阶段数据坏了应显示"无法判断该阶段活动集"，而不是让整个模型树崩掉。
  */
+import { t } from './i18n.js'
+
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
@@ -264,7 +266,7 @@ function stageEntryOf(document, stage, index, id, kind) {
     name:
       typeof source.name === 'string' && source.name.length > 0
         ? source.name
-        : `未命名阶段 ${index + 1}`,
+        : t('workbench.stage.unnamed', { index: index + 1 }),
     stageKind: kind,
     activates: [...new Set(activates)].sort((left, right) => left - right),
     deactivates: [...new Set(deactivates)].sort((left, right) => left - right),

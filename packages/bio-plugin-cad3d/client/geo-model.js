@@ -58,38 +58,43 @@ import {
   polySurfaceFaceRanges,
 } from './geo-polysurface-subobject.js'
 import { buildPolyMeshData, decodeMeshPolyTopology } from './geo-mesh-poly.js'
+import { t } from './i18n.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
-  point: '点',
-  line: '直线',
-  arc: '圆弧',
-  ellipse: '椭圆',
-  polyline: '多段线',
-  polycurve: '复合曲线',
-  'nurbs-curve': 'NURBS 曲线',
-  'nurbs-surface': 'NURBS 曲面',
-  'trimmed-curve': '修剪曲线',
-  'offset-curve': '偏移曲线',
-  'planar-surface': '矩形面',
-  'extrude-surface': '拉伸面',
-  'revolve-surface': '旋转面',
-  'loft-surface': '放样面',
-  'sweep-surface': '扫掠面',
-  'patch-surface': '补面',
-  'trimmed-surface': '修剪面',
-  'joined-surface': '缝合面',
-  'offset-surface': '偏移面',
-  'shell-surface': '壳面',
-  polysurface: '多重曲面',
-  brep: '中性 B-Rep',
-  mesh: '网格',
+  get point() { return t('cad3d.command.geo.point.title') },
+  get line() { return t('cad3d.panel.line') },
+  get arc() { return t('cad3d.model.arc') },
+  get ellipse() { return t('cad3d.panel.ellipse') },
+  get polyline() { return t('cad3d.panel.polyline') },
+  get polycurve() { return t('cad3d.model.polycurve') },
+  get 'nurbs-curve'() { return t('cad3d.model.nurbs-curve') },
+  get 'nurbs-surface'() { return t('cad3d.model.nurbs-surface') },
+  get 'trimmed-curve'() { return t('cad3d.dialog.trim-curve') },
+  get 'offset-curve'() { return t('cad3d.dialog.offset-curve') },
+  get 'planar-surface'() { return t('cad3d.command.geo.surface.title') },
+  get 'extrude-surface'() { return t('cad3d.dialog.extrude-surface') },
+  get 'revolve-surface'() { return t('cad3d.dialog.revolve-surface') },
+  get 'loft-surface'() { return t('cad3d.model.loft-surface') },
+  get 'sweep-surface'() { return t('cad3d.model.sweep-surface') },
+  get 'patch-surface'() { return t('cad3d.model.patch-surface') },
+  get 'trimmed-surface'() { return t('cad3d.model.trimmed-surface') },
+  get 'joined-surface'() { return t('cad3d.model.sewn-surface') },
+  get 'offset-surface'() { return t('cad3d.model.offset-surface') },
+  get 'shell-surface'() { return t('cad3d.model.shell-surface') },
+  get polysurface() { return t('cad3d.panel.polysurface') },
+  get brep() { return t('cad3d.model.neutral-b-rep') },
+  get mesh() { return t('cad3d.ribbon.tab.mesh') },
   // 块族（P237/B1 文档层，P241 UI）：定义只在浏览器/属性面板里出现，
   // 实例在视口里展开定义几何显示；两者共用一份中文名。
-  'block-definition': '块定义',
-  'block-instance': '块实例',
+  get 'block-definition'() { return t('cad3d.dialog.block-definition') },
+  get 'block-instance'() { return t('cad3d.browser.block-instances') },
   // 注释族（P216 文档层，P217 UI）：列表/属性面板/状态栏共用一份中文名。
-  ...GEO_ANNOTATION_LABELS,
+  // 不能直接 spread：getter 在展开时会被求值，annotation 标签会冻结成加载时语言。
+  get 'linear-dimension'() { return GEO_ANNOTATION_LABELS['linear-dimension'] },
+  get 'text'() { return GEO_ANNOTATION_LABELS.text },
+  get 'leader'() { return GEO_ANNOTATION_LABELS.leader },
+  get 'level'() { return GEO_ANNOTATION_LABELS.level },
 })
 
 /**
@@ -199,13 +204,13 @@ export const GEO_PICK_PRIORITY = Object.freeze({
 
 /** 面板分组：点 / 曲线（九种）/ 注释（四种）/ 面（六种曲面）/ 网格 / 块（P241）。 */
 export const GEO_GROUPS = Object.freeze([
-  { key: 'points', title: '点', kinds: ['point'] },
-  { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
-  { key: 'annotations', title: '注释', kinds: [...GEO_ANNOTATION_KINDS] },
-  { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
+  { key: 'points', get title() { return t('cad3d.command.geo.point.title') }, kinds: ['point'] },
+  { key: 'curves', get title() { return t('cad3d.ribbon.tab.curve') }, kinds: [...GEO_CURVE_KINDS] },
+  { key: 'annotations', get title() { return t('cad3d.ribbon.tab.annotate') }, kinds: [...GEO_ANNOTATION_KINDS] },
+  { key: 'surfaces', get title() { return t('cad3d.commandoptions.face') }, kinds: [...GEO_SURFACE_KINDS] },
   { key: 'breps', title: 'B-Rep', kinds: ['brep'] },
-  { key: 'meshes', title: '网格', kinds: ['mesh'] },
-  { key: 'blocks', title: '块', kinds: ['block-definition', 'block-instance'] },
+  { key: 'meshes', get title() { return t('cad3d.ribbon.tab.mesh') }, kinds: ['mesh'] },
+  { key: 'blocks', get title() { return t('cad3d.ribbon.group.block') }, kinds: ['block-definition', 'block-instance'] },
 ])
 
 /** 对象是否属于曲面族（与服务端 `isSurfaceKind` 同一份清单）。 */
@@ -406,7 +411,7 @@ const BLOCK_RENDER_MAX_DEPTH = 32
  */
 export function expandBlockInstanceGeometry(document, instance) {
   if (!isArchDocument(document) || !isBlockInstance(instance)) {
-    return { ok: false, primitives: [], warnings: [], reason: '不是块实例或文档不可读。' }
+    return { ok: false, primitives: [], warnings: [], reason: t('cad3d.model.not-a-block-instance-or-the-document-is') }
   }
   const definition = findBlockDefinition(document, instance.definitionId)
   if (definition === undefined) {
@@ -414,7 +419,7 @@ export function expandBlockInstanceGeometry(document, instance) {
       ok: false,
       primitives: [],
       warnings: [],
-      reason: `块实例 ${instance.id} 引用的定义 ${String(instance.definitionId)} 不存在。`,
+      reason: t('cad3d.model.block-instance-p0-references-definition-p1', { p0: instance.id, p1: String(instance.definitionId) }),
     }
   }
   const state = { primitives: [], warnings: [], nextSource: 0 }
@@ -449,7 +454,7 @@ function pushPrimitive(state, primitive) {
 
 function expandDefinitionPrimitives(document, definition, transforms, state, path, depth) {
   if (depth > BLOCK_RENDER_MAX_DEPTH) {
-    state.warnings.push(`块定义 ${definition.id} 嵌套超过 ${BLOCK_RENDER_MAX_DEPTH} 层，已停止展开。`)
+    state.warnings.push(t('cad3d.model.block-definition-p0-nests-deeper-than-p1-levels', { p0: definition.id, p1: BLOCK_RENDER_MAX_DEPTH }))
     return
   }
   const localDocument = blockLocalDocument(document, definition)
@@ -459,12 +464,12 @@ function expandDefinitionPrimitives(document, definition, transforms, state, pat
     if (inner.kind === 'block-definition') continue
     if (inner.kind === 'block-instance') {
       if (path.has(inner.definitionId)) {
-        state.warnings.push(`块定义 ${definition.id} 内出现成环引用 ${inner.definitionId}，跳过该嵌套实例。`)
+        state.warnings.push(t('cad3d.model.block-definition-p0-contains-a-cyclic-reference', { p0: definition.id, p1: inner.definitionId }))
         continue
       }
       const nested = findBlockDefinition(document, inner.definitionId)
       if (nested === undefined) {
-        state.warnings.push(`块实例 ${inner.id} 引用的定义 ${String(inner.definitionId)} 不存在，跳过。`)
+        state.warnings.push(t('cad3d.model.block-instance-p0-references-definition-p1-2', { p0: inner.id, p1: String(inner.definitionId) }))
         continue
       }
       const nextPath = new Set(path)
@@ -481,7 +486,7 @@ function expandDefinitionPrimitives(document, definition, transforms, state, pat
     }
     const primitive = blockPrimitiveOf(localDocument, inner, transforms)
     if (primitive === null) {
-      state.warnings.push(`块定义 ${definition.id} 内的 ${inner.id}（${inner.kind}）无法显示，已跳过。`)
+      state.warnings.push(t('cad3d.model.p1-p2-inside-block-definition-p0-cannot-be', { p0: definition.id, p1: inner.id, p2: inner.kind }))
       continue
     }
     pushPrimitive(state, primitive)
@@ -838,14 +843,14 @@ export function layerDeleteTargets(layers, layerId) {
  */
 export function buildDeleteLayerPayload(layer, moveTo) {
   const id = typeof layer?.id === 'string' ? layer.id.trim() : ''
-  if (id === '') return { ok: false, message: '删除图层需要图层 id。' }
+  if (id === '') return { ok: false, message: t('cad3d.model.deleting-a-layer-requires-a-layer-id') }
   const count = Number.isFinite(layer?.count) && layer.count > 0 ? Math.floor(layer.count) : 0
   if (count === 0) return { ok: true, payload: { id } }
   const target = typeof moveTo === 'string' ? moveTo.trim() : ''
   if (target === '') {
-    return { ok: false, message: `图层上有 ${count} 个对象，请选择迁移目标图层后再删除。` }
+    return { ok: false, message: t('cad3d.model.the-layer-has-p0-objects-choose-a-migration', { p0: count }) }
   }
-  if (target === id) return { ok: false, message: '迁移目标不能是被删除的图层本身。' }
+  if (target === id) return { ok: false, message: t('cad3d.model.the-migration-target-cannot-be-the-layer-being') }
   return { ok: true, payload: { id, moveTo: target } }
 }
 
@@ -3629,7 +3634,7 @@ export function describeObject(document, id, extras = {}) {
     summary.nestingDepth = blockDefinitionNestingDepth(document, object.id)
     summary.objectKinds = [...new Set(definitionObjects.map((inner) => inner?.kind).filter(Boolean))]
     // 块定义不在模型空间，不能移动/旋转；面板给明确原因而不是一排「—」。
-    summary.transformHint = '定义不直接显示，请在实例上插入/变换'
+    summary.transformHint = t('cad3d.model.definitions-are-not-displayed-directly-insert')
     return summary
   }
   if (object.kind === 'block-instance') {
@@ -3766,7 +3771,7 @@ export function describeObject(document, id, extras = {}) {
     summary.rational = weights !== undefined
     if (weights !== undefined) summary.weights = weights
     summary.controlPointGroups = [
-      { label: '极点', pointCount: poleCount, readOnly: false, kind: 'curve' },
+      { label: t('cad3d.panel.poles'), pointCount: poleCount, readOnly: false, kind: 'curve' },
     ]
     // 初等提示：属性面板按 `primitive.kind` 显示“线/折线/圆/弧/椭圆/样条”的
     // 专属参数；提示缺失时只显示 NURBS 字段（自由曲线）。
@@ -3776,12 +3781,12 @@ export function describeObject(document, id, extras = {}) {
       summary.primitiveKind = primitive.kind
       summary.kindLabel =
         {
-          line: '直线',
-          polyline: '多段线',
-          circle: '圆',
-          arc: '弧',
-          ellipse: '椭圆',
-          spline: '样条',
+          line: t('cad3d.panel.line'),
+          polyline: t('cad3d.panel.polyline'),
+          circle: t('cad3d.panel.circle'),
+          arc: t('cad3d.panel.arc'),
+          ellipse: t('cad3d.panel.ellipse'),
+          spline: t('cad3d.panel.spline'),
         }[primitive.kind] ?? summary.kindLabel
       switch (primitive.kind) {
         case 'line':
@@ -4042,7 +4047,7 @@ export function describeObject(document, id, extras = {}) {
         summary.brepTessellationError =
           typeof brepTessellation.error.message === 'string'
             ? brepTessellation.error.message
-            : '三角化失败'
+            : t('cad3d.model.tessellation-failed')
         summary.brepTessellationErrorCode =
           typeof brepTessellation.error.code === 'string'
             ? brepTessellation.error.code

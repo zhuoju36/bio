@@ -9,6 +9,7 @@ import {
   findByData,
   findButtonByText,
 } from './dom-stub.js'
+import { setLocale } from '../i18n.js'
 import { createFixtureDocument } from './fixtures.js'
 
 function memoryStorage(initial = {}) {
@@ -657,4 +658,23 @@ test('三视图对话框：无选择时报错，宿主无对话框时给出三�
   assert.match(notifications[0].message, /无法打开结构三视图/)
   assert.ok(!notifications[0].message.includes('体系构成图'))
   assert.equal(notifications[0].kind, 'error')
+})
+
+
+test('English UI：体系构成对话框标题 / 编组区 / 按钮为英文', async () => {
+  setLocale('en-US')
+  let harness
+  try {
+    harness = createHarness()
+    assert.ok(await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1))
+    const text = harness.root.textContent ?? ''
+    assert.match(text, /Groups \(explicit only\)/)
+    assert.match(text, /Generate preview/)
+    assert.match(text, /Export DXF/)
+    assert.match(text, /Export PNG/)
+    assert.doesNotMatch(text, /编组（仅显式编组）|生成预览|导出 DXF/)
+  } finally {
+    harness?.handle?.close?.()
+    setLocale('zh-CN')
+  }
 })

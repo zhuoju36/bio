@@ -1,10 +1,9 @@
 /**
- * 荷载相关命令：荷载页「定义」组的「荷载样式…」「生成组合」，以及「卸载」组的删除。
+ * 荷载相关命令：荷载页「定义」组的「荷载样式…」，以及「卸载」组的删除。
  *
  * | id | tab | 行为 |
  * |---|---|---|
  * | `struct.load.style` | load | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
- * | `struct.load.generate-combinations` | load | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
  * | `struct.load.remove` | load | 删除**选中的**那条荷载（独立「卸载」组）；没有选中就提示去哪选 |
  *
  * 「编辑荷载…」的 Ribbon 按钮（原 `struct.load.edit` 与独占的 `load-edit`「编辑」组）
@@ -13,13 +12,16 @@
  * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
  * `struct.define.combination` 两条；这里曾注册过 `struct.load.case` /
  * `struct.load.combination`，与定义页重复，已删除（每个对话框恰好一个入口）。
- * 它们的 group / order 与本文件的两条共用 `load-definition`（组名「定义」），
+ * 组合的自动生成入口已移入「定义荷载组合」对话框（`combination-dialog.js`），
+ * 不再占用荷载页 Ribbon 的「定义」组。
+ *
+ * 它们的 group / order 与本文件的样式共用 `load-definition`（组名「定义」），
  * 组秩按组内最小 order（10）计，因此排在整个荷载页最前。
  *
  * ## 为什么荷载样式留在这个文件（而不是挪去 index.js）
  *
- * 样式对话框的控制器与生成组合共用这里的 `guardModelEdit` / `notify` /
- * 刷新链路；把它挪到 index.js 会让同一个 `struct.load.*` 命令族分居两处、
+ * 样式对话框的控制器与删除荷载共用这里的 `notify` / 刷新链路；把它挪到
+ * index.js 会让同一个 `struct.load.*` 命令族分居两处、
  * 注入的 `dialogs` 替身也要跟着拆。**单一来源**优先，只把 tab/group 改成
  * 定义页即可。
  *
@@ -39,33 +41,20 @@
  * 没有选中就**什么都不删**，并提示到底栏荷载表里选一条——这比"猜第一条"
  * 安全得多（猜错会静默改小结果）。
  *
- * ## 生成组合为什么不写死生成器
- *
- * 生成器清单归数据源（`source.combinationGenerators()`，服务端注册表）。宿主
- * 没桥接清单时退回 `prompt` 让用户填 id，而不是前端写死 `gb50068-auto`：
- * 写死会让"只装了另一本规范"或"改了 id"的 profile 静默生成错误组合。
  */
 
-import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { guardDialogEntry } from './lock-rules.js'
 import { guardModelEdit } from './model-lock.js'
 
 import {
-  createDialogKit,
   openLoadPickerDialog,
   openPatternDialog,
 } from './load-editor-dialog.js'
 import { requireConfirm } from './dialog-confirm.js'
 
-/** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
-const DEFINE_TAB = 'define'
-
 /** 荷载页：只保留施加/卸载。 */
 const LOAD_TAB = 'load'
-
-/** 生成组合对话框的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
-export const GENERATE_COMBINATIONS_DIALOG_ID = 'struct-workbench.generate-combinations'
 
 /** 24×24 Inline SVG（与骨架同形：占位删掉后按钮外观不跳变）。 */
 const svg = (body) =>
@@ -75,12 +64,7 @@ const svg = (body) =>
 
 const ICONS = {
   load: svg('<path d="M12 3v14M7 12l5 5 5-5M4 21h16"/>'),
-  settings: svg(
-    '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
-      'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
-  ),
   unload: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
-  edit: svg('<path d="M4 20h4l11-11-4-4L4 16v4z"/><path d="M13 5l4 4"/>'),
 }
 
 function messageOf(error) {
@@ -89,62 +73,6 @@ function messageOf(error) {
 
 function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-/**
- * 规范化生成器清单。
- *
- * 数据源可能给 `[{ id, label }]`、`["id"]`、`{ generators: [...] }` 或
- * `{ list: [...] }`（桥接层版本不同）。**无法识别返回 `undefined`**（不是空数组）
- * ——前者是"宿主没提供清单"，后者是"提供了但没有生成器"，两者的下一步不同。
- *
- * @param {unknown} value
- * @returns {{ id: string, label: string }[] | undefined}
- */
-export function normalizeGenerators(value) {
-  const list = Array.isArray(value)
-    ? value
-    : Array.isArray(value?.generators)
-      ? value.generators
-      : Array.isArray(value?.list)
-        ? value.list
-        : undefined
-  if (list === undefined) return undefined
-  const generators = []
-  for (const item of list) {
-    if (typeof item === 'string' && item !== '') {
-      generators.push({ id: item, label: item })
-      continue
-    }
-    if (item === null || typeof item !== 'object') continue
-    if (typeof item.id !== 'string' || item.id === '') continue
-    generators.push({
-      id: item.id,
-      label: typeof item.label === 'string' && item.label !== '' ? item.label : item.id,
-    })
-  }
-  return generators.length === 0 ? undefined : generators
-}
-
-/**
- * 读数据源上的生成器清单（可选能力）。
- *
- * 返回 `undefined` = 宿主没提供/读失败；调用方据此退回 prompt 或报错。
- * 读失败不抛给命令调用方：清单缺失是装配状态，不是用户操作失败。
- */
-export async function readCombinationGenerators(source) {
-  if (source === null || typeof source !== 'object') return undefined
-  for (const name of ['combinationGenerators', 'generators', 'listCombinationGenerators']) {
-    const value = source[name]
-    if (typeof value !== 'function') continue
-    try {
-      return normalizeGenerators(await value.call(source))
-    } catch (error) {
-      console.warn(`[bio-workbench-client] 读取组合生成器清单失败（${name}）`, error)
-      return undefined
-    }
-  }
-  return undefined
 }
 
 /**
@@ -182,23 +110,21 @@ function normalizeLoadSelection(selection) {
 }
 
 /**
- * 造荷载相关命令（定义页：样式/生成组合；荷载页：删除）。
+ * 造荷载相关命令（荷载页定义组：荷载样式；荷载页卸载组：删除）。
  *
  * @param {{
  *   api: object,
  *   source: object,
  *   store: object,
  *   dialogs?: { openPatternDialog?: Function, openLoadPickerDialog?: Function },
- *   prompt?: (message: string, initial?: string) => unknown,
  * }} options
- * @returns {{ commands: object[], generate: (generatorId?: string) => Promise<boolean> }}
+ * @returns {{ commands: object[], removeSelected: () => Promise<boolean>, selectedLoadOf: Function, editExisting: Function }}
  */
 export function createLoadCommands({
   api,
   source,
   store,
   dialogs,
-  prompt: promptOption,
 } = {}) {
   if (store === null || typeof store !== 'object') {
     throw new Error('createLoadCommands 需要结构工作台 store（读文档与选中状态）')
@@ -207,22 +133,6 @@ export function createLoadCommands({
     openPatternDialog: dialogs?.openPatternDialog ?? openPatternDialog,
     openLoadPickerDialog: dialogs?.openLoadPickerDialog ?? openLoadPickerDialog,
   }
-  // P155：输入框统一走平台消息对话框（api.ui.prompt），不再退回浏览器原生 prompt。
-  const promptFn =
-    typeof promptOption === 'function'
-      ? promptOption
-      : typeof api?.ui?.prompt === 'function'
-        ? async (message, initial) =>
-            api.ui.prompt({
-              title: t('workbench.load.generate-prompt-title'),
-              label: t('workbench.load.generate-prompt-label'),
-              message,
-              value: initial,
-            })
-        : undefined
-
-  let generating = false
-
   const notify = (message, kind = 'info') => {
     try {
       api?.notify?.(message, kind)
@@ -244,7 +154,7 @@ export function createLoadCommands({
       try {
         await source.reload()
       } catch (error) {
-        // 写已成功；面板还会由事件再刷新一次。不把"重读失败"说成"生成失败"。
+        // 写已成功；面板还会由事件再刷新一次。不把"重读失败"说成"写失败"。
         console.warn('[bio-workbench-client] 写操作后重读快照失败', error)
       }
     }
@@ -263,157 +173,6 @@ export function createLoadCommands({
     } catch (error) {
       notify(t('workbench.load.dialog-failed', { message: messageOf(error) }), 'error')
       return false
-    }
-  }
-
-  /** 用对话框让用户选生成器；返回 `undefined` 表示取消/宿主没有对话框。 */
-  function askGeneratorInDialog(generators) {
-    if (!canOpenDialog(api)) return undefined
-    return new Promise((resolve) => {
-      let settled = false
-      const finish = (value) => {
-        if (settled) return
-        settled = true
-        resolve(value)
-      }
-      let handle
-      try {
-        // P155：与其它对话框同一套外壳（compact 档 + 页脚按钮 + ✕/Esc）。
-        handle = openWorkbenchDialog(api, {
-          id: GENERATE_COMBINATIONS_DIALOG_ID,
-          title: t('workbench.load.generate-title'),
-          size: 'compact',
-          height: 240,
-          modal: false,
-          onClose: () => finish(undefined),
-        })
-      } catch (error) {
-        notify(t('workbench.load.generate-dialog-failed', { message: messageOf(error) }), 'error')
-        finish(undefined)
-        return
-      }
-      const doc = handle?.body?.ownerDocument ?? globalThis.document
-      if (handle === null || handle === undefined || doc === null || doc === undefined) {
-        finish(undefined)
-        return
-      }
-      const kit = createDialogKit(api, doc)
-      const label = doc.createElement('label')
-      label.className = 'bio-form-inline-title'
-      label.textContent = t('workbench.load.generator-label')
-      const select = kit.select({
-        className: 'bio-generate-combinations-generator',
-        options: generators.map((generator) => ({
-          value: generator.id,
-          label: generator.label,
-        })),
-        value: generators[0].id,
-      })
-      const note = kit.note(
-        'bio-generate-combinations-note',
-        t('workbench.load.generate-note', { count: generators.length }),
-      )
-      const content = kit.element('div', 'bio-dialog-form bio-dialog-form--padded')
-      content.append(label, select.element, note)
-      handle.body.append(content)
-
-      const actions = kit.element('div', 'bio-dialog-footer-actions')
-      const cancel = kit.button({
-        label: t('dialog.cancel'),
-        className: 'bio-generate-combinations-cancel',
-        size: 'sm',
-        variant: 'secondary',
-        onClick: () => {
-          handle.close?.()
-          finish(undefined)
-        },
-      })
-      const confirm = kit.button({
-        label: t('workbench.dialog.generate'),
-        className: 'bio-generate-combinations-confirm',
-        size: 'sm',
-        variant: 'primary',
-        onClick: () => {
-          const value = select.value
-          handle.close?.()
-          finish(typeof value === 'string' && value !== '' ? value : undefined)
-        },
-      })
-      actions.append(cancel.element, confirm.element)
-      handle.footer.append(actions)
-      handle.setOnSubmit?.(() => {
-        const value = select.value
-        handle.close?.()
-        finish(typeof value === 'string' && value !== '' ? value : undefined)
-      })
-      handle.focusInitial?.()
-    })
-  }
-
-  /** 生成组合（`generatorId` 缺省时先问用户）。 */
-  async function generate(generatorId) {
-    if (!guardModelEdit(store?.state, 'generate', notify)) return false
-    if (generating) return false
-    if (source === null || typeof source !== 'object' || typeof source.generateCombinations !== 'function') {
-      notify(
-        t('workbench.load.generate-no-entry'),
-        'error',
-      )
-      return false
-    }
-
-    let chosen = generatorId
-    if (typeof chosen !== 'string' || chosen === '') {
-      const generators = await readCombinationGenerators(source)
-      if (generators !== undefined) {
-        chosen = await askGeneratorInDialog(generators)
-      } else if (promptFn !== undefined) {
-        const answer = await promptFn(
-          t('workbench.load.generate-no-list'),
-          'gb50068-auto',
-        )
-        chosen = typeof answer === 'string' ? answer.trim() : undefined
-      } else {
-        notify(
-          t('workbench.load.generate-no-input'),
-          'error',
-        )
-        return false
-      }
-    }
-    if (typeof chosen !== 'string' || chosen === '') return false
-
-    generating = true
-    try {
-      const result = await source.generateCombinations(chosen)
-      if (result !== null && typeof result === 'object' && result.ok === false) {
-        notify(result?.error?.message ?? t('workbench.load.generate-failed'), 'error')
-        return false
-      }
-      const added = Array.isArray(result?.added) ? result.added.length : 0
-      const skipped = Array.isArray(result?.skipped) ? result.skipped.length : undefined
-      const message = t('workbench.load.generated', {
-        added: String(added),
-        skipped:
-          skipped === undefined || skipped === 0
-            ? ''
-            : t('workbench.load.generated-skipped', { count: skipped }),
-      })
-      notify(message, 'info')
-      try {
-        api?.setStatus?.(message + t('workbench.undo-suffix'))
-      } catch (error) {
-        console.error('[bio-workbench-client] 状态栏写入失败', error)
-      }
-      await reloadSource()
-      refreshPanels()
-      return true
-    } catch (error) {
-      // 服务端原因（"没有恒载工况，无法判定分项系数"）原样显示。
-      notify(messageOf(error), 'error')
-      return false
-    } finally {
-      generating = false
     }
   }
 
@@ -438,7 +197,7 @@ export function createLoadCommands({
           pattern: String(selected.patternId),
           index: String(selected.loadIndex + 1),
         }),
-        { title: '删除荷载', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+        { title: t('workbench.confirm.delete-load-title'), detail: t('workbench.confirm.undo-detail'), confirmLabel: t('workbench.confirm.delete-label'), tone: 'danger' },
       ))
     ) {
       return false
@@ -517,20 +276,6 @@ export function createLoadCommands({
       },
     },
     {
-      id: 'struct.load.generate-combinations',
-      title: () => t('workbench.load.generate'),
-      tab: 'load',
-      // 生成组合也是"定义组合"的一种入口，放在同一「定义」组末尾。
-      group: 'load-definition',
-      groupLabel: () => t('workbench.group.load-definition'),
-      order: 13,
-      size: 'small',
-      icon: ICONS.settings,
-      run() {
-        void generate()
-      },
-    },
-    {
       id: 'struct.load.remove',
       title: () => t('workbench.load.remove'),
       tab: LOAD_TAB,
@@ -548,5 +293,5 @@ export function createLoadCommands({
     },
   ]
 
-  return { commands, generate, removeSelected, selectedLoadOf, editExisting }
+  return { commands, removeSelected, selectedLoadOf, editExisting }
 }

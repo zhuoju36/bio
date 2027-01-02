@@ -152,8 +152,16 @@ test('list：显式编组的 link 成员单列到 linkIds，memberIds 只放非 
         id: 2,
         kind: 'link',
         points: [[5, 0, 0], [5, 0, 4]],
-        stiffness: [1, 1, 1, 0, 0, 0],
+        linkPropertyId: 'linkprop-1',
         groupIds: [11],
+      },
+    ],
+    linkProperties: [
+      {
+        id: 'linkprop-1',
+        name: '连接 1',
+        type: 'linear',
+        directions: { U1: { effectiveStiffness: 1 }, U2: { effectiveStiffness: 1 } },
       },
     ],
     groups: [explicitGroup(11, '含连接', {})],

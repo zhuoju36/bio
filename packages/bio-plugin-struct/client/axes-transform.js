@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 轴线曲线的**纯几何变换**（AXMOVE / AXROTATE / AXMIRROR 的计算内核）。
  *
@@ -63,7 +64,7 @@ export function finitePoint(value) {
 
 function pointOrError(value, label) {
   const point = finitePoint(value)
-  return point === undefined ? { error: `${label}必须是 3 个有限数（x, y, z）` } : { point }
+  return point === undefined ? { error: t('struct.auto.f7ef49f412', { p0: label }) } : { point }
 }
 
 function fail(error) {
@@ -72,11 +73,11 @@ function fail(error) {
 
 /** 逐项变换点列；同一份代码给控制点 / 折线顶点 / 线段端点复用。 */
 function mapPoints(points, transform) {
-  if (!Array.isArray(points)) return fail('曲线缺少点列')
+  if (!Array.isArray(points)) return fail(t('struct.auto.02022e2d6f'))
   const output = []
   for (const [index, point] of points.entries()) {
     const normalized = finitePoint(point)
-    if (normalized === undefined) return fail(`第 ${index + 1} 个点不是 3 个有限数`)
+    if (normalized === undefined) return fail(t('struct.auto.7f9c15c518', { p0: index + 1 }))
     output.push(transform(normalized))
   }
   return { points: output }
@@ -89,8 +90,8 @@ function kindOf(curve) {
 function unsupported(curve) {
   const kind = kindOf(curve)
   return fail(
-    `不支持的曲线类型：${kind === undefined ? String(curve?.kind ?? '?') : kind}；` +
-      `只支持 ${AXES_TRANSFORM_KINDS.join(' / ')}。`,
+    t('struct.auto.7db89bc9a8', { p0: kind === undefined ? String(curve?.kind ?? '?') : kind }) +
+      t('struct.auto.e4a9a28692', { p0: AXES_TRANSFORM_KINDS.join(' / ') }),
   )
 }
 
@@ -125,7 +126,7 @@ export function defaultXAxis(normal) {
 
 /** 平移一条曲线（Z 一起平移）；失败返回 `{error}`。 */
 export function translateCurve(curve, delta) {
-  const shift = pointOrError(delta, '平移向量')
+  const shift = pointOrError(delta, t('struct.auto.507e96a87e'))
   if (shift.error !== undefined) return shift
   const [dx, dy, dz] = shift.point
   const move = (point) => [point[0] + dx, point[1] + dy, point[2] + dz]
@@ -133,7 +134,7 @@ export function translateCurve(curve, delta) {
     case 'line': {
       const start = finitePoint(curve.start)
       const end = finitePoint(curve.end)
-      if (start === undefined || end === undefined) return fail('直线端点不是 3 个有限数')
+      if (start === undefined || end === undefined) return fail(t('struct.auto.2f2a5abc83'))
       return { curve: { ...curve, start: move(start), end: move(end) } }
     }
     case 'polyline': {
@@ -143,7 +144,7 @@ export function translateCurve(curve, delta) {
     case 'arc':
     case 'ellipse': {
       const center = finitePoint(curve.center)
-      if (center === undefined) return fail('曲线圆心不是 3 个有限数')
+      if (center === undefined) return fail(t('struct.auto.5a0ada01c1'))
       return { curve: { ...curve, center: move(center) } }
     }
     case 'nurbs-curve': {
@@ -153,11 +154,11 @@ export function translateCurve(curve, delta) {
         : { curve: { ...curve, controlPoints: mapped.points } }
     }
     case 'polycurve': {
-      if (!Array.isArray(curve.segments)) return fail('复合曲线缺少 segments')
+      if (!Array.isArray(curve.segments)) return fail(t('struct.auto.c82301f9bb'))
       const segments = []
       for (const [index, segment] of curve.segments.entries()) {
         const result = translateCurve(segment, delta)
-        if (result.error !== undefined) return fail(`复合曲线第 ${index + 1} 段：${result.error}`)
+        if (result.error !== undefined) return fail(t('struct.auto.e64a68af3b', { p0: index + 1, p1: result.error }))
         segments.push(result.curve)
       }
       // segmentDomains / continuity / closed / parameterization 原样保留。
@@ -175,10 +176,10 @@ export function translateCurve(curve, delta) {
  * 失败返回 `{error}`。
  */
 export function rotateCurve(curve, center, angleRad) {
-  const pivot = pointOrError(center, '旋转基点')
+  const pivot = pointOrError(center, t('struct.auto.82d3650032'))
   if (pivot.error !== undefined) return pivot
   const angle = finiteNumber(angleRad)
-  if (angle === undefined) return fail('旋转角度必须是有限数（弧度）')
+  if (angle === undefined) return fail(t('struct.auto.0a6ee4c269'))
   const cos = Math.cos(angle)
   const sin = Math.sin(angle)
   const [cx, cy] = pivot.point
@@ -195,18 +196,18 @@ export function rotateCurve(curve, center, angleRad) {
   /** conic 的帧：显式 xAxis 或原缺省参考轴；两者都随几何一起转。 */
   const rotatedAxis = (shape) => {
     const normal = rotateVector(shape.normal)
-    if (normal === undefined) return fail('曲线的 normal 不是 3 个有限数')
+    if (normal === undefined) return fail(t('struct.auto.afe7887be4'))
     const base = shape.xAxis === undefined ? defaultXAxis(shape.normal) : finitePoint(shape.xAxis)
-    if (base === undefined) return fail('曲线的 xAxis 不是 3 个有限数')
+    if (base === undefined) return fail(t('struct.auto.0e7abd275b'))
     const xAxis = rotateVector(base)
-    if (xAxis === undefined) return fail('曲线的 xAxis 退化')
+    if (xAxis === undefined) return fail(t('struct.auto.b163ccd24a'))
     return { normal, xAxis }
   }
   switch (kindOf(curve)) {
     case 'line': {
       const start = finitePoint(curve.start)
       const end = finitePoint(curve.end)
-      if (start === undefined || end === undefined) return fail('直线端点不是 3 个有限数')
+      if (start === undefined || end === undefined) return fail(t('struct.auto.2f2a5abc83'))
       return { curve: { ...curve, start: rotatePoint(start), end: rotatePoint(end) } }
     }
     case 'polyline': {
@@ -216,7 +217,7 @@ export function rotateCurve(curve, center, angleRad) {
     case 'arc':
     case 'ellipse': {
       const center = finitePoint(curve.center)
-      if (center === undefined) return fail('曲线圆心不是 3 个有限数')
+      if (center === undefined) return fail(t('struct.auto.5a0ada01c1'))
       const frame = rotatedAxis(curve)
       if (frame.error !== undefined) return frame
       // 几何整体刚性旋转：参考轴随之旋转，角度区间不变。
@@ -236,11 +237,11 @@ export function rotateCurve(curve, center, angleRad) {
         : { curve: { ...curve, controlPoints: mapped.points } }
     }
     case 'polycurve': {
-      if (!Array.isArray(curve.segments)) return fail('复合曲线缺少 segments')
+      if (!Array.isArray(curve.segments)) return fail(t('struct.auto.c82301f9bb'))
       const segments = []
       for (const [index, segment] of curve.segments.entries()) {
         const result = rotateCurve(segment, pivot.point, angle)
-        if (result.error !== undefined) return fail(`复合曲线第 ${index + 1} 段：${result.error}`)
+        if (result.error !== undefined) return fail(t('struct.auto.e64a68af3b', { p0: index + 1, p1: result.error }))
         segments.push(result.curve)
       }
       return { curve: { ...curve, segments } }
@@ -259,15 +260,15 @@ export function rotateCurve(curve, center, angleRad) {
  * 方向向量（normal / xAxis）用同一个反射（不平移）。
  */
 export function mirrorCurve(curve, p1, p2) {
-  const from = pointOrError(p1, '镜像线第一点')
+  const from = pointOrError(p1, t('struct.auto.5320457e50'))
   if (from.error !== undefined) return from
-  const to = pointOrError(p2, '镜像线第二点')
+  const to = pointOrError(p2, t('struct.auto.2c3a268a32'))
   if (to.error !== undefined) return to
   const dx = to.point[0] - from.point[0]
   const dy = to.point[1] - from.point[1]
   const length = Math.hypot(dx, dy)
   if (!(length > AXES_TRANSFORM_TOLERANCE)) {
-    return fail('镜像线两点重合（或只有 Z 不同）：请点两个不同的点定义镜像线')
+    return fail(t('struct.auto.fc6f545a28'))
   }
   const nx = -dy / length
   const ny = dx / length
@@ -290,18 +291,18 @@ export function mirrorCurve(curve, p1, p2) {
    */
   const mirroredFrame = (shape) => {
     const normal = reflectVector(shape.normal)
-    if (normal === undefined) return fail('曲线的 normal 不是 3 个有限数')
+    if (normal === undefined) return fail(t('struct.auto.afe7887be4'))
     const base = shape.xAxis === undefined ? defaultXAxis(shape.normal) : finitePoint(shape.xAxis)
-    if (base === undefined) return fail('曲线的 xAxis 不是 3 个有限数')
+    if (base === undefined) return fail(t('struct.auto.0e7abd275b'))
     const xAxis = reflectVector(base)
-    if (xAxis === undefined) return fail('曲线的 xAxis 退化')
+    if (xAxis === undefined) return fail(t('struct.auto.b163ccd24a'))
     return { normal: [-normal[0], -normal[1], -normal[2]], xAxis }
   }
   switch (kindOf(curve)) {
     case 'line': {
       const start = finitePoint(curve.start)
       const end = finitePoint(curve.end)
-      if (start === undefined || end === undefined) return fail('直线端点不是 3 个有限数')
+      if (start === undefined || end === undefined) return fail(t('struct.auto.2f2a5abc83'))
       return { curve: { ...curve, start: reflectPoint(start), end: reflectPoint(end) } }
     }
     case 'polyline': {
@@ -311,7 +312,7 @@ export function mirrorCurve(curve, p1, p2) {
     case 'arc':
     case 'ellipse': {
       const center = finitePoint(curve.center)
-      if (center === undefined) return fail('曲线圆心不是 3 个有限数')
+      if (center === undefined) return fail(t('struct.auto.5a0ada01c1'))
       const frame = mirroredFrame(curve)
       if (frame.error !== undefined) return frame
       return {
@@ -330,11 +331,11 @@ export function mirrorCurve(curve, p1, p2) {
         : { curve: { ...curve, controlPoints: mapped.points } }
     }
     case 'polycurve': {
-      if (!Array.isArray(curve.segments)) return fail('复合曲线缺少 segments')
+      if (!Array.isArray(curve.segments)) return fail(t('struct.auto.c82301f9bb'))
       const segments = []
       for (const [index, segment] of curve.segments.entries()) {
         const result = mirrorCurve(segment, from.point, to.point)
-        if (result.error !== undefined) return fail(`复合曲线第 ${index + 1} 段：${result.error}`)
+        if (result.error !== undefined) return fail(t('struct.auto.e64a68af3b', { p0: index + 1, p1: result.error }))
         segments.push(result.curve)
       }
       return { curve: { ...curve, segments } }

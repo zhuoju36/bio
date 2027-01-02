@@ -1,6 +1,6 @@
 # 结构文档 v10 + Link 能力套件实施契约（并行子代理共享事实源）
 
-> 状态：实施中（2026-12-31）
+> 状态：实施中（2026-12-31；2027-01-02 修订：移除当前 v10 的成员级 `stiffness` 兼容输入）
 > 本文是 v10 文档契约、Link 属性模型、内核扩展 API 与 S2K 映射的统一口径。
 > 所有子代理必须遵守本文的字段名、语义与文件边界；需要偏离时先报告。
 > 关联 ADR：ADR-0099（v10 版本门与迁移）、ADR-0100（Link 契约）、
@@ -24,10 +24,11 @@
      `effectiveStiffness = stiffness[i]`），给构件写 `linkPropertyId` 并**删除 `stiffness`**；
      若文档已有 `linkProperties` 则合并，id 冲突时改用 `linkprop-<memberId>-2` 等确定性后缀。
   4. 其余字段原样保留。
-- 构件同时给出 `linkPropertyId` 与旧 `stiffness` 时：**`linkPropertyId` 生效、`stiffness` 被忽略并给 warning**（不升硬错误）。
+- 迁移入口同样处理历史上曾写出的 v10 内联六刚度（早期 v10 界面会写出）：能转换的生成 `linear` 属性并写 `linkPropertyId`、删除 `stiffness`；已有 `linkPropertyId` 时只删除遗留 `stiffness`；非法数据留给当前 v10 校验器拒绝。该转换只服务历史数据，不是当前 v10 输入兼容。
 - 首次保存 v10 前自动保留只读备份 `project.v9.bak.json`（已存在则不覆盖），由保存路径实施。
-- v10 中兼容接受 `link.stiffness` 作为线性简写（当且仅当没有 `linkPropertyId`；校验器/派生同时接受两者，优先
-  `linkPropertyId`；迁移与规范写盘使用 `linkPropertyId` + `linkProperties`，但手写/测试输入仍可用 `stiffness`）。
+- **当前 v10 每个 Link 都必须有非空且存在于 `linkProperties` 的 `linkPropertyId`**，不再接受成员级 `stiffness`。校验器对缺失报 `member-link-property-required`，对出现 `stiffness` 报 `member-link-stiffness-not-applicable`（均为 error）；不再有 `member-link-property-stiffness-ignored` warning 或 `member-stiffness-invalid` / `member-stiffness-negative` / `member-stiffness-all-zero` 分支。
+- `/api/struct/links`、AI 工具 `struct.add_link` / `struct.update_link` 同样要求 `linkPropertyId` 并拒绝 `stiffness`；`struct.update_link` 的 `clear` 枚举不含 `stiffness` / `linkPropertyId`（唯一属性引用不能清除）。
+- v6 只读投影为了输出旧格式仍可能写成员级 `stiffness`，那只是历史视图，不是当前 v10 输入兼容。
 
 ## 2. v10 文档数据契约（TypeScript）
 
@@ -167,8 +168,7 @@ export interface LinkFrequencyDependentProps {
 
 `DocumentMemberV8`（`kind: 'link'`）新增/变更：
 ```ts
-readonly linkPropertyId?: string   // 规范方式：引用 linkProperties
-readonly stiffness?: SixDof        // 线性简写（无 linkPropertyId 时允许；迁移后不再写）
+readonly linkPropertyId?: string   // v10 当前必须给出非空且存在于 linkProperties 的 id（校验器强制）
 readonly beta?: number             // Link Angle（局部 1 轴旋转角，弧度；v10 对 link 生效）
 readonly linkAxes?: LinkLocalAxes  // 零长/显式局部轴：提供局部 x、y 方向（右手 z=x×y）
 readonly linkGround?: boolean      // 1-joint 落地 Link：joints 长度 1，该 joint 为 i 端，j 端接地
@@ -241,7 +241,7 @@ export interface LinkLocalAxes {
   - 局部轴/高级轴相关列/表（以真实 SAP 导出为准）；1-joint Link（`LinkJoints`/`Joint` 列）。
 - 未知 LinkType / 缺分表 / 非法参数：导入报告明确列出（Link 名、类型、原因），不得静默按普通线性弹簧导入；
   需要 fail-closed 的新增错误码在 ADR-0102 定义。
-- 导入的 Link 属性写为 `linkProperties`，构件写 `linkPropertyId`；导出反向。
+- 导入的 Link 属性写为 `linkProperties`，构件写非空 `linkPropertyId`；导出反向。导出只为可导出的 `linkPropertyId` 写属性定义：不再为只有旧 `stiffness` 的连接合成 `linear` 属性，也不内联导出；`linkPropertyId` 缺失 / 不可导出按现有错误 / 跳过语义处理。
 - 不等翼缘：`t2b/tfb` 读写（缺两列按等翼缘 + info warning；只缺一列按畸形告警）；SD Section 单 I 保真。
 - 导出的 S2K 必须能被自身导入 round-trip 且参数等价。
 
@@ -256,7 +256,7 @@ export interface LinkLocalAxes {
 - **examples/bio-demo-web**：S2K 由 s2k 子代理负责（s2k-import.ts、s2k-export.ts 及测试）；版本门/保存备份由 v10-core 或
   后续 version-gate 负责；server 路由/工作区保存由后续子代理负责。
 - **workbench client / struct plugin UI / definitions / AI tools**：由 UI/AI 子代理负责。
-- **设计插件 / 材料统计 / 绘图**：由设计子代理负责。
+- **设计插件 / 工程量统计 / 绘图**：由设计子代理负责。
 - **ADR / 文档**：由 ADR 子代理负责（docs/adr、docs/plans、schema 文档）。
 
 子代理禁止：`git push`、重启/停止 5199 服务、安装网络依赖、修改别人边界内文件。可本地 `git commit`（仅 fem-rs 与

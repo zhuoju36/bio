@@ -5,7 +5,7 @@
  * 卸载 / 切换 profile 时通过 `ctx.effect` 反序注销，路由与工具随之消失。
  */
 import type { Context, Disposable, HttpRouteRegistry, ToolRegistry } from '@building-in-one/bio-sdk'
-import type { MaterialTakeoffAnalysisPort } from '@building-in-one/bio-plugin-struct-material-takeoff'
+import type { MaterialTakeoffAnalysisPort } from './material-core.ts'
 
 import { createQuantityTakeoffHttpRoute } from './http.ts'
 import { quantityTakeoffTools } from './tools.ts'
@@ -29,7 +29,7 @@ interface BioFacade {
 
 /**
  * 解析当前装配的结构编排服务；用 `ctx.get` 而不是 `inject`，使工具 / 路由登记
- * 不成为插件装载的硬门槛（与材料统计 / 多高层同一取舍）。
+ * 不成为插件装载的硬门槛（与多高层同一取舍）。
  */
 function resolveAnalysis(ctx: Context): MaterialTakeoffAnalysisPort | undefined {
   try {

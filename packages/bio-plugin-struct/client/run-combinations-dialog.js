@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 构件验算插件的「选择验算组合」对话框（钢 / 混凝土 / 铝合金 / 木结构共用）。
  *
@@ -74,12 +75,12 @@ export function openCombinationPicker(options) {
   const count = el('span', { class: `${prefix}-note`, 'data-role': 'combination-count' })
   const updateCount = () => {
     const selected = rows.filter((row) => row.input.checked).length
-    count.textContent = `已选 ${selected} / ${rows.length} 个组合`
+    count.textContent = t('struct.auto.98d7eae607', { p0: selected, p1: rows.length })
   }
   const selectAll = el('button', {
     class: `${prefix}-btn`,
     type: 'button',
-    text: '全选',
+    text: t('struct.auto.750c0541d5'),
     'data-role': 'combination-select-all',
   })
   selectAll.addEventListener('click', () => {
@@ -89,7 +90,7 @@ export function openCombinationPicker(options) {
   const clear = el('button', {
     class: `${prefix}-btn`,
     type: 'button',
-    text: '清空',
+    text: t('struct.auto.68de756b75'),
     'data-role': 'combination-clear',
   })
   clear.addEventListener('click', () => {
@@ -101,7 +102,7 @@ export function openCombinationPicker(options) {
   const content = el('div', {}, [
     el('p', {
       class: `${prefix}-note`,
-      text: '选择本次要验算的组合（可多选）；未选组合不参与验算结果和 D/C 汇总。',
+      text: t('struct.auto.08630b676d'),
     }),
     el('div', { class: `${prefix}-toolbar` }, [selectAll, clear, count]),
     el('div', { class: `${prefix}-combination-list`, 'data-role': 'combination-list' }, rows.map((row) => row.label)),
@@ -110,20 +111,20 @@ export function openCombinationPicker(options) {
 
   dialog = openDialog(api, {
     id: options.id ?? `${prefix}.run-combinations`,
-    title: options.title ?? '选择验算组合',
+    title: options.title ?? t('struct.auto.9a2c8a0955'),
     content,
     onClose: () => finish(undefined),
   })
   useDialogError(dialog, error)
-  addButton(api, dialog.footer, '取消', () => dialog.close())
+  addButton(api, dialog.footer, t('struct.auto.d1374e017e'), () => dialog.close())
   addButton(
     api,
     dialog.footer,
-    '开始验算',
+    t('struct.auto.95d28504e4'),
     () => {
       error.clear()
       const selected = rows.filter((row) => row.input.checked).map((row) => row.name)
-      if (selected.length === 0) throw new Error('请至少选择一条组合。')
+      if (selected.length === 0) throw new Error(t('struct.auto.83ac78b3f8'))
       finish(selected)
     },
     { primary: true, onError: (message) => error.show(message) },

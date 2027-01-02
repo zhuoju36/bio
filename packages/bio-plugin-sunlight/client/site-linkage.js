@@ -28,6 +28,7 @@
  * attach，而不是假设服务已存在。
  */
 
+import { getLocale, t } from './i18n.js'
 import { findCityPresetByLocation } from './viewer-state.js'
 
 /** 场地上下文服务 id（与 `bio-plugin-site` 的 `SITE_CONTEXT_SERVICE_ID` 一致）。 */
@@ -115,11 +116,12 @@ const terrainTextCache = new WeakMap()
  * @returns {string}
  */
 export function describeTerrainText(terrain) {
-  if (!isRecord(terrain)) return '未设置'
+  if (!isRecord(terrain)) return t('sunlight.terrain.unset')
+  const locale = getLocale()
   const cached = terrainTextCache.get(terrain)
-  if (cached !== undefined) return cached
+  if (cached !== undefined && cached.locale === locale) return cached.text
   const text = describeTerrainTextUncached(terrain)
-  terrainTextCache.set(terrain, text)
+  terrainTextCache.set(terrain, { locale, text })
   return text
 }
 
@@ -127,8 +129,11 @@ export function describeTerrainText(terrain) {
 function describeTerrainTextUncached(terrain) {
   if (terrain.kind === 'elevation') {
     return isFiniteNumber(terrain.elevation)
-      ? `基准高程 ${terrain.elevation.toFixed(1)} mm（${(terrain.elevation / 1000).toFixed(2)} m）`
-      : '基准高程（数值无效）'
+      ? t('sunlight.terrain.base', {
+          elevation: terrain.elevation.toFixed(1),
+          metres: (terrain.elevation / 1000).toFixed(2),
+        })
+      : t('sunlight.terrain.base-invalid')
   }
   if (terrain.kind === 'heightmap') {
     // 不展开高程数组（可能几十万节点）：逐个累加 min/max。
@@ -143,13 +148,16 @@ function describeTerrainTextUncached(terrain) {
         if (height > max) max = height
       }
     }
-    if (count === 0) return '高程网格（无有效高程）'
-    return (
-      `高程网格 ${terrain.rows}×${terrain.cols}，间距 ${terrain.spacing} mm，` +
-      `高程 ${min.toFixed(1)}–${max.toFixed(1)} mm`
-    )
+    if (count === 0) return t('sunlight.terrain.grid-empty')
+    return t('sunlight.terrain.grid', {
+      rows: terrain.rows,
+      cols: terrain.cols,
+      spacing: terrain.spacing,
+      min: min.toFixed(1),
+      max: max.toFixed(1),
+    })
   }
-  return '未设置'
+  return t('sunlight.terrain.unset')
 }
 
 /**

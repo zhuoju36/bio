@@ -6,9 +6,8 @@
  *  1. 荷载样式命令直接打开对应对话框（传 `source` 与 `onSaved`）；
  *  2. 删除荷载**没有选中就什么都不删**，有选中才按 `(patternId, loadIndex)` 删；
  *     服务端拒绝时原文显示；
- *  3. 生成组合：优先从 `source.combinationGenerators()` 列清单并用非模态对话框；
- *     宿主没有清单时退回 prompt；生成后报"已生成 N 个组合"；
- *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）；
+ *  3. 畸形选中不猜（`selectedLoadOf`）；
+ *  4. 荷载页「定义」组只剩荷载样式、工况、组合；生成组合入口在组合对话框内；
  *  5. **定义入口唯一性**：整份工作台注册后，打开样式/工况/组合对话框的命令
  *     各只有一条、全在 `define` 页，`load` 页只剩按目标拆分的施加命令 + 编辑 + 卸载；
  *  6. 按目标拆分的施加命令（节点 / 框架 / 面 / 体块）：标题、顺序、大按钮、
@@ -19,13 +18,10 @@ import test from 'node:test'
 
 import {
   createLoadCommands,
-  normalizeGenerators,
-  readCombinationGenerators,
   selectedLoadOf,
 } from '../load-commands.js'
 import { APPLY_LOAD_ENTRIES, createApplyLoadCommands, workbenchClient } from '../index.js'
 import { translate } from '../i18n.js'
-import { click, collectElements, createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -150,40 +146,6 @@ function sourceWith(overrides = {}) {
 
 /* ────────────────────────────── 纯函数 ────────────────────────────── */
 
-test('normalizeGenerators：接受数组 / {generators} / {list} / 字符串项，坏条目丢弃', () => {
-  assert.deepEqual(normalizeGenerators([{ id: 'a', label: 'A' }, 'b']), [
-    { id: 'a', label: 'A' },
-    { id: 'b', label: 'b' },
-  ])
-  assert.deepEqual(normalizeGenerators({ generators: [{ id: 'x' }] }), [
-    { id: 'x', label: 'x' },
-  ])
-  assert.deepEqual(normalizeGenerators({ list: ['y'] }), [{ id: 'y', label: 'y' }])
-  // 有空条目就不算"空清单"；全坏才是 undefined。
-  assert.deepEqual(normalizeGenerators([null, { id: '' }, 3]), undefined)
-  assert.equal(normalizeGenerators(undefined), undefined)
-  assert.equal(normalizeGenerators({}), undefined)
-})
-
-test('readCombinationGenerators：读第一个可用清单方法；抛错返回 undefined', async () => {
-  const empty = await readCombinationGenerators({})
-  assert.equal(empty, undefined)
-
-  const fromRegistry = await readCombinationGenerators({
-    combinationGenerators() {
-      return [{ id: 'gb50068-auto', label: 'GB 50068 自动组合' }]
-    },
-  })
-  assert.deepEqual(fromRegistry, [{ id: 'gb50068-auto', label: 'GB 50068 自动组合' }])
-
-  const thrown = await readCombinationGenerators({
-    combinationGenerators() {
-      throw new Error('注册表不可用')
-    },
-  })
-  assert.equal(thrown, undefined)
-})
-
 test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 selection', () => {
   assert.deepEqual(
     selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: 1 } } }),
@@ -224,14 +186,13 @@ test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 sel
 
 /* ────────────────────────────── 注册与对话框 ────────────────────────────── */
 
-test('命令注册：3 条（定义组样式/生成组合 + 卸载组删除）的 id / tab / group / order（编辑荷载按钮与组已移除）', () => {
+test('命令注册：2 条（定义组样式 + 卸载组删除）的 id / tab / group / order（生成组合与编辑荷载按钮已移除）', () => {
   const { api } = createApi()
   const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 3)
+  assert.equal(byId.size, 2)
   const expected = [
     ['struct.load.style', 'load', 'load-definition', 'workbench.group.load-definition', 10],
-    ['struct.load.generate-combinations', 'load', 'load-definition', 'workbench.group.load-definition', 13],
     ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
@@ -243,8 +204,8 @@ test('命令注册：3 条（定义组样式/生成组合 + 卸载组删除）�
     assert.equal(command.order, order)
     assert.equal(typeof command.run, 'function')
   }
-  // 生成组合保持 small（与工况/组合的大按钮同组但不抢视觉重量）。
-  assert.equal(byId.get('struct.load.generate-combinations').size, 'small')
+  // 生成组合入口已移入「定义荷载组合」对话框，不再是荷载页命令。
+  assert.equal(byId.has('struct.load.generate-combinations'), false)
   // 「编辑荷载」按钮及独占的「编辑」组不得再出现在荷载页命令里。
   assert.equal(byId.has('struct.load.edit'), false)
   assert.equal(commands.some((command) => command.group === 'load-edit'), false)
@@ -383,7 +344,6 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         'struct.load.apply.surface.strain',
         'struct.load.apply.surface.temperature',
         'struct.load.apply.temperature',
-        'struct.load.generate-combinations',
         'struct.load.remove',
         'struct.load.style',
       ],
@@ -489,14 +449,9 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     // 旧的单一入口已删除：不能留下"重复/失效按钮"。
     assert.equal(commands.has('struct.load.apply'), false)
 
-    // 荷载页「定义」组：样式 10 → 工况 11 → 组合 12 → 生成组合 13（small），
+    // 荷载页「定义」组：样式 10 → 工况 11 → 组合 12；生成组合入口已移入组合对话框，
     // 组秩按最小 order 10 计，排在整个荷载页最前。
-    const generate = commands.get('struct.load.generate-combinations')
-    assert.ok(generate !== undefined)
-    assert.equal(generate.tab, 'load')
-    assert.equal(generate.group, 'load-definition')
-    assert.equal(generate.order, 13)
-    assert.equal(generate.size, 'small')
+    assert.equal(commands.has('struct.load.generate-combinations'), false)
     assert.equal(commands.get('struct.load.style')?.group, 'load-definition')
     assert.equal(commands.get('struct.define.case')?.group, 'load-definition')
     assert.equal(commands.get('struct.define.combination')?.group, 'load-definition')
@@ -584,155 +539,6 @@ test('删除荷载：服务端拒绝时原文显示（不改写）', async () =>
   const controller = createLoadCommands({ api, source, store })
   assert.equal(await controller.removeSelected(), false)
   assert.deepEqual(notifications, [{ message: '样式 #40 不存在', kind: 'error' }])
-})
-
-/* ────────────────────────────── 生成组合 ────────────────────────────── */
-
-test('生成组合：宿主没有 generateCombinations 时明说缺什么', async () => {
-  const { api, notifications } = createApi()
-  const controller = createLoadCommands({ api, source: {}, store: createStore() })
-  assert.equal(await controller.generate('gb50068-auto'), false)
-  assert.match(notifications[0].message, /source\.generateCombinations/)
-})
-
-test('生成组合：没有生成器清单时退回 prompt，生成后报"已生成 N 个组合"', async () => {
-  const { api, statuses } = createApi()
-  const asked = []
-  const generated = []
-  const { source } = sourceWith({
-    generateCombinations(generatorId) {
-      generated.push(generatorId)
-      return { added: [1, 2], skipped: [{}, {}], notes: ['按 GB 50068'] }
-    },
-    reload() {},
-  })
-  const controller = createLoadCommands({
-    api,
-    source,
-    store: createStore(),
-    prompt(message, initial) {
-      asked.push({ message, initial })
-      return ' gb50068-auto '
-    },
-  })
-  assert.equal(await controller.generate(), true)
-  assert.deepEqual(generated, ['gb50068-auto'], 'prompt 输入的空白要 trim')
-  assert.equal(asked[0].initial, 'gb50068-auto')
-  assert.match(statuses.at(-1), /已生成 2 个组合，跳过 2 个/)
-})
-
-test('生成组合：取消 prompt 时不发请求', async () => {
-  const { api } = createApi()
-  let calls = 0
-  const controller = createLoadCommands({
-    api,
-    source: {
-      generateCombinations() {
-        calls += 1
-        return { added: [] }
-      },
-    },
-    store: createStore(),
-    prompt: () => null,
-  })
-  assert.equal(await controller.generate(), false)
-  assert.equal(calls, 0)
-})
-
-test('生成组合：有生成器清单时用非模态对话框下拉，确认后调用对应 id', async () => {
-  const doc = createStubDocument()
-  const dialogs = []
-  const openDialog = (options) => {
-    // 与平台 DialogHandle 同形：root 包含 body 与 footer（P155 动作在 footer）。
-    const root = doc.createElement('div')
-    const body = doc.createElement('div')
-    const footer = doc.createElement('div')
-    root.append(body, footer)
-    const handle = {
-      options,
-      body,
-      root,
-      footer,
-      close() {
-        handle.closed = true
-      },
-    }
-    dialogs.push(handle)
-    return handle
-  }
-  const { api } = createApi({ openDialog })
-  const generated = []
-  const source = {
-    combinationGenerators() {
-      return [
-        { id: 'gb50068-auto', label: 'GB 50068 自动组合' },
-        { id: 'custom', label: '自定义组合' },
-      ]
-    },
-    generateCombinations(generatorId) {
-      generated.push(generatorId)
-      return { added: [1], skipped: [] }
-    },
-    reload() {},
-  }
-  const controller = createLoadCommands({ api, source, store: createStore() })
-  const pending = controller.generate()
-  // 先 await 一次：`generate()` 先读生成器清单（async），对话框在微任务后才建。
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(dialogs.length, 1)
-  assert.equal(dialogs[0].options.modal, false)
-  const selects = collectElements(
-    dialogs[0].body,
-    (element) => element.tagName === 'SELECT',
-  )
-  assert.equal(selects.length, 1)
-  selects[0].value = 'custom'
-  // P155：动作按钮进 footer（与其它对话框一致），所以按整窗检索。
-  const confirm = collectElements(
-    dialogs[0].root,
-    (element) => element.className.includes('bio-generate-combinations-confirm'),
-  )[0]
-  assert.ok(confirm !== undefined)
-  click(confirm)
-  assert.equal(await pending, true)
-  assert.deepEqual(generated, ['custom'])
-  assert.equal(dialogs[0].closed, true)
-})
-
-test('生成组合：服务端拒绝时原文显示', async () => {
-  const { api, notifications } = createApi()
-  const controller = createLoadCommands({
-    api,
-    source: {
-      generateCombinations() {
-        return { ok: false, error: { message: '文档里没有恒载工况，无法判定分项系数' } }
-      },
-    },
-    store: createStore(),
-    prompt: () => 'gb50068-auto',
-  })
-  assert.equal(await controller.generate(), false)
-  assert.deepEqual(notifications, [
-    { message: '文档里没有恒载工况，无法判定分项系数', kind: 'error' },
-  ])
-})
-
-test('生成组合：抛错时原样显示异常消息', async () => {
-  const { api, notifications } = createApi()
-  const controller = createLoadCommands({
-    api,
-    source: {
-      generateCombinations() {
-        throw new Error('注册表里没有生成器 gb50068-auto')
-      },
-    },
-    store: createStore(),
-    prompt: () => 'gb50068-auto',
-  })
-  assert.equal(await controller.generate(), false)
-  assert.deepEqual(notifications, [
-    { message: '注册表里没有生成器 gb50068-auto', kind: 'error' },
-  ])
 })
 
 /* ───────── 十二条按目标拆分的施加命令（节点 / 框架 / 面 / 体块） ───────── */

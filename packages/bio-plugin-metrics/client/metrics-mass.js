@@ -34,6 +34,7 @@
  * 纯函数、零 DOM、零 three、零 fetch：Node 单测与浏览器跑同一份实现。
  */
 
+import { t } from './i18n.js'
 /** 体块上下文只读服务 id（与 `bio-plugin-arch-mass` 的 `DOC_CONTEXT_SERVICE_ID` 一致）。 */
 export const METRICS_MASS_SERVICE_ID = 'arch-mass.context.v1'
 
@@ -64,7 +65,7 @@ export function readMassService(services) {
   if (services === null || typeof services !== 'object' || typeof services.get !== 'function') {
     return {
       available: false,
-      reason: '宿主没有 api.services.get：读不到 arch-mass.context.v1，面积按 AABB 估算。',
+      reason: t('metrics.the-host-has-no-api-services-get-arch-mass'),
     }
   }
   let service
@@ -73,17 +74,15 @@ export function readMassService(services) {
   } catch (error) {
     return {
       available: false,
-      reason: `读取 ${METRICS_MASS_SERVICE_ID} 失败：${
-        error instanceof Error ? error.message : String(error)
-      }；面积按 AABB 估算。`,
+      reason: t('metrics.failed-to-read-0-1-areas-use-an-aabb-estimate', { 0: METRICS_MASS_SERVICE_ID, 1: error instanceof Error ? error.message : String(error) }),
     }
   }
   if (service === null || service === undefined || typeof service !== 'object') {
     return {
       available: false,
       reason:
-        `没有 ${METRICS_MASS_SERVICE_ID} 服务（体块插件未装配或还没发布）：` +
-        '面积按 AABB 估算（exact:false）。',
+        t('metrics.no-0-service-the-massing-plugin-is-not', { 0: METRICS_MASS_SERVICE_ID }) +
+        t('metrics.areas-use-an-aabb-estimate-exact-false'),
     }
   }
   return { available: true, service }
@@ -103,7 +102,7 @@ export function readMassService(services) {
  */
 export function readMassInputs(serviceInfo) {
   if (serviceInfo?.available !== true) {
-    const reason = serviceInfo?.reason ?? 'arch-mass.context.v1 不可用：面积按 AABB 估算。'
+    const reason = serviceInfo?.reason ?? t('metrics.arch-mass-context-v1-is-unavailable-areas-use')
     return {
       context: null,
       contextAvailable: false,
@@ -132,8 +131,8 @@ export function readMassInputs(serviceInfo) {
       contextAvailable: normalizedContext !== null,
       floorAreas: null,
       floorAreasReason:
-        'arch-mass.context.v1 没有 getFloorAreas()（旧版本）：逐层面积不可用，' +
-        '面积回退 AABB 估算（exact:false）。',
+        t('metrics.arch-mass-context-v1-has-no-getfloorareas-old') +
+        t('metrics.falling-back-to-an-aabb-estimate-exact-false'),
       reason: null,
     }
   }
@@ -143,14 +142,12 @@ export function readMassInputs(serviceInfo) {
     floorAreas = service.getFloorAreas()
   } catch (error) {
     floorAreasReason =
-      `arch-mass.context.v1.getFloorAreas() 抛错：${
-        error instanceof Error ? error.message : String(error)
-      }；面积回退 AABB 估算（exact:false）。`
+      t('metrics.arch-mass-context-v1-getfloorareas-threw-0', { 0: error instanceof Error ? error.message : String(error) })
   }
   if (!Array.isArray(floorAreas) && floorAreasReason === null) {
     floorAreasReason =
-      'arch-mass.context.v1.getFloorAreas() 返回 null：逐层面积缓存未就绪' +
-      '（视口叠加层未算 / 场景无网格 / 文档无层表）；面积回退 AABB 估算（exact:false）。'
+      t('metrics.arch-mass-context-v1-getfloorareas-returned') +
+      t('metrics.overlay-not-computed-no-scene-mesh-no-level')
   }
   return {
     context: normalizedContext,
@@ -224,8 +221,8 @@ export function applyMassContext(buildings, mass) {
     if (spec.enableLevels === false) {
       estimatedBodyIds.push(bodyId)
       warnings.push(
-        `体块 "${bodyId}" 标注为不参与逐层切片（enableLevels:false）：` +
-          '面积回退 AABB 估算（exact:false）。',
+        t('metrics.body-0-is-marked-as-not-participating-in-storey', { 0: bodyId }) +
+          t('metrics.falling-back-to-an-aabb-estimate-exact-false'),
       )
       continue
     }
@@ -233,8 +230,8 @@ export function applyMassContext(buildings, mass) {
     if (levels === null) {
       estimatedBodyIds.push(bodyId)
       warnings.push(
-        `体块 "${bodyId}" 暂无逐层面积缓存（视口叠加层还没算 / 场景里没有该网格 / 层表为空）：` +
-          '面积回退 AABB 估算（exact:false）。',
+        t('metrics.body-0-has-no-storey-area-cache-yet-overlay-not', { 0: bodyId }) +
+          t('metrics.falling-back-to-an-aabb-estimate-exact-false'),
       )
       continue
     }
@@ -244,8 +241,8 @@ export function applyMassContext(buildings, mass) {
     if (positive.length === 0) {
       estimatedBodyIds.push(bodyId)
       warnings.push(
-        `体块 "${bodyId}" 的逐层切片没有正面积层（层表落在体块之外或切片失败）：` +
-          '面积回退 AABB 估算（exact:false）。',
+        t('metrics.storey-slicing-for-body-0-produced-no-positive', { 0: bodyId }) +
+          t('metrics.falling-back-to-an-aabb-estimate-exact-false'),
       )
       continue
     }
@@ -261,15 +258,15 @@ export function applyMassContext(buildings, mass) {
     const skipped = levels.length - positive.length
     if (skipped > 0) {
       warnings.push(
-        `体块 "${bodyId}" 有 ${skipped} 层切片面积为 0 / 失败，已排除在逐层面积之外（不按 0 计入总建面）。`,
+        t('metrics.body-0-has-1-storeys-with-zero-area-failed', { 0: bodyId, 1: skipped }),
       )
     }
   }
 
   if (unannotated.length > 0) {
     warnings.push(
-      `${unannotated.length} 个场景体块还没有在体块插件里标注：` +
-        '这些体块按 AABB 估算（exact:false），其余体块用逐层切片。',
+      t('metrics.0-scene-bodies-are-not-annotated-in-the-massing', { 0: unannotated.length }) +
+        t('metrics.these-use-an-aabb-estimate-exact-false-the-rest'),
     )
   }
 

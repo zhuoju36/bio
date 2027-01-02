@@ -15,6 +15,7 @@
  *  - `DELETE /api/struct/references/:id`
  */
 
+import { t } from './i18n.js'
 import { serverMessageOf, sourceErrorHint } from './axes-import-dialog.js'
 
 export const REFERENCES_ENDPOINT = '/api/struct/references'
@@ -120,7 +121,9 @@ function workspaceQuery(workspace) {
 
 async function requestJson(url, init, fetchImpl, fallbackMessage) {
   const impl = fetchImpl ?? globalThis.fetch
-  if (typeof impl !== 'function') return { ok: false, message: '当前环境没有 fetch' }
+  if (typeof impl !== 'function') {
+    return { ok: false, message: t('struct.references.no-fetch') }
+  }
   let response
   try {
     response = await impl(url, init)

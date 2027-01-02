@@ -23,6 +23,7 @@ import {
   CASE_TYPE_OPTIONS,
   buildCaseDefinition,
   caseDraftErrors,
+  caseUsesPatternLoads,
   continuationPolicy,
   draftFromCase,
   openCaseDialog,
@@ -67,13 +68,18 @@ function makeApi(doc, source) {
   const host = createDialogHost(doc)
   const notifications = []
   const statuses = []
+  const injectedStyles = []
   return {
     host,
     notifications,
     statuses,
+    injectedStyles,
     api: {
       openDialog: host.openDialog,
       ui: createTestDialogUi(doc),
+      injectStylesOnce(id, css) {
+        injectedStyles.push({ id, css })
+      },
       notify(message, kind) {
         notifications.push({ message, kind })
       },
@@ -128,6 +134,24 @@ test('类型下拉：11 种类型都在，4 种未实现类型禁用且 tooltip 
   for (const option of disabled) {
     assert.match(option.title, /未实现/)
     assert.match(option.label, /未实现/)
+  }
+})
+
+test('样式叠加只属于线性 / 非线性静力工况；其余类型不显示顶层样式入口', () => {
+  assert.equal(caseUsesPatternLoads('linear-static'), true)
+  assert.equal(caseUsesPatternLoads('nonlinear-static'), true)
+  for (const type of [
+    'staged-construction',
+    'modal',
+    'response-spectrum',
+    'buckling',
+    'time-history',
+    'moving-load',
+    'steady-state',
+    'psd',
+    'hyperstatic',
+  ]) {
+    assert.equal(caseUsesPatternLoads(type), false, `${type} 不应使用顶层样式叠加`)
   }
 })
 
@@ -592,19 +616,13 @@ test('对话框：新建线性静力 → create 请求体，确定后关窗', as
   openCaseDialog(api, { source })
   const record = host.last()
 
+  // 新建即有唯一名称与第一条荷载样式引用（系数 1），无需先手动补行。
+  assert.equal(byClass(record.root, 'case-name').value, '荷载工况 1')
+  const patternSelect = byClass(record.root, 'case-load-pattern-0')
+  assert.equal(patternSelect.value, '恒载样式')
+  assert.equal(byClass(record.root, 'case-load-factor-0').value, '1')
   byClass(record.root, 'case-name').value = '恒载 2'
   byClass(record.root, 'case-name').dispatch('input')
-  byClass(record.footer, 'case-ok').dispatch('click')
-  await flush()
-
-  // 还没有样式引用：线性静力必须至少引用一个样式 → 不提交。
-  assert.deepEqual(source.calls.saveCase, [])
-  assert.match(byClass(record.root, 'case-error').textContent, /至少引用一个荷载样式/)
-
-  byClass(record.root, 'case-load-add').dispatch('click')
-  const patternSelect = byClass(record.root, 'case-load-pattern-0')
-  patternSelect.value = '恒载样式'
-  patternSelect.dispatch('change')
   byClass(record.footer, 'case-ok').dispatch('click')
   await flush()
 
@@ -860,8 +878,48 @@ test('对话框：左侧列出文档里的既有工况，点击载入表单，�
   assert.equal(byClass(record.root, 'case-param-spec-numModes').value, '6')
 
   byClass(record.root, 'case-list-new').dispatch('click')
-  assert.equal(byClass(record.root, 'case-name').value, '')
+  assert.equal(byClass(record.root, 'case-name').value, '荷载工况 1')
   assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
+  assert.equal(byClass(record.root, 'case-load-pattern-0').value, '恒载样式')
+})
+
+test('对话框：样式区块只对静力工况显示、位于表单最后，样式/系数/删除同一行', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host, injectedStyles } = makeApi(doc, source)
+  openCaseDialog(api, { source })
+  const record = host.last()
+
+  const section = byClass(record.root, 'case-loads-section')
+  assert.equal(section.hidden, false)
+  const form = byClass(record.root, 'case-dialog-root')
+  const sections = Array.from(form.children).filter((element) => element.tagName === 'SECTION')
+  assert.equal(sections.at(-1), section, '样式区块位于所有类型参数之后')
+
+  const row = byClass(record.root, 'case-load-row')
+  assert.deepEqual(
+    Array.from(row.children).map((element) => element.tagName),
+    ['SELECT', 'DIV', 'BUTTON'],
+    '样式 / 系数 / 删除按钮三者在同一行',
+  )
+  assert.match(row.children[2].className, /case-load-remove/)
+
+  const css = injectedStyles.map((entry) => entry.css).join('\n')
+  assert.match(css, /\.case-load-row \{[^}]*flex-wrap: nowrap/u)
+  assert.match(css, /\.case-loads-section\[hidden\] \{ display: none; \}/u)
+
+  const typeSelect = byClass(record.root, 'case-type')
+  typeSelect.value = 'response-spectrum'
+  typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-loads-section').hidden, true)
+
+  typeSelect.value = 'time-history'
+  typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-loads-section').hidden, true)
+
+  typeSelect.value = 'nonlinear-static'
+  typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-loads-section').hidden, false)
 })
 
 /* ───────── 时程工况：旧字段只读 + 新「样式 + 函数」输入 ───────── */
@@ -1193,6 +1251,8 @@ test('buildCaseDefinition：反应谱工况可正常构建 spec 且不抛 Refere
       directions: [{ dir: 0, scale: 1 }],
     },
   })
+  // 反应谱不使用顶层样式叠加：即使草稿里残留旧 loads，校验与保存都不应带上它。
+  draft.loads = [{ pattern: '不存在的样式', factor: '1' }]
   assert.deepEqual(caseDraftErrors(draft, document), [])
   const built = buildCaseDefinition(draft, document)
   assert.equal(built.name, 'EX')
@@ -1201,6 +1261,7 @@ test('buildCaseDefinition：反应谱工况可正常构建 spec 且不抛 Refere
   assert.equal(built.spec.spectrumId, 1)
   assert.equal(built.spec.damping, 0.05)
   assert.deepEqual(built.spec.directions, [{ dir: 0, scale: 1 }])
+  assert.equal('loads' in built, false)
 
   // 非法 massSourceName 应在 caseDraftErrors 中被拦截而非在 buildCaseDefinition 崩溃
   draft.params.massSourceName = '不存在的质量源'

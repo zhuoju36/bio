@@ -9,13 +9,15 @@
  * 发起新 step"由编排层判断（agent 的 signal 检查），这里只保证当前请求断开。
  */
 
+import { t } from './i18n.js'
+
 /** 异常 → 一行可显示的文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
 /** 中止错误（与 fetch 同名，编排层按同一判据处理）。 */
-export function abortError(message = '请求已停止') {
+export function abortError(message = t('ai.stream.aborted')) {
   const error = new Error(message)
   error.name = 'AbortError'
   return error
@@ -26,13 +28,13 @@ export function abortError(message = '请求已停止') {
  * `message` 始终保留**服务端/供应商原文**，提示只是附加。
  */
 const ERROR_HINTS = {
-  aborted: '已停止，不会自动重试。',
-  timeout: '这是连接超时，不是你点了停止；可稍后重试。',
-  'rate-limit': '服务商限流（HTTP 429）；已按 Retry-After/指数退避重试，仍失败请稍后再试。',
-  server: '服务商暂时不可用（HTTP 5xx）；已重试，仍失败请稍后再试。',
-  auth: 'API Key 无效或无权限；请在设置里检查 Key。',
-  network: '网络或代理不可达；检查网络后重试。',
-  http: '请检查接口地址与请求参数。',
+  aborted: 'ai.stream.error.aborted',
+  timeout: 'ai.stream.error.timeout',
+  'rate-limit': 'ai.stream.error.rate-limit',
+  server: 'ai.stream.error.server',
+  auth: 'ai.stream.error.auth',
+  network: 'ai.stream.error.network',
+  http: 'ai.stream.error.http',
   unknown: '',
 }
 
@@ -76,7 +78,7 @@ export function classifyChatError(error) {
   return {
     kind,
     message,
-    hint: ERROR_HINTS[kind] ?? '',
+    hint: (ERROR_HINTS[kind] ?? '') === '' ? '' : t(ERROR_HINTS[kind]),
     retryable,
     status: Number.isFinite(status) ? status : undefined,
   }
@@ -116,7 +118,7 @@ export function createNdjsonDecoder() {
       const parsed = JSON.parse(text)
       return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
     } catch {
-      throw new Error(`AI 流返回了不是 JSON 的一行：${text.slice(0, 200)}`)
+      throw new Error(t('ai.stream.bad-line', { text: text.slice(0, 200) }))
     }
   }
   return {
@@ -164,7 +166,7 @@ async function errorResponseText(response) {
   } catch {
     // 读不出正文：用状态码
   }
-  return `AI 代理返回 ${response.status}`
+  return t('ai.stream.http-fallback', { status: response.status })
 }
 
 /**
@@ -178,7 +180,7 @@ async function errorResponseText(response) {
 export async function consumeChatStream(response, options = {}) {
   const { onEvent, signal } = options
   if (response.body === null || response.body === undefined || typeof response.body.getReader !== 'function') {
-    throw new Error('AI 代理没有返回流式响应体：请确认服务端已升级到 /api/ai/chat/stream。')
+    throw new Error(t('ai.stream.no-body'))
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -231,7 +233,9 @@ export async function consumeChatStream(response, options = {}) {
         break
       }
       case 'error': {
-        const error = new Error(typeof event.error === 'string' ? event.error : 'AI 流返回错误')
+        const error = new Error(
+          typeof event.error === 'string' ? event.error : t('ai.stream.event-error'),
+        )
         if (event.aborted === true) {
           error.name = 'AbortError'
           error.code = 'aborted'
@@ -275,7 +279,7 @@ export async function consumeChatStream(response, options = {}) {
     }
     for (const event of ndjson.finish()) handle(event)
     if (failure !== null) throw failure
-    if (reply === null) throw new Error('AI 流结束了但没有 done 事件：无法判断这一步是否完成。')
+    if (reply === null) throw new Error(t('ai.stream.no-done'))
     return reply
   } finally {
     try {
@@ -301,7 +305,7 @@ export async function postChatStream(body, options = {}) {
       : typeof globalThis.fetch === 'function'
         ? globalThis.fetch.bind(globalThis)
         : undefined
-  if (fetchImpl === undefined) throw new Error('当前环境没有 fetch，无法调用 AI 代理')
+  if (fetchImpl === undefined) throw new Error(t('ai.stream.no-fetch'))
   const url = typeof options.url === 'string' ? options.url : '/api/ai/chat/stream'
   const response = await fetchImpl(url, {
     method: 'POST',

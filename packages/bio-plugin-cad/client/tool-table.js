@@ -42,6 +42,7 @@ import {
 } from './annotate.js'
 import { entityBounds } from './geometry.js'
 import { intersectionsAmong } from './intersect.js'
+import { t } from './i18n.js'
 
 /** 单次结果里最多列出的 id 数（保护上下文，不是性能）。 */
 const ID_CAP = 100
@@ -50,7 +51,7 @@ const ID_CAP = 100
 const IDS = {
   type: 'array',
   items: { type: 'number', integer: true },
-  description: '目标图元 id；省略表示"当前选中的图元"。给了 ids 会把它们设为选中',
+  description: t("cad.tooltable.target-entity-id-omitting-means-currently-select"),
 }
 
 /** 图元种类。 */
@@ -63,30 +64,30 @@ const KINDS = ['line', 'circle', 'arc', 'polyline', 'point', 'text', 'other']
  * 已有几何；要真正换单位请重画/显式缩放。
  */
 const INSUNITS_LABELS = [
-  '无单位',
-  '英寸',
-  '英尺',
-  '英里',
-  '毫米',
-  '厘米',
-  '米',
-  '千米',
-  '微英寸',
-  '密耳',
-  '码',
-  '埃',
-  '纳米',
-  '微米',
-  '分米',
-  '十米',
-  '百米',
-  '十亿米',
-  '天文单位',
-  '光年',
-  '秒差距',
+  t("cad.tooltable.unitless"),
+  t("cad.tooltable.inches"),
+  t("cad.tooltable.feet"),
+  t("cad.tooltable.miles"),
+  t("cad.tooltable.millimeters"),
+  t("cad.tooltable.centimeters"),
+  t("cad.tooltable.meters"),
+  t("cad.tooltable.kilometers"),
+  t("cad.tooltable.microinches"),
+  t("cad.tooltable.mils"),
+  t("cad.tooltable.yards"),
+  t("cad.tooltable.angstroms"),
+  t("cad.tooltable.nanometers"),
+  t("cad.tooltable.micrometers"),
+  t("cad.tooltable.decimeters"),
+  t("cad.tooltable.decameters"),
+  t("cad.tooltable.hectometers"),
+  t("cad.tooltable.gigameters"),
+  t("cad.tooltable.astronomical-units"),
+  t("cad.tooltable.light-years"),
+  t("cad.tooltable.parsecs"),
 ]
 const INSUNITS_VALUES = INSUNITS_LABELS.map((_label, code) => code)
-const INSUNITS_ALLOWED_TEXT = INSUNITS_LABELS.map((label, code) => `${code}（${label}）`).join('、')
+const INSUNITS_ALLOWED_TEXT = INSUNITS_LABELS.map((label, code) => t('cad.list.unit-code', { code, label })).join(t('cad.list.separator'))
 const insunitsLabel = (units) =>
   Number.isInteger(units) && INSUNITS_LABELS[units] !== undefined
     ? INSUNITS_LABELS[units]
@@ -97,26 +98,26 @@ function changeSchema(extra = {}) {
   return {
     type: 'object',
     properties: {
-      changed: { type: 'boolean', required: true, description: '图纸是否真的被改动' },
-      touched: { type: 'number', integer: true, required: true, description: '被处理的图元数' },
-      created: { type: 'number', integer: true, required: true, description: '新建的图元数' },
-      removed: { type: 'number', integer: true, required: true, description: '删除的图元数' },
+      changed: { type: 'boolean', required: true, description: t("cad.tooltable.have-the-drawings-really-been-altered") },
+      touched: { type: 'number', integer: true, required: true, description: t("cad.tooltable.entities-processed") },
+      created: { type: 'number', integer: true, required: true, description: t("cad.tooltable.new-entities") },
+      removed: { type: 'number', integer: true, required: true, description: t("cad.tooltable.entities-deleted") },
       selected: {
         type: 'number',
         integer: true,
         required: true,
-        description: '操作之后选中的图元数',
+        description: t("cad.tooltable.the-number-of-entities-selected-after-the-operat"),
       },
       version: {
         type: 'number',
         integer: true,
         required: true,
-        description: '图纸版本号：与本轮开始时不符，说明用户中途改过图',
+        description: t("cad.tooltable.drawing-version-number-does-not-match-the-beginn"),
       },
       newIds: {
         type: 'array',
         items: { type: 'number' },
-        description: `新建图元的 id（最多列 ${ID_CAP} 个）`,
+        description: t("cad.tooltable.the-id-of-the-new-entity-up-to-p0-columns", { p0: String(ID_CAP) }),
       },
       ...extra,
     },
@@ -139,18 +140,18 @@ function report(editor, { touched = 0, created = 0, removed = 0, newIds = [], ch
 
 /** 规范值 → 一句人话。 */
 const renderChange = (verb) => (_args, value) => {
-  if (!value.changed) return [{ type: 'text', text: `没有可${verb}的图元` }]
-  const parts = [`${verb} ${value.touched} 个图元`]
-  if (value.created > 0) parts.push(`新增 ${value.created} 个`)
-  if (value.removed > 0) parts.push(`删除 ${value.removed} 个`)
-  return [{ type: 'text', text: parts.join('，') }]
+  if (!value.changed) return [{ type: 'text', text: t("cad.tooltable.no-entities-to-p0", { p0: String(verb) }) }]
+  const parts = [t("cad.commands.p0-p1-entities", { p0: String(verb), p1: String(value.touched) })]
+  if (value.created > 0) parts.push(t("cad.tooltable.add-p0-new", { p0: String(value.created) }))
+  if (value.removed > 0) parts.push(t("cad.tooltable.delete-p0-items", { p0: String(value.removed) }))
+  return [{ type: 'text', text: parts.join(t('cad.list.comma')) }]
 }
 
 /** 取编辑模型；没有视口时给出可读原因。 */
 function requireEditor(api) {
   const editor = api.editor
   if (editor === undefined || editor === null) {
-    throw new Error('当前没有打开的图纸视口，无法操作图元')
+    throw new Error(t("cad.tooltable.there-is-currently-no-open-drawing-viewport-and"))
   }
   return editor
 }
@@ -168,9 +169,9 @@ function knownEntities(editor, ids) {
     const known = editor.entities.map((entity) => entity.id)
     const range =
       known.length === 0
-        ? '当前图纸没有图元'
-        : `现有 id 范围 ${Math.min(...known)}–${Math.max(...known)}（共 ${known.length} 个）`
-    throw new Error(`图元不存在：${missing.join('、')}。${range}`)
+        ? t("cad.tooltable.the-current-drawing-has-no-entities")
+        : t("cad.tooltable.existing-id-range-p0-p1-p2-in-total", { p0: String(Math.min(...known)), p1: String(Math.max(...known)), p2: String(known.length) })
+    throw new Error(t("cad.tooltable.primitive-does-not-exist-p0-p1", { p0: String(missing.join(t('cad.list.separator'))), p1: String(range) }))
   }
   return ids.map((id) => byId.get(id))
 }
@@ -187,7 +188,7 @@ function targets(api, ids) {
     const selected = editor.selectedEntities()
     if (selected.length === 0) {
       throw new Error(
-        '没有给 ids，当前也没有选中任何图元。先用 cad.select 选中要处理的对象，或在 ids 里点名。',
+        t("cad.tooltable.no-ids-are-given-and-no-entities-are-currently-s"),
       )
     }
     return selected
@@ -226,8 +227,8 @@ function actionSchema(extra = {}) {
   return {
     type: 'object',
     properties: {
-      ok: { type: 'boolean', required: true, description: '操作是否成功' },
-      message: { type: 'string', required: true, description: '一句可读的结果/原因' },
+      ok: { type: 'boolean', required: true, description: t("cad.tooltable.operation-succeeded") },
+      message: { type: 'string', required: true, description: t("cad.tooltable.one-sentence-of-readable-result-reason") },
       ...extra,
     },
   }
@@ -239,14 +240,14 @@ const renderAction = (_args, value) => [{ type: 'text', text: String(value.messa
 /** 视口 api 的 `{ok,message}` 结果 → 抛错（工具失败让调用方看到可操作原因）。 */
 function requireOk(result) {
   if (result === null || result === undefined) {
-    throw new Error('图纸视口尚未就绪：请先打开一张图纸')
+    throw new Error(t("cad.tooltable.the-drawing-viewport-is-not-ready-yet-please-ope"))
   }
-  if (result.ok !== true) throw new Error(result.message ?? '操作失败')
+  if (result.ok !== true) throw new Error(result.message ?? t("cad.tooltable.operation-failed"))
   return result
 }
 
 /** 视口 api 的 `{ok,message}` 结果 → 动作输出（成功路径）。 */
-function actionValue(result, fallback = '已完成') {
+function actionValue(result, fallback = t("cad.commands.completed")) {
   const checked = requireOk(result)
   return { ok: true, message: checked.message ?? fallback }
 }
@@ -277,8 +278,8 @@ export function cadClientTools(api) {
       name: 'cad.get_state',
       impact: 'read',
       description:
-        '看用户眼前这张图：当前工具、选中的图元 id、图元总数、图层隐藏、对象级隐藏数、' +
-        '正交/捕捉/网格开关。**改图前先调它**——之后省略 ids 的工具都作用在"选中"上。只读，不改图。',
+        t("cad.tooltable.look-at-the-picture-in-front-of-the-user-current") +
+        t("cad.tooltable.ortho-snap-grid-switch-adjust-it-before-changing"),
       execution: 'client',
       parameters: {
         selectionLimit: {
@@ -286,14 +287,14 @@ export function cadClientTools(api) {
           integer: true,
           minimum: 1,
           maximum: 500,
-          description: '最多列出几个选中 id，缺省 50',
+          description: t("cad.tooltable.list-at-most-several-selected-ids-default-50"),
         },
       },
       output: {
         schema: {
           type: 'object',
           properties: {
-            tool: { type: 'string', required: true, description: '当前激活的工具 id' },
+            tool: { type: 'string', required: true, description: t("cad.tooltable.currently-activated-tool-id") },
             entities: { type: 'number', integer: true, required: true },
             selected: { type: 'number', integer: true, required: true },
             selection: {
@@ -305,7 +306,7 @@ export function cadClientTools(api) {
               type: 'number',
               integer: true,
               required: true,
-              description: '被对象级隐藏的图元数（视图状态；图层级隐藏单独在 layers[].hidden）',
+              description: t("cad.tooltable.number-of-entities-hidden-at-the-object-level-vi"),
             },
             layers: {
               type: 'array',
@@ -326,7 +327,7 @@ export function cadClientTools(api) {
               type: 'number',
               integer: true,
               required: true,
-              description: '图纸单位（0 = 无单位、4 = 毫米、6 = 米）',
+              description: t("cad.tooltable.drawing-units-0-no-units-4-millimeters-6-meters"),
             },
             version: { type: 'number', integer: true, required: true },
           },
@@ -335,8 +336,8 @@ export function cadClientTools(api) {
           {
             type: 'text',
             text:
-              `${value.entities} 个图元（对象级隐藏 ${value.hiddenObjectCount}），` +
-              `选中 ${value.selected} 个，当前工具 ${value.tool}，版本 v${value.version}`,
+              t("cad.tooltable.p0-entities-object-level-hidden-p1", { p0: String(value.entities), p1: String(value.hiddenObjectCount) }) +
+              t("cad.tooltable.p0-selected-current-tool-p1-version-vp2", { p0: String(value.selected), p1: String(value.tool), p2: String(value.version) }),
           },
         ],
       },
@@ -377,18 +378,18 @@ export function cadClientTools(api) {
       name: 'cad.query_entities',
       impact: 'read',
       description:
-        '按图层 / 种类 / 包围盒筛图元，分页返回 id、坐标与 hidden（对象级隐藏）。' +
-        '图层级隐藏的图元不出现在结果里；对象级隐藏的图元会出现并标 hidden=true，' +
-        '便于识别后用 cad.show_all 恢复。total 与 returned 不等说明还有下一页（用 offset）。' +
-        '**先用它拿到 id，再交给改动类工具**，比"全选再改"安全得多。只读。',
+        t("cad.tooltable.filter-entities-by-layer-type-bounding-box-and-r") +
+        t("cad.tooltable.primitives-hidden-at-the-layer-level-will-not-ap") +
+        t("cad.tooltable.use-cad-show-all-to-restore-after-easy-identific") +
+        t("cad.tooltable.use-it-to-get-the-id-first-and-then-give-it-to-t"),
       execution: 'client',
       parameters: {
-        layers: { type: 'array', items: { type: 'string' }, description: '限定图层（精确匹配）' },
-        kinds: { type: 'array', items: { type: 'string', enum: KINDS }, description: '限定图元种类' },
+        layers: { type: 'array', items: { type: 'string' }, description: t("cad.tooltable.limit-layer-exact-match") },
+        kinds: { type: 'array', items: { type: 'string', enum: KINDS }, description: t("cad.tooltable.restrict-entity-types") },
         bbox: {
           type: 'object',
           additionalProperties: false,
-          description: '限定矩形：图元自身的包围盒与之相交即算命中（粗筛）',
+          description: t("cad.tooltable.limiting-rectangle-if-the-bounding-box-of-the-en"),
           properties: {
             minX: { type: 'number', required: true },
             minY: { type: 'number', required: true },
@@ -401,9 +402,9 @@ export function cadClientTools(api) {
           integer: true,
           minimum: 1,
           maximum: 200,
-          description: '本页最多返回几个，缺省 50',
+          description: t("cad.tooltable.this-page-can-return-at-most-a-few-the-default-i"),
         },
-        offset: { type: 'number', integer: true, minimum: 0, description: '跳过前几个，缺省 0' },
+        offset: { type: 'number', integer: true, minimum: 0, description: t("cad.tooltable.skip-the-first-few-default-0") },
       },
       output: {
         schema: {
@@ -426,7 +427,7 @@ export function cadClientTools(api) {
                   hidden: {
                     type: 'boolean',
                     required: true,
-                    description: '对象级隐藏（视图状态；图层级隐藏的图元不会返回）',
+                    description: t("cad.tooltable.object-level-hiding-view-state-entities-hidden-a"),
                   },
                 },
               },
@@ -435,11 +436,11 @@ export function cadClientTools(api) {
         },
         render: (_args, value) =>
           value.total === 0
-            ? [{ type: 'text', text: '没有符合条件的图元' }]
+            ? [{ type: 'text', text: t("cad.tooltable.no-entities-matching-the-criteria") }]
             : [
                 {
                   type: 'text',
-                  text: `命中 ${value.total} 个，本页 ${value.returned} 个（offset ${value.offset}）`,
+                  text: t("cad.tooltable.p0-hits-p1-hits-on-this-page-offset-p2", { p0: String(value.total), p1: String(value.returned), p2: String(value.offset) }),
                 },
               ],
       },
@@ -479,21 +480,21 @@ export function cadClientTools(api) {
       name: 'cad.select',
       impact: 'reversible',
       description:
-        '选中图元：按 ids 选，或按图层 / 种类筛，或 all 全选；additive 表示追加。' +
-        'clear 清空选择。**必须至少给一个条件**（ids / layers / kinds / all / clear），' +
-        '不会默默全选。',
+        t("cad.tooltable.select-entities-select-by-ids-or-filter-by-layer") +
+        t("cad.tooltable.clear-clears-the-selection-at-least-one-conditio") +
+        t("cad.tooltable.does-not-silently-select-everything"),
       execution: 'client',
       parameters: {
         ids: {
           type: 'array',
           items: { type: 'number', integer: true },
-          description: '要选中的图元 id',
+          description: t("cad.tooltable.the-id-of-the-entity-to-be-selected"),
         },
-        layers: { type: 'array', items: { type: 'string' }, description: '按图层选' },
-        kinds: { type: 'array', items: { type: 'string', enum: KINDS }, description: '按种类选' },
-        all: { type: 'boolean', description: '选中当前可见的全部图元' },
-        clear: { type: 'boolean', description: '清空选择（优先于其他条件）' },
-        additive: { type: 'boolean', description: '追加到现有选择，而不是替换' },
+        layers: { type: 'array', items: { type: 'string' }, description: t("cad.tooltable.select-by-layer") },
+        kinds: { type: 'array', items: { type: 'string', enum: KINDS }, description: t("cad.tooltable.select-by-type") },
+        all: { type: 'boolean', description: t("cad.tooltable.select-all-currently-visible-entities") },
+        clear: { type: 'boolean', description: t("cad.tooltable.clear-selection-takes-precedence-over-other-cond") },
+        additive: { type: 'boolean', description: t("cad.tooltable.append-to-existing-selection-rather-than-replace") },
       },
       output: {
         schema: {
@@ -504,7 +505,7 @@ export function cadClientTools(api) {
             version: { type: 'number', integer: true, required: true },
           },
         },
-        render: (_args, value) => [{ type: 'text', text: `已选中 ${value.selected} 个图元` }],
+        render: (_args, value) => [{ type: 'text', text: t("cad.tooltable.p0-entities-selected", { p0: String(value.selected) }) }],
       },
       execute(args) {
         const editor = requireEditor(api)
@@ -519,8 +520,8 @@ export function cadClientTools(api) {
         const hasFilter = args.layers !== undefined || args.kinds !== undefined || args.all === true
         if (args.ids === undefined && !hasFilter) {
           throw new Error(
-            'cad.select 需要至少一个条件：ids / layers / kinds / all（或 clear 清空）。' +
-              '不给定条件时不会默认全选——那通常是误操作。',
+            t("cad.tooltable.cad-select-requires-at-least-one-condition-ids-l") +
+              t("cad.tooltable.it-will-not-select-all-by-default-when-no-condit"),
           )
         }
 
@@ -550,14 +551,14 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.move',
       impact: 'reversible',
-      description: '平移图元（相对位移，不新建对象）。省略 ids 时移动当前选中的图元。',
+      description: t("cad.tooltable.translate-entities-relative-displacement-no-new"),
       execution: 'client',
       parameters: {
         ids: IDS,
-        dx: { type: 'number', required: true, description: 'X 方向位移（与图纸单位一致）' },
-        dy: { type: 'number', required: true, description: 'Y 方向位移' },
+        dx: { type: 'number', required: true, description: t("cad.tooltable.x-direction-displacement-consistent-with-the-dra") },
+        dy: { type: 'number', required: true, description: t("cad.tooltable.y-direction-displacement") },
       },
-      output: { schema: changeSchema(), render: renderChange('平移') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.pan")) },
       execute(args) {
         const editor = requireEditor(api)
         targets(api, args.ids)
@@ -571,14 +572,14 @@ export function cadClientTools(api) {
       name: 'cad.copy',
       impact: 'reversible',
       description:
-        '按位移复制图元（原对象保留）。副本会成为新的选中集，副本 id 在 newIds 里返回。',
+        t("cad.tooltable.copy-entities-by-displacement-original-objects-r"),
       execution: 'client',
       parameters: {
         ids: IDS,
-        dx: { type: 'number', required: true, description: 'X 方向位移' },
-        dy: { type: 'number', required: true, description: 'Y 方向位移' },
+        dx: { type: 'number', required: true, description: t("cad.tooltable.x-direction-displacement") },
+        dy: { type: 'number', required: true, description: t("cad.tooltable.y-direction-displacement") },
       },
-      output: { schema: changeSchema(), render: renderChange('复制') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.copy")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -592,15 +593,15 @@ export function cadClientTools(api) {
       name: 'cad.rotate',
       impact: 'reversible',
       description:
-        '绕基点旋转图元（原地旋转，不新建对象）。角度用**度**、逆时针为正；要顺时针给负数。',
+        t("cad.tooltable.rotate-the-entity-around-the-base-point-rotate-i"),
       execution: 'client',
       parameters: {
         ids: IDS,
-        angle: { type: 'number', required: true, description: '旋转角度（度），逆时针为正' },
-        cx: { type: 'number', required: true, description: '基点的 X 坐标' },
-        cy: { type: 'number', required: true, description: '基点的 Y 坐标' },
+        angle: { type: 'number', required: true, description: t("cad.tooltable.rotation-angle-degrees-counterclockwise-is-posit") },
+        cx: { type: 'number', required: true, description: t("cad.tooltable.x-coordinate-of-base-point") },
+        cy: { type: 'number', required: true, description: t("cad.tooltable.y-coordinate-of-base-point") },
       },
-      output: { schema: changeSchema(), render: renderChange('旋转') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.rotate")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -613,7 +614,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.scale',
       impact: 'reversible',
-      description: '以基点为心缩放图元（原地缩放）。factor 必须为正：2 放大一倍，0.5 缩小一半。',
+      description: t("cad.tooltable.scale-the-entity-with-the-base-point-as-the-cent"),
       execution: 'client',
       parameters: {
         ids: IDS,
@@ -621,12 +622,12 @@ export function cadClientTools(api) {
           type: 'number',
           minimum: 0.0001,
           required: true,
-          description: '缩放倍数，必须为正',
+          description: t("cad.tooltable.zoom-factor-must-be-positive"),
         },
-        cx: { type: 'number', required: true, description: '基点的 X 坐标' },
-        cy: { type: 'number', required: true, description: '基点的 Y 坐标' },
+        cx: { type: 'number', required: true, description: t("cad.tooltable.x-coordinate-of-base-point") },
+        cy: { type: 'number', required: true, description: t("cad.tooltable.y-coordinate-of-base-point") },
       },
-      output: { schema: changeSchema(), render: renderChange('缩放') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.scale")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -640,17 +641,17 @@ export function cadClientTools(api) {
       name: 'cad.mirror',
       impact: 'reversible',
       description:
-        '以两点连线为轴生成**镜像副本**，原对象保留。' +
-        '要"镜像并删原件"，就先镜像再删除原 id。',
+        t("cad.tooltable.a-mirror-copy-is-generated-with-the-line-connect") +
+        t("cad.tooltable.to-mirror-and-delete-the-original-mirror-first-a"),
       execution: 'client',
       parameters: {
         ids: IDS,
-        x1: { type: 'number', required: true, description: '镜像轴第一点 X' },
-        y1: { type: 'number', required: true, description: '镜像轴第一点 Y' },
-        x2: { type: 'number', required: true, description: '镜像轴第二点 X' },
-        y2: { type: 'number', required: true, description: '镜像轴第二点 Y' },
+        x1: { type: 'number', required: true, description: t("cad.tooltable.mirror-axis-first-point-x") },
+        y1: { type: 'number', required: true, description: t("cad.tooltable.mirror-axis-first-point-y") },
+        x2: { type: 'number', required: true, description: t("cad.tooltable.mirror-axis-second-point-x") },
+        y2: { type: 'number', required: true, description: t("cad.tooltable.mirror-axis-second-point-y") },
       },
-      output: { schema: changeSchema(), render: renderChange('镜像') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.mirror")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -663,10 +664,10 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.delete',
       impact: 'reversible',
-      description: '删除图元（可撤销）。省略 ids 时删除当前选中的图元。',
+      description: t("cad.tooltable.delete-entities-can-be-undone-when-ids-is-omitte"),
       execution: 'client',
       parameters: { ids: IDS },
-      output: { schema: changeSchema(), render: renderChange('删除') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.delete")) },
       execute(args) {
         const editor = requireEditor(api)
         targets(api, args.ids)
@@ -680,17 +681,17 @@ export function cadClientTools(api) {
       name: 'cad.array_rect',
       impact: 'reversible',
       description:
-        '矩形阵列：按行列与间距生成副本（原对象保留；第 1 行第 1 列就是原对象本身，' +
-        '所以副本数是 rows×cols−1）。',
+        t("cad.tooltable.rectangular-array-create-a-copy-according-to-row") +
+        t("cad.tooltable.so-the-number-of-copies-is-rows-cols-1"),
       execution: 'client',
       parameters: {
         ids: IDS,
         rows: { type: 'number', integer: true, minimum: 1, maximum: 200, required: true },
         cols: { type: 'number', integer: true, minimum: 1, maximum: 200, required: true },
-        stepX: { type: 'number', required: true, description: 'X 方向间距' },
-        stepY: { type: 'number', required: true, description: 'Y 方向间距' },
+        stepX: { type: 'number', required: true, description: t("cad.tooltable.x-direction-spacing") },
+        stepY: { type: 'number', required: true, description: t("cad.tooltable.y-direction-spacing") },
       },
-      output: { schema: changeSchema(), render: renderChange('阵列') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.array")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -704,22 +705,22 @@ export function cadClientTools(api) {
       name: 'cad.array_polar',
       impact: 'reversible',
       description:
-        '环形阵列：绕 (cx,cy) 均布生成副本（原对象保留）。count 是**含原对象**的总个数；' +
-        'angle 是总张角（度），360 表示整圈。',
+        t("cad.tooltable.circular-array-generate-copies-uniformly-around") +
+        t("cad.tooltable.angle-is-the-total-opening-angle-degrees-360-rep"),
       execution: 'client',
       parameters: {
         ids: IDS,
-        cx: { type: 'number', required: true, description: '阵列中心的 X 坐标' },
-        cy: { type: 'number', required: true, description: '阵列中心的 Y 坐标' },
+        cx: { type: 'number', required: true, description: t("cad.tooltable.x-coordinate-of-array-center") },
+        cy: { type: 'number', required: true, description: t("cad.tooltable.y-coordinate-of-array-center") },
         count: { type: 'number', integer: true, minimum: 2, maximum: 200, required: true },
         angle: {
           type: 'number',
           minimum: 0.0001,
           maximum: 360,
-          description: '总张角（度），缺省 360',
+          description: t("cad.tooltable.total-opening-angle-degrees-default-360"),
         },
       },
-      output: { schema: changeSchema(), render: renderChange('环形阵列') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.polar-array")) },
       execute(args) {
         const editor = requireEditor(api)
         const picked = targets(api, args.ids)
@@ -734,17 +735,17 @@ export function cadClientTools(api) {
       name: 'cad.create_line',
       impact: 'reversible',
       description:
-        '直接按坐标画一条线段（世界坐标）。省略 layer 时画到当前绘图层。' +
-        '圆 / 弧 / 多段线请用界面工具——顶点一多，让模型拼参数反而更容易错。',
+        t("cad.tooltable.draw-a-line-directly-according-to-the-coordinate") +
+        t("cad.tooltable.for-circles-arcs-polylines-please-use-the-interf"),
       execution: 'client',
       parameters: {
         x1: { type: 'number', required: true },
         y1: { type: 'number', required: true },
         x2: { type: 'number', required: true },
         y2: { type: 'number', required: true },
-        layer: { type: 'string', description: '目标图层；省略用当前绘图层' },
+        layer: { type: 'string', description: t("cad.tooltable.target-layer-omit-and-use-current-drawing-layer") },
       },
-      output: { schema: changeSchema(), render: renderChange('画线') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.draw-line")) },
       execute(args) {
         const editor = requireEditor(api)
         const id = editor.addLine(args.x1, args.y1, args.x2, args.y2, args.layer)
@@ -760,22 +761,22 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.undo',
       impact: 'reversible',
-      description: '撤销一步。每次工具调用都是**一个**撤销步，所以"刚才那次改错了"就撤销一次。',
+      description: t("cad.tooltable.undo-a-step-each-tool-call-is-an-undo-step-so-yo"),
       execution: 'client',
       parameters: {},
       output: {
         schema: {
           type: 'object',
           properties: {
-            undone: { type: 'boolean', required: true, description: '是否真的撤销了' },
+            undone: { type: 'boolean', required: true, description: t("cad.tooltable.is-it-really-undone") },
             entities: { type: 'number', integer: true, required: true },
             version: { type: 'number', integer: true, required: true },
           },
         },
         render: (_args, value) =>
           value.undone
-            ? [{ type: 'text', text: `已撤销，现有 ${value.entities} 个图元` }]
-            : [{ type: 'text', text: '没有可撤销的操作' }],
+            ? [{ type: 'text', text: t("cad.tooltable.undone-p0-entities-available", { p0: String(value.entities) }) }]
+            : [{ type: 'text', text: t("cad.commands.nothing-to-undo") }],
       },
       execute() {
         const editor = requireEditor(api)
@@ -788,7 +789,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.redo',
       impact: 'reversible',
-      description: '重做一步（撤销的反向操作）。',
+      description: t("cad.tooltable.redo-a-step-the-reverse-of-undo"),
       execution: 'client',
       parameters: {},
       output: {
@@ -802,8 +803,8 @@ export function cadClientTools(api) {
         },
         render: (_args, value) =>
           value.redone
-            ? [{ type: 'text', text: `已重做，现有 ${value.entities} 个图元` }]
-            : [{ type: 'text', text: '没有可重做的操作' }],
+            ? [{ type: 'text', text: t("cad.tooltable.reworked-existing-p0-entities", { p0: String(value.entities) }) }]
+            : [{ type: 'text', text: t("cad.commands.nothing-to-redo") }],
       },
       execute() {
         const editor = requireEditor(api)
@@ -816,12 +817,12 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.fit_view',
       impact: 'reversible',
-      description: '把所有可见图元缩放到视口里（相当于"缩放到全图"）。改完图后可调一次。',
+      description: t("cad.tooltable.zoom-all-visible-entities-into-the-viewport-equi"),
       execution: 'client',
       parameters: {},
       output: {
         schema: { type: 'object', properties: { fitted: { type: 'boolean', required: true } } },
-        render: () => [{ type: 'text', text: '已缩放到全图' }],
+        render: () => [{ type: 'text', text: t("cad.tooltable.zoomed-to-extents") }],
       },
       execute() {
         api.fit()
@@ -846,15 +847,15 @@ export function cadClientTools(api) {
       name: 'cad.hide_objects',
       impact: 'read',
       description:
-        '对象级隐藏：把 ids（省略 = 当前选中）设为隐藏。**视图状态**：不写盘、不进撤销栈，' +
-        '`cad.undo` 不会恢复隐藏；隐藏后不可点选/框选/捕捉，选中项会被清掉。' +
-        '只隐藏对象级，图层级隐藏不受影响。要恢复用 `cad.show_all`。',
+        t("cad.tooltable.object-level-hiding-set-ids-omitted-currently-se") +
+        t("cad.tooltable.cad-undo-will-not-restore-hiding-after-hiding-yo") +
+        t("cad.tooltable.only-the-object-level-is-hidden-layer-level-hidi"),
       execution: 'client',
       parameters: {
         ids: {
           type: 'array',
           items: { type: 'number', integer: true },
-          description: '要隐藏的图元 id；省略表示"当前选中的图元"',
+          description: t("cad.tooltable.the-id-of-the-entity-to-be-hidden-omitting-it-me"),
         },
       },
       output: {
@@ -863,13 +864,13 @@ export function cadClientTools(api) {
             type: 'number',
             integer: true,
             required: true,
-            description: '隐藏后仍被对象级隐藏的图元总数',
+            description: t("cad.tooltable.the-total-number-of-entities-that-are-still-hidd"),
           },
           selected: {
             type: 'number',
             integer: true,
             required: true,
-            description: '操作后的选中图元数（被隐藏对象已从选中集移除）',
+            description: t("cad.tooltable.the-number-of-selected-entities-after-the-operat"),
           },
         }),
         render: renderAction,
@@ -884,8 +885,8 @@ export function cadClientTools(api) {
           ok: true,
           message:
             added === 0
-              ? `这 ${picked.length} 个图元已经是隐藏状态（对象级隐藏共 ${hiddenObjectCount} 个）`
-              : `已隐藏 ${added} 个图元（视图状态，不进撤销；对象级隐藏共 ${hiddenObjectCount} 个）`,
+              ? t("cad.tooltable.these-p0-entities-are-already-hidden-a-total-of", { p0: String(picked.length), p1: String(hiddenObjectCount) })
+              : t("cad.tooltable.p0-entities-have-been-hidden-view-state-no-undo", { p0: String(added), p1: String(hiddenObjectCount) }),
           hiddenObjectCount,
           selected: editor.selection.size,
         }
@@ -896,15 +897,15 @@ export function cadClientTools(api) {
       name: 'cad.isolate_objects',
       impact: 'read',
       description:
-        '隔离：只显示 ids（省略 = 当前选中）这些图元，其余全部对象级隐藏（视图状态：' +
-        '不写盘、不进撤销栈）。隐藏对象不可点选/框选/捕捉，选中项会随之清理；' +
-        '用 `cad.show_all` 退出隔离。图层级隐藏不受影响。',
+        t("cad.tooltable.isolation-only-display-ids-omitted-currently-sel") +
+        t("cad.tooltable.no-disk-writing-no-undo-stack-entry-hidden-objec") +
+        t("cad.tooltable.use-cad-show-all-to-exit-isolation-layer-level-h"),
       execution: 'client',
       parameters: {
         ids: {
           type: 'array',
           items: { type: 'number', integer: true },
-          description: '要保留显示的图元 id；省略表示"当前选中的图元"',
+          description: t("cad.tooltable.the-entity-id-to-be-displayed-omitting-means-the"),
         },
       },
       output: {
@@ -913,13 +914,13 @@ export function cadClientTools(api) {
             type: 'number',
             integer: true,
             required: true,
-            description: '本次保留显示的图元数',
+            description: t("cad.tooltable.the-number-of-graphics-entities-reserved-for-dis"),
           },
           hiddenObjectCount: {
             type: 'number',
             integer: true,
             required: true,
-            description: '隔离后仍被对象级隐藏的图元总数',
+            description: t("cad.tooltable.the-total-number-of-entities-that-are-still-hidd-2"),
           },
           selected: { type: 'number', integer: true, required: true },
         }),
@@ -933,8 +934,8 @@ export function cadClientTools(api) {
         return {
           ok: true,
           message:
-            `已隔离 ${picked.length} 个图元：其余 ${hiddenObjectCount} 个对象级隐藏` +
-            '（视图状态，不进撤销）',
+            t("cad.tooltable.p0-entities-isolated-remaining-p1-object-level-h", { p0: String(picked.length), p1: String(hiddenObjectCount) }) +
+            t("cad.tooltable.view-state-no-undo"),
           isolated: picked.length,
           hiddenObjectCount,
           selected: editor.selection.size,
@@ -946,8 +947,8 @@ export function cadClientTools(api) {
       name: 'cad.show_all',
       impact: 'read',
       description:
-        '清空**对象级**隐藏，恢复显示全部图元（视图状态：不写盘、不进撤销栈）。' +
-        '**不动图层级隐藏**——图层显示/隐藏是另一条真相，用 `cad.set_layer_visibility` 管。',
+        t("cad.tooltable.clear-the-object-level-hiding-and-restore-the-di") +
+        t("cad.tooltable.do-not-hide-the-graph-level-layer-display-hide-i"),
       execution: 'client',
       parameters: {},
       output: {
@@ -956,7 +957,7 @@ export function cadClientTools(api) {
             type: 'number',
             integer: true,
             required: true,
-            description: '本次恢复显示的图元数',
+            description: t("cad.tooltable.the-number-of-graphics-entities-displayed-this-t"),
           },
         }),
         render: renderAction,
@@ -969,8 +970,8 @@ export function cadClientTools(api) {
           ok: true,
           message:
             restored === 0
-              ? '没有对象级隐藏的图元（图层级隐藏保持不变）'
-              : `已恢复显示 ${restored} 个对象级隐藏图元（图层级隐藏保持不变）`,
+              ? t("cad.tooltable.there-are-no-object-level-hidden-entities-layer")
+              : t("cad.tooltable.restored-display-of-p0-object-level-hidden-entit", { p0: String(restored) }),
           restored,
         }
       },
@@ -981,34 +982,34 @@ export function cadClientTools(api) {
       name: 'cad.create_entities',
       impact: 'reversible',
       description:
-        '按世界坐标创建图元：line=[x0,y0,x1,y1]；circle=[cx,cy,r]；arc=[cx,cy,r,起始弧度,结束弧度]；' +
-        'polyline=顶点序列；point/text=[x,y]；rectangle=[x1,y1,x2,y2]（落成四条线）。' +
-        'text 必须同时给 text。一次调用 = 一条撤销。',
+        t("cad.tooltable.create-entities-according-to-world-coordinates-l") +
+        t("cad.tooltable.polyline-vertex-sequence-point-text-x-y-rectangl") +
+        t("cad.tooltable.text-must-also-be-given-to-text-one-call-one-und"),
       execution: 'client',
       parameters: {
         kind: {
           type: 'string',
           required: true,
           enum: ['line', 'circle', 'arc', 'polyline', 'point', 'text', 'rectangle'],
-          description: '图元种类',
+          description: t("cad.tooltable.entity-type"),
         },
         points: {
           type: 'array',
           required: true,
           items: { type: 'number' },
-          description: '扁平世界坐标（各 kind 的分量约定见描述）',
+          description: t("cad.tooltable.flat-world-coordinates-see-the-description-for-t"),
         },
-        layer: { type: 'string', description: '目标图层；省略用当前绘图层' },
-        text: { type: 'string', description: '文字内容（kind=text 时必填）' },
+        layer: { type: 'string', description: t("cad.tooltable.target-layer-omit-and-use-current-drawing-layer") },
+        text: { type: 'string', description: t("cad.tooltable.text-content-required-when-kind-text") },
       },
-      output: { schema: changeSchema(), render: renderChange('创建') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.create")) },
       execute(args) {
         const editor = requireEditor(api)
         const layer = args.layer ?? editor.inkLayer
         const points = [...args.points]
         const need = (count, shape) => {
           if (points.length < count) {
-            throw new Error(`${args.kind} 需要 ${shape}，实际 ${points.length} 个分量`)
+            throw new Error(t("cad.tooltable.p0-requires-p1-actual-p2-components", { p0: String(args.kind), p1: String(shape), p2: String(points.length) }))
           }
         }
         let inputs
@@ -1030,14 +1031,14 @@ export function cadClientTools(api) {
           inputs = [{ kind: 'line', layer, points: points.slice(0, 4) }]
         } else if (args.kind === 'circle') {
           need(3, '[cx,cy,r]')
-          if (!(points[2] > 0)) throw new Error('圆的半径必须大于 0')
+          if (!(points[2] > 0)) throw new Error(t("cad.tooltable.the-radius-of-the-circle-must-be-greater-than-0"))
           inputs = [{ kind: 'circle', layer, points: points.slice(0, 3) }]
         } else if (args.kind === 'arc') {
           need(5, '[cx,cy,r,start,end]')
-          if (!(points[2] > 0)) throw new Error('圆弧的半径必须大于 0')
+          if (!(points[2] > 0)) throw new Error(t("cad.tooltable.the-radius-of-the-arc-must-be-greater-than-0"))
           inputs = [{ kind: 'arc', layer, points: points.slice(0, 5) }]
         } else if (args.kind === 'polyline') {
-          need(4, '至少两个顶点')
+          need(4, t("cad.tooltable.at-least-two-vertices"))
           inputs = [{ kind: 'polyline', layer, points }]
         } else if (args.kind === 'point') {
           need(2, '[x,y]')
@@ -1045,11 +1046,11 @@ export function cadClientTools(api) {
         } else {
           need(2, '[x,y]')
           if (typeof args.text !== 'string' || args.text.trim() === '') {
-            throw new Error('kind=text 时必须给非空 text')
+            throw new Error(t("cad.tooltable.when-kind-text-non-empty-text-must-be-given"))
           }
           inputs = [{ kind: 'text', layer, points: points.slice(0, 2), text: args.text }]
         }
-        const ids = editor.addEntities(inputs, '创建图元')
+        const ids = editor.addEntities(inputs, t("cad.tooltable.create-entities"))
         api.refresh()
         return report(editor, { created: ids.length, newIds: ids })
       },
@@ -1060,26 +1061,26 @@ export function cadClientTools(api) {
       name: 'cad.break',
       impact: 'reversible',
       description:
-        '打断一个图元：给 at=[x,y] 在点处打断（含该点的那一段被切开）；' +
-        '给 between=[[x1,y1],[x2,y2]] 删掉两点之间的部分。id 必须显式给。',
+        t("cad.tooltable.break-a-entity-give-at-x-y-to-break-at-a-point-t") +
+        t("cad.tooltable.give-between-x1-y1-x2-y2-to-delete-the-part-betw"),
       execution: 'client',
       parameters: {
-        id: { type: 'number', required: true, integer: true, description: '目标图元 id' },
-        at: { type: 'array', items: { type: 'number' }, description: '[x,y] 单点打断' },
+        id: { type: 'number', required: true, integer: true, description: t("cad.tooltable.target-entity-id") },
+        at: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.x-y-single-point-interruption") },
         between: {
           type: 'array',
           items: { type: 'array', items: { type: 'number' } },
-          description: '[[x1,y1],[x2,y2]] 两点打断（同一点 = 只断不删）',
+          description: t("cad.tooltable.x1-y1-x2-y2-break-at-two-points-same-point-only"),
         },
       },
       output: {
         schema: changeSchema({
-          pieces: { type: 'number', integer: true, required: true, description: '保留段数' },
+          pieces: { type: 'number', integer: true, required: true, description: t("cad.tooltable.remaining-segments") },
         }),
         render: (_args, value) =>
           value.pieces > 0
-            ? [{ type: 'text', text: `已打断，保留 ${value.pieces} 段` }]
-            : [{ type: 'text', text: '此位置无法打断' }],
+            ? [{ type: 'text', text: t("cad.commands.interrupted-segment-p0-retained", { p0: String(value.pieces) }) }]
+            : [{ type: 'text', text: t("cad.commands.cannot-break-here") }],
       },
       execute(args) {
         const editor = requireEditor(api)
@@ -1091,9 +1092,9 @@ export function cadClientTools(api) {
         } else if (Array.isArray(args.at) && args.at.length === 2) {
           result = editor.breakAt(entity.id, args.at[0], args.at[1])
         } else {
-          throw new Error('需要 at=[x,y] 或 between=[[x,y],[x,y]]')
+          throw new Error(t("cad.tooltable.requires-at-x-y-or-between-x-y-x-y"))
         }
-        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法打断')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.commands.cannot-break-here"))
         api.refresh()
         return report(editor, { touched: 1, created: result.pieces > 1 ? result.pieces - 1 : 0, pieces: result.pieces })
       },
@@ -1103,15 +1104,15 @@ export function cadClientTools(api) {
       name: 'cad.trim',
       impact: 'reversible',
       description:
-        '修剪：删除 id 图元上包含 [x,y] 的那一段；边界默认取其余可见图元，也可用 boundaryIds 指定。',
+        t("cad.tooltable.trim-delete-the-segment-containing-x-y-on-the-id"),
       execution: 'client',
       parameters: {
         id: { type: 'number', required: true, integer: true },
         x: { type: 'number', required: true },
         y: { type: 'number', required: true },
-        boundaryIds: { type: 'array', items: { type: 'number', integer: true }, description: '边界图元 id；省略 = 其余可见图元' },
+        boundaryIds: { type: 'array', items: { type: 'number', integer: true }, description: t("cad.tooltable.boundary-entity-id-omitted-remaining-visible-ent") },
       },
-      output: { schema: changeSchema(), render: renderChange('修剪') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.trim")) },
       execute(args) {
         const editor = requireEditor(api)
         const entity = knownEntities(editor, [args.id])[0]
@@ -1120,7 +1121,7 @@ export function cadClientTools(api) {
             ? editor.visibleEntities().filter((candidate) => candidate.id !== entity.id)
             : knownEntities(editor, args.boundaryIds)
         const result = editor.trim(entity.id, args.x, args.y, boundaries)
-        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法修剪')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.tooltable.cannot-trim-here"))
         api.refresh()
         return report(editor, { touched: 1, created: Math.max(result.pieces - 1, 0) })
       },
@@ -1129,7 +1130,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.extend',
       impact: 'reversible',
-      description: '延伸：把 id 图元靠近 [x,y] 的那一端延伸到最近的边界；边界规则同 cad.trim。',
+      description: t("cad.tooltable.extend-extend-the-end-of-the-id-entity-close-to"),
       execution: 'client',
       parameters: {
         id: { type: 'number', required: true, integer: true },
@@ -1137,7 +1138,7 @@ export function cadClientTools(api) {
         y: { type: 'number', required: true },
         boundaryIds: { type: 'array', items: { type: 'number', integer: true } },
       },
-      output: { schema: changeSchema(), render: renderChange('延伸') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.extend")) },
       execute(args) {
         const editor = requireEditor(api)
         const entity = knownEntities(editor, [args.id])[0]
@@ -1146,7 +1147,7 @@ export function cadClientTools(api) {
             ? editor.visibleEntities().filter((candidate) => candidate.id !== entity.id)
             : knownEntities(editor, args.boundaryIds)
         const result = editor.extend(entity.id, args.x, args.y, boundaries)
-        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法延伸')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.tooltable.cannot-extend-here"))
         api.refresh()
         return report(editor, { touched: 1 })
       },
@@ -1155,19 +1156,19 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.fillet',
       impact: 'reversible',
-      description: '两条线的圆角；半径取参数（0 = 只收角）。',
+      description: t("cad.tooltable.fillet-of-two-lines-radius-takes-parameter-0-cor"),
       execution: 'client',
       parameters: {
         firstId: { type: 'number', required: true, integer: true },
         secondId: { type: 'number', required: true, integer: true },
-        radius: { type: 'number', required: true, description: '圆角半径（图纸单位，≥0）' },
+        radius: { type: 'number', required: true, description: t("cad.tooltable.fillet-radius-drawing-unit-0") },
       },
-      output: { schema: changeSchema(), render: renderChange('圆角') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.fillet")) },
       execute(args) {
         const editor = requireEditor(api)
         const [first, second] = knownEntities(editor, [args.firstId, args.secondId])
         const result = editor.fillet(first.id, second.id, args.radius)
-        if (result.changed !== true) throw new Error(result.reason ?? '无法圆角')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.tooltable.cannot-fillet"))
         api.refresh()
         return report(editor, { touched: 2 })
       },
@@ -1176,19 +1177,19 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.chamfer',
       impact: 'reversible',
-      description: '两条线的倒角；距离取参数。',
+      description: t("cad.tooltable.the-chamfer-of-two-lines-the-distance-is-taken-a"),
       execution: 'client',
       parameters: {
         firstId: { type: 'number', required: true, integer: true },
         secondId: { type: 'number', required: true, integer: true },
-        distance: { type: 'number', required: true, description: '倒角距离（图纸单位，>0）' },
+        distance: { type: 'number', required: true, description: t("cad.tooltable.chamfer-distance-drawing-unit-0") },
       },
-      output: { schema: changeSchema(), render: renderChange('倒角') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.chamfer")) },
       execute(args) {
         const editor = requireEditor(api)
         const [first, second] = knownEntities(editor, [args.firstId, args.secondId])
         const result = editor.chamfer(first.id, second.id, args.distance)
-        if (result.changed !== true) throw new Error(result.reason ?? '无法倒角')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.tooltable.cannot-chamfer"))
         api.refresh()
         return report(editor, { touched: 2 })
       },
@@ -1197,16 +1198,16 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.explode',
       impact: 'reversible',
-      description: '把选中（或 ids 指定）的多段线炸成线段；返回生成的段数。',
+      description: t("cad.tooltable.explode-the-selected-or-specified-by-ids-polylin"),
       execution: 'client',
       parameters: {
-        ids: { type: 'array', items: { type: 'number', integer: true }, description: '目标多段线 id；省略 = 当前选中' },
+        ids: { type: 'array', items: { type: 'number', integer: true }, description: t("cad.tooltable.target-polyline-id-omitted-currently-selected") },
       },
-      output: { schema: changeSchema(), render: renderChange('炸开') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.explode")) },
       execute(args) {
         const editor = requireEditor(api)
         const scope = scopedEntities(editor, args.ids).filter((entity) => entity.kind === 'polyline')
-        if (scope.length === 0) throw new Error('目标里没有多段线')
+        if (scope.length === 0) throw new Error(t("cad.tooltable.no-polyline-in-the-target"))
         let segments = 0
         for (const entity of scope) segments += editor.explode(entity.id)
         api.refresh()
@@ -1217,18 +1218,18 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.divide',
       impact: 'reversible',
-      description: '定数等分：在 id 图元上按 segments 段放等分点。',
+      description: t("cad.tooltable.fixed-number-equal-division-place-equal-division"),
       execution: 'client',
       parameters: {
         id: { type: 'number', required: true, integer: true },
-        segments: { type: 'number', required: true, integer: true, minimum: 2, description: '段数（≥2）' },
+        segments: { type: 'number', required: true, integer: true, minimum: 2, description: t("cad.tooltable.number-of-segments-2") },
       },
-      output: { schema: changeSchema(), render: renderChange('等分') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.divide")) },
       execute(args) {
         const editor = requireEditor(api)
         const entity = knownEntities(editor, [args.id])[0]
         const ids = editor.divideEntity(entity.id, args.segments)
-        if (ids.length === 0) throw new Error('这个图元没有可等分的长度')
+        if (ids.length === 0) throw new Error(t("cad.tooltable.this-entity-has-no-equally-divisible-length"))
         api.refresh()
         return report(editor, { touched: 1, created: ids.length, newIds: ids })
       },
@@ -1237,18 +1238,18 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.measure',
       impact: 'reversible',
-      description: '定距等分：在 id 图元上按 distance 放等分点。',
+      description: t("cad.tooltable.fixed-distance-equal-division-place-equal-divisi"),
       execution: 'client',
       parameters: {
         id: { type: 'number', required: true, integer: true },
-        distance: { type: 'number', required: true, description: '间距（图纸单位，>0）' },
+        distance: { type: 'number', required: true, description: t("cad.tooltable.spacing-drawing-units-0") },
       },
-      output: { schema: changeSchema(), render: renderChange('等分') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.divide")) },
       execute(args) {
         const editor = requireEditor(api)
         const entity = knownEntities(editor, [args.id])[0]
         const ids = editor.measureEntity(entity.id, args.distance)
-        if (ids.length === 0) throw new Error('这个图元没有可等分的长度')
+        if (ids.length === 0) throw new Error(t("cad.tooltable.this-entity-has-no-equally-divisible-length"))
         api.refresh()
         return report(editor, { touched: 1, created: ids.length, newIds: ids })
       },
@@ -1257,11 +1258,11 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.intersections',
       impact: 'read',
-      description: '求选中（或 ids 指定）图元两两之间的交点；只读，不改图。',
+      description: t("cad.tooltable.find-the-intersection-point-between-the-selected"),
       execution: 'client',
       parameters: {
         ids: { type: 'array', items: { type: 'number', integer: true } },
-        limit: { type: 'number', integer: true, minimum: 1, maximum: 200, description: '最多返回几个交点，缺省 50' },
+        limit: { type: 'number', integer: true, minimum: 1, maximum: 200, description: t("cad.tooltable.maximum-number-of-intersection-points-returned-d") },
       },
       output: {
         schema: {
@@ -1285,8 +1286,8 @@ export function cadClientTools(api) {
         },
         render: (_args, value) =>
           value.count === 0
-            ? [{ type: 'text', text: '没有交点' }]
-            : [{ type: 'text', text: `${value.count} 个交点：` + value.points.map((point) => `(${point.x}, ${point.y})`).join('、') }],
+            ? [{ type: 'text', text: t("cad.tooltable.no-intersection") }]
+            : [{ type: 'text', text: t("cad.tooltable.p0-intersection-points", { p0: String(value.count) }) + value.points.map((point) => `(${point.x}, ${point.y})`).join(t('cad.list.separator')) }],
       },
       execute(args) {
         const editor = requireEditor(api)
@@ -1310,7 +1311,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.break_at_intersections',
       impact: 'reversible',
-      description: '在全部交点处打断（走 draft-geom 内核）；不给 ids 时处理可见图元，给了就只处理这些。',
+      description: t("cad.tooltable.break-at-all-intersections-using-the-draft-geom"),
       execution: 'client',
       parameters: {
         ids: { type: 'array', items: { type: 'number', integer: true } },
@@ -1322,13 +1323,13 @@ export function cadClientTools(api) {
         }),
         render: (_args, value) =>
           value.intersections === 0
-            ? [{ type: 'text', text: '没有交点' }]
-            : [{ type: 'text', text: `${value.intersections} 个交点 · 打断 ${value.touched} 个图元成 ${value.pieces} 段` }],
+            ? [{ type: 'text', text: t("cad.tooltable.no-intersection") }]
+            : [{ type: 'text', text: t("cad.commands.p0-intersection-points-break-p1-entities-into-p2", { p0: String(value.intersections), p1: String(value.touched), p2: String(value.pieces) }) }],
       },
       async execute(args) {
         const editor = requireEditor(api)
         const scope = scopedEntities(editor, args.ids)
-        if (scope.length < 2) throw new Error('至少需要两个图元')
+        if (scope.length < 2) throw new Error(t("cad.commands.at-least-two-entities-are-required"))
         const entities = scope.map(geometryOf)
         let result
         try {
@@ -1341,11 +1342,11 @@ export function cadClientTools(api) {
           result = await response.json()
         } catch (failure) {
           throw new Error(
-            `批量求交不可用：${failure instanceof Error ? failure.message : String(failure)}`,
+            t("cad.commands.batch-request-is-not-available-p0", { p0: String(failure instanceof Error ? failure.message : String(failure)) }),
           )
         }
         const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-        const replaced = editor.applyReplacements(result.splits, '交点打断')
+        const replaced = editor.applyReplacements(result.splits, t("cad.commands.break-at-intersections"))
         api.refresh()
         return report(editor, {
           touched: replaced,
@@ -1359,10 +1360,10 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.batch_trim',
       impact: 'reversible',
-      description: '批量修剪：选中（或 ids）是目标，其余可见图元是边界；走 draft-geom 内核。',
+      description: t("cad.tooltable.batch-pruning-the-selection-or-ids-is-the-target"),
       execution: 'client',
       parameters: { ids: { type: 'array', items: { type: 'number', integer: true } } },
-      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange('批量修剪') },
+      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange(t("cad.commands.batch-trim")) },
       async execute(args) {
         return runBatchEdit(api, args.ids, 'trim')
       },
@@ -1371,10 +1372,10 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.batch_extend',
       impact: 'reversible',
-      description: '批量延伸：把选中（或 ids）图元的两端延伸到最近边界；走 draft-geom 内核。',
+      description: t("cad.tooltable.batch-extension-extend-both-ends-of-the-selected"),
       execution: 'client',
       parameters: { ids: { type: 'array', items: { type: 'number', integer: true } } },
-      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange('批量延伸') },
+      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange(t("cad.commands.batch-extend")) },
       async execute(args) {
         return runBatchEdit(api, args.ids, 'extend')
       },
@@ -1384,7 +1385,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.layers',
       impact: 'read',
-      description: '读图层：名称、图元数、可见性、当前图层。只读。',
+      description: t("cad.tooltable.read-layer-name-number-of-entities-visibility-cu"),
       execution: 'client',
       parameters: {},
       output: {
@@ -1404,7 +1405,7 @@ export function cadClientTools(api) {
                   current: { type: 'boolean', required: true },
                   color: {
                     type: 'string',
-                    description: '图层颜色 #rrggbb；没有设置时缺省（用默认色板）',
+                    description: t("cad.tooltable.layer-color-rrggbb-default-if-not-set-use-the-de"),
                   },
                 },
               },
@@ -1415,21 +1416,21 @@ export function cadClientTools(api) {
           {
             type: 'text',
             text:
-              `当前图层：${value.currentLayer}；` +
+              t("cad.tooltable.current-layer-p0", { p0: String(value.currentLayer) }) +
               value.layers
                 .map(
                   (layer) =>
-                    `${layer.name}(${layer.count}${layer.visible ? '' : ',隐藏'}${
+                    `${layer.name}(${layer.count}${layer.visible ? '' : t("cad.tooltable.hide")}${
                       typeof layer.color === 'string' && layer.color !== '' ? `,${layer.color}` : ''
                     })`,
                 )
-                .join('、'),
+                .join(t('cad.list.separator')),
           },
         ],
       },
       execute() {
         const state = api.layers?.()
-        if (state === null || state === undefined) throw new Error('图层状态不可用')
+        if (state === null || state === undefined) throw new Error(t("cad.tooltable.layer-state-unavailable"))
         return {
           currentLayer: state.currentLayer,
           layers: state.layers.map((layer) => ({
@@ -1449,7 +1450,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.create_layer',
       impact: 'reversible',
-      description: '新建图层并设为当前图层。重名/空名会失败并给原因。',
+      description: t("cad.tooltable.create-a-new-layer-and-set-it-as-the-current-lay"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1461,7 +1462,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.set_current_layer',
       impact: 'reversible',
-      description: '切换当前图层：之后新建的图元落到该层。',
+      description: t("cad.tooltable.switch-the-current-layer-the-newly-created-entit"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1473,7 +1474,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.set_layer',
       impact: 'reversible',
-      description: '把选中（或 ids）图元改到指定图层；一次撤销可还原。',
+      description: t("cad.tooltable.change-the-selected-or-ids-entities-to-the-speci"),
       execution: 'client',
       parameters: {
         layer: { type: 'string', required: true },
@@ -1490,7 +1491,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.set_layer_visibility',
       impact: 'reversible',
-      description: '显示/隐藏一个图层（隐藏的层不参与绘制、选择与捕捉）。',
+      description: t("cad.tooltable.show-hide-a-layer-hidden-layers-are-not-involved"),
       execution: 'client',
       parameters: {
         layer: { type: 'string', required: true },
@@ -1506,21 +1507,21 @@ export function cadClientTools(api) {
       name: 'cad.set_layer_color',
       impact: 'reversible',
       description:
-        '设置图层颜色（`#rrggbb`）。P325 起颜色是**图纸数据**：随「保存」写进 ' +
-        'DXF 图层表，重开同一张图的同事看到同样的颜色；不想保留时把颜色设回即可。',
+        t("cad.tooltable.set-layer-color-rrggbb-the-starting-color-of-p32") +
+        t("cad.tooltable.dxf-layer-table-colleagues-who-reopen-the-same-p"),
       execution: 'client',
       parameters: {
-        layer: { type: 'string', required: true, description: '图层名' },
+        layer: { type: 'string', required: true, description: t("cad.commands.layer-name") },
         color: {
           type: 'string',
           required: true,
-          description: '颜色 `#rrggbb`（大小写不敏感；6 位十六进制）',
+          description: t("cad.tooltable.color-rrggbb-case-insensitive-6-digit-hex"),
         },
       },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         if (typeof api.setLayerColor !== 'function') {
-          throw new Error('图层颜色不可用：图纸视口尚未就绪')
+          throw new Error(t("cad.tooltable.layer-color-not-available-drawing-viewport-not-r"))
         }
         return actionValue(api.setLayerColor(args.layer, args.color))
       },
@@ -1528,18 +1529,18 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.set_units',
-      title: '设置图纸单位',
+      title: t("cad.tooltable.set-drawing-units"),
       impact: 'reversible',
       description:
-        '设置当前图纸单位（0=无单位、1=英寸、2=英尺、3=英里、' +
-        '4=毫米、5=厘米、6=米、7=千米……）。单位是**图纸解释语义**：改它不会缩放已有几何；' +
-        '要真正换单位请重画/显式缩放。一次调用 = 一个撤销步，保存后写回 DXF 头部。',
+        t("cad.tooltable.set-the-current-drawing-units-0-no-units-1-inche") +
+        t("cad.tooltable.4-mm-5-cm-6-meter-7-kilometer-the-unit-is-drawin") +
+        t("cad.tooltable.to-actually-change-units-please-redraw-explicitl"),
       execution: 'client',
       parameters: {
         units: {
           type: 'number',
           required: true,
-          description: `图纸单位；允许 ${INSUNITS_ALLOWED_TEXT}`,
+          description: t("cad.tooltable.drawing-units-allow-p0", { p0: String(INSUNITS_ALLOWED_TEXT) }),
         },
       },
       output: {
@@ -1548,7 +1549,7 @@ export function cadClientTools(api) {
             type: 'number',
             integer: true,
             required: true,
-            description: '设置后的图纸单位代码',
+            description: t("cad.tooltable.drawing-unit-code-after-setting"),
           },
         }),
         render: renderAction,
@@ -1557,14 +1558,14 @@ export function cadClientTools(api) {
         const units = args.units
         if (!Number.isInteger(units)) {
           throw new Error(
-            `cad-invalid-units：units 必须是整数，` +
-              `收到 ${JSON.stringify(units)}。允许 ${INSUNITS_ALLOWED_TEXT}。`,
+            t("cad.tooltable.cad-invalid-units-units-must-be-an-integer") +
+              t("cad.tooltable.received-p0-allow-p1", { p0: String(JSON.stringify(units)), p1: String(INSUNITS_ALLOWED_TEXT) }),
           )
         }
         if (!INSUNITS_VALUES.includes(units)) {
           throw new Error(
-            `cad-invalid-units：units=${units} 不在允许集；` +
-              `允许 ${INSUNITS_ALLOWED_TEXT}。`,
+            t("cad.tooltable.cad-invalid-units-units-p0-is-not-in-the-allowed", { p0: String(units) }) +
+              t("cad.tooltable.allow-p0", { p0: String(INSUNITS_ALLOWED_TEXT) }),
           )
         }
         const editor = requireEditor(api)
@@ -1573,8 +1574,8 @@ export function cadClientTools(api) {
         return {
           ok: true,
           message: changed
-            ? `图纸单位已设为 ${units}（${insunitsLabel(units)}）`
-            : `图纸单位已经是 ${units}（${insunitsLabel(units)}），未改动`,
+            ? t("cad.tooltable.drawing-units-have-been-set-to-p0-p1", { p0: String(units), p1: String(insunitsLabel(units)) })
+            : t("cad.tooltable.the-drawing-unit-is-already-p0-p1-and-has-not-be", { p0: String(units), p1: String(insunitsLabel(units)) }),
           units,
         }
       },
@@ -1585,8 +1586,8 @@ export function cadClientTools(api) {
       name: 'cad.set_snap',
       impact: 'reversible',
       description:
-        '设置对象捕捉：enabled 是总开关；其余键（endpoint/midpoint/intersection/center/quadrant/' +
-        'perpendicular/tangent/nearest）按传入值单独设置，没传的保持原样。',
+        t("cad.tooltable.set-object-snapping-enabled-is-the-main-switch-t") +
+        t("cad.tooltable.perpendicular-tangent-nearest-are-set-individual"),
       execution: 'client',
       parameters: {
         enabled: { type: 'boolean' },
@@ -1607,19 +1608,29 @@ export function cadClientTools(api) {
         for (const key of keys) {
           if (args[key] === undefined) continue
           requireOk(api.setSnapOption?.(key, args[key]))
-          changed.push(`${key}=${args[key] ? '开' : '关'}`)
+          changed.push(`${key}=${args[key] ? t("cad.tooltable.on") : t("cad.tooltable.off")}`)
         }
         if (args.enabled === undefined && changed.length === 0) {
-          throw new Error('没有要设置的捕捉项；至少给 enabled 或一个捕捉项')
+          throw new Error(t("cad.tooltable.there-are-no-snaps-to-set-give-at-least-enabled"))
         }
-        return { ok: true, message: `捕捉已更新：${changed.join('、') || `总开关 ${args.enabled ? '开' : '关'}`}` }
+        return {
+          ok: true,
+          message: t('cad.tooltable.capture-updated-p0', {
+            p0: String(
+              changed.join(t('cad.list.separator')) ||
+                t('cad.tooltable.master-switch-p0', {
+                  p0: String(args.enabled ? t('cad.tooltable.on') : t('cad.tooltable.off')),
+                }),
+            ),
+          }),
+        }
       },
     }),
 
     defineTool({
       name: 'cad.set_ortho',
       impact: 'reversible',
-      description: '正交模式（F8）：打开后从上一个点起只走水平/垂直。',
+      description: t("cad.tooltable.orthogonal-mode-f8-after-turning-on-only-move-ho"),
       execution: 'client',
       parameters: { enabled: { type: 'boolean', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1631,7 +1642,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.set_grid',
       impact: 'reversible',
-      description: '栅格显示（F7）。',
+      description: t("cad.tooltable.grid-display-f7"),
       execution: 'client',
       parameters: { enabled: { type: 'boolean', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1645,9 +1656,9 @@ export function cadClientTools(api) {
       name: 'cad.annotate',
       impact: 'reversible',
       description:
-        '创建标注：text(文字)、linear(线性)、aligned(对齐)、radius(半径)、diameter(直径)、' +
-        'angular(角度)、leader(引线)。linear/aligned 落成**真实 DXF DIMENSION**（往返不丢）；' +
-        'radius/diameter/angular 暂无 DXF 子类型支持，落成线段/圆弧/文字图元。不与几何关联（DIMASSOC=0）。',
+        t("cad.tooltable.create-labels-text-linear-aligned-radius-diamete") +
+        t("cad.tooltable.angular-angle-leader-lead-linear-aligned-complet") +
+        t("cad.tooltable.radius-diameter-angular-currently-has-no-dxf-sub"),
       execution: 'client',
       parameters: {
         kind: {
@@ -1655,37 +1666,37 @@ export function cadClientTools(api) {
           required: true,
           enum: ['text', 'linear', 'aligned', 'radius', 'diameter', 'angular', 'leader'],
         },
-        layer: { type: 'string', description: '标注图层；省略用「标注」层（没有就用当前层）' },
-        text: { type: 'string', description: 'text / leader 的文字内容' },
-        p1: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 第一条尺寸界线原点' },
-        p2: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 第二条尺寸界线原点' },
-        linePoint: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 尺寸线位置' },
-        center: { type: 'array', items: { type: 'number' }, description: 'radius/diameter 圆心' },
-        radius: { type: 'number', description: 'radius/diameter 半径' },
-        point: { type: 'array', items: { type: 'number' }, description: 'radius/diameter 圆周上的点（决定引线方向）；text 的插入点' },
-        vertex: { type: 'array', items: { type: 'number' }, description: 'angular 顶点' },
-        legA: { type: 'array', items: { type: 'number' }, description: 'angular 第一条边的方向点' },
-        legB: { type: 'array', items: { type: 'number' }, description: 'angular 第二条边的方向点' },
+        layer: { type: 'string', description: t("cad.tooltable.label-layer-omit-and-use-the-label-layer-if-not") },
+        text: { type: 'string', description: t("cad.tooltable.text-leader-text-content") },
+        p1: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.linear-aligned-origin-of-first-extension-line") },
+        p2: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.linear-aligned-second-extension-line-origin") },
+        linePoint: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.linear-aligned-dimension-line-position") },
+        center: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.radius-diameter-center") },
+        radius: { type: 'number', description: t("cad.tooltable.radius-diameter-radius") },
+        point: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.radius-diameter-point-on-the-circle-determines-t") },
+        vertex: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.angular-vertex") },
+        legA: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.angular-direction-point-of-the-first-edge") },
+        legB: { type: 'array', items: { type: 'number' }, description: t("cad.tooltable.angular-direction-point-of-the-second-edge") },
         points: {
           type: 'array',
           items: { type: 'array', items: { type: 'number' } },
-          description: 'leader 的引线点（≥2）',
+          description: t("cad.tooltable.leader-s-lead-point-2"),
         },
       },
-      output: { schema: changeSchema(), render: renderChange('标注') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.commands.dimension")) },
       execute(args) {
         const editor = requireEditor(api)
         const layer = args.layer ?? (api.layers?.()?.layers?.some((item) => item.name === ANNOTATION_LAYER) ? ANNOTATION_LAYER : editor.inkLayer)
         const needPoint = (name, value) => {
           if (!Array.isArray(value) || value.length < 2 || !Number.isFinite(value[0]) || !Number.isFinite(value[1])) {
-            throw new Error(`${name} 需要 [x,y]`)
+            throw new Error(t("cad.tooltable.p0-requires-x-y", { p0: String(name) }))
           }
           return [value[0], value[1]]
         }
         let entities
         if (args.kind === 'text') {
           if (typeof args.text !== 'string' || args.text.trim() === '') {
-            throw new Error('kind=text 时必须给非空 text')
+            throw new Error(t("cad.tooltable.when-kind-text-non-empty-text-must-be-given"))
           }
           entities = buildText({ point: needPoint('point', args.point), text: args.text, layer })
         } else if (args.kind === 'linear' || args.kind === 'aligned') {
@@ -1699,7 +1710,7 @@ export function cadClientTools(api) {
           })
         } else if (args.kind === 'radius' || args.kind === 'diameter') {
           const center = needPoint('center', args.center)
-          if (!(args.radius > 0)) throw new Error('radius 必须大于 0')
+          if (!(args.radius > 0)) throw new Error(t("cad.tooltable.radius-must-be-greater-than-0"))
           const point = needPoint('point', args.point)
           entities =
             args.kind === 'radius'
@@ -1714,15 +1725,15 @@ export function cadClientTools(api) {
           })
         } else {
           if (!Array.isArray(args.points) || args.points.length < 2) {
-            throw new Error('leader 需要至少两个引线点 points=[[x,y],…]')
+            throw new Error(t("cad.tooltable.leader-requires-at-least-two-leader-points-point"))
           }
           if (typeof args.text !== 'string' || args.text.trim() === '') {
-            throw new Error('leader 需要非空 text')
+            throw new Error(t("cad.tooltable.leader-requires-non-empty-text"))
           }
           entities = buildLeader({ points: args.points, label: args.text, layer })
         }
-        if (entities.length === 0) throw new Error('这些参数构不成有效标注')
-        const ids = editor.addEntities(entities, '标注')
+        if (entities.length === 0) throw new Error(t("cad.tooltable.these-parameters-do-not-constitute-valid-annotat"))
+        const ids = editor.addEntities(entities, t("cad.commands.dimension"))
         api.refresh()
         return report(editor, { created: ids.length, newIds: ids })
       },
@@ -1731,19 +1742,19 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.update_text',
       impact: 'reversible',
-      description: '修改一个文字图元的内容（一次撤销可还原）。',
+      description: t("cad.tooltable.modify-the-content-of-a-text-entity-can-be-undon"),
       execution: 'client',
       parameters: {
         id: { type: 'number', required: true, integer: true },
         text: { type: 'string', required: true },
       },
-      output: { schema: changeSchema(), render: renderChange('修改文字') },
+      output: { schema: changeSchema(), render: renderChange(t("cad.tooltable.modify-text")) },
       execute(args) {
         const editor = requireEditor(api)
         const entity = knownEntities(editor, [args.id])[0]
-        if (entity.kind !== 'text') throw new Error(`图元 ${args.id} 不是文字`)
+        if (entity.kind !== 'text') throw new Error(t("cad.tooltable.element-p0-is-not-text", { p0: String(args.id) }))
         const result = editor.setTextContent(args.id, args.text)
-        if (result.changed !== true) throw new Error(result.reason ?? '修改文字失败')
+        if (result.changed !== true) throw new Error(result.reason ?? t("cad.tooltable.failed-to-modify-text"))
         api.refresh()
         return report(editor, { touched: 1 })
       },
@@ -1753,7 +1764,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.clipboard',
       impact: 'reversible',
-      description: '剪贴板：copy 复制选中、cut 剪切选中、paste 偏移粘贴。剪贴板是当前会话内存。',
+      description: t("cad.tooltable.clipboard-copy-to-copy-the-selection-cut-to-cut"),
       execution: 'client',
       parameters: {
         action: { type: 'string', required: true, enum: ['copy', 'cut', 'paste'] },
@@ -1776,18 +1787,18 @@ export function cadClientTools(api) {
       name: 'cad.group',
       impact: 'reversible',
       description:
-        '编组（DXF ACAD_GROUP）：create 从选中创建、select 选中整组、ungroup 解除。' +
-        '编组随保存写入 DXF 字典（成员是图元下标），几何照常保存。',
+        t("cad.tooltable.group-dxf-acad-group-create-creates-from-selecti") +
+        t("cad.tooltable.the-group-is-written-to-the-dxf-dictionary-as-it"),
       execution: 'client',
       parameters: {
         action: { type: 'string', required: true, enum: ['create', 'select', 'ungroup'] },
-        name: { type: 'string', description: '编组名；create 省略时自动编号' },
+        name: { type: 'string', description: t("cad.tooltable.group-name-automatic-numbering-when-create-is-om") },
       },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         if (args.action === 'create') return actionValue(api.createGroup(args.name))
         if (typeof args.name !== 'string' || args.name === '') {
-          throw new Error('select/ungroup 需要 name')
+          throw new Error(t("cad.tooltable.select-ungroup-requires-name"))
         }
         if (args.action === 'select') {
           const result = actionValue(api.selectGroup(args.name))
@@ -1803,7 +1814,7 @@ export function cadClientTools(api) {
       name: 'cad.layouts',
       impact: 'read',
       description:
-        '读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项。布局与视口随保存写入 DXF 的 LAYOUT / VIEWPORT。',
+        t("cad.tooltable.read-layouts-and-viewports-current-space-layout"),
       execution: 'client',
       parameters: {},
       output: {
@@ -1843,18 +1854,18 @@ export function cadClientTools(api) {
           {
             type: 'text',
             text:
-              `当前空间：${value.spaceName}；布局 ` +
+              t("cad.tooltable.current-space-p0-layout", { p0: String(value.spaceName) }) +
               (value.layouts.length === 0
-                ? '（无）'
+                ? t("cad.tooltable.none")
                 : value.layouts
-                    .map((layout) => `${layout.name}[${layout.viewports.length} 视口]`)
-                    .join('、')),
+                    .map((layout) => t("cad.tooltable.p0-p1-viewport", { p0: String(layout.name), p1: String(layout.viewports.length) }))
+                    .join(t('cad.list.separator'))),
           },
         ],
       },
       execute() {
         const state = api.layoutState?.()
-        if (state === null || state === undefined) throw new Error('布局状态不可用')
+        if (state === null || state === undefined) throw new Error(t("cad.tooltable.layout-status-is-unavailable"))
         return {
           space: state.space,
           spaceName: state.spaceName,
@@ -1876,7 +1887,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.create_layout',
       impact: 'reversible',
-      description: '新建布局页（自动带一个铺满纸面的视口）并切换过去。布局不写 DXF。',
+      description: t("cad.tooltable.create-a-new-layout-page-automatically-with-a-vi"),
       execution: 'client',
       parameters: { name: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1888,7 +1899,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.rename_layout',
       impact: 'reversible',
-      description: '重命名布局；id 省略时改当前布局。',
+      description: t("cad.tooltable.rename-the-layout-change-the-current-layout-when"),
       execution: 'client',
       parameters: {
         name: { type: 'string', required: true },
@@ -1898,7 +1909,7 @@ export function cadClientTools(api) {
       execute(args) {
         const state = api.layoutState?.()
         const id = args.layoutId ?? state?.layout?.id
-        if (typeof id !== 'string') throw new Error('当前不在布局空间，需要给 layoutId')
+        if (typeof id !== 'string') throw new Error(t("cad.tooltable.currently-not-in-layout-space-layoutid-needs-to"))
         return actionValue(api.renameLayout?.(id, args.name))
       },
     }),
@@ -1906,14 +1917,14 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.delete_layout',
       impact: 'reversible',
-      description: '删除布局（不可恢复；布局随保存写入 DXF LAYOUT）。id 省略时删当前布局。',
+      description: t("cad.tooltable.deletes-the-layout-not-recoverable-the-layout-is"),
       execution: 'client',
       parameters: { layoutId: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         const state = api.layoutState?.()
         const id = args.layoutId ?? state?.layout?.id
-        if (typeof id !== 'string') throw new Error('当前不在布局空间，需要给 layoutId')
+        if (typeof id !== 'string') throw new Error(t("cad.tooltable.currently-not-in-layout-space-layoutid-needs-to"))
         return actionValue(api.deleteLayout?.(id))
       },
     }),
@@ -1921,7 +1932,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.create_viewport',
       impact: 'reversible',
-      description: '在当前布局新建视口（默认铺满纸面、按模型范围自动定比例）。',
+      description: t("cad.tooltable.create-a-new-viewport-in-the-current-layout-defa"),
       execution: 'client',
       parameters: {},
       output: { schema: actionSchema(), render: renderAction },
@@ -1934,7 +1945,7 @@ export function cadClientTools(api) {
       name: 'cad.update_viewport',
       impact: 'reversible',
       description:
-        '改视口矩形/比例（图纸单位）：x/y/width/height/scale（如 "1:100" 或 0.01）。id 省略时改选中视口。',
+        t("cad.tooltable.change-the-viewport-rectangle-scale-drawing-unit"),
       execution: 'client',
       parameters: {
         id: { type: 'number', integer: true },
@@ -1942,7 +1953,7 @@ export function cadClientTools(api) {
         y: { type: 'number' },
         width: { type: 'number' },
         height: { type: 'number' },
-        scale: { type: 'string', description: '1:100 或 0.01' },
+        scale: { type: 'string', description: t("cad.tooltable.1-100-or-0-01") },
       },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
@@ -1951,7 +1962,7 @@ export function cadClientTools(api) {
           if (args[key] !== undefined) patch[key] = args[key]
         }
         if (args.scale !== undefined) patch.scaleText = args.scale
-        if (Object.keys(patch).length === 0) throw new Error('没有要修改的字段')
+        if (Object.keys(patch).length === 0) throw new Error(t("cad.tooltable.there-are-no-fields-to-modify"))
         return actionValue(api.updateViewport?.(args.id, patch))
       },
     }),
@@ -1959,7 +1970,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.delete_viewport',
       impact: 'reversible',
-      description: '删除视口；id 省略时删选中视口。',
+      description: t("cad.tooltable.delete-the-viewport-delete-the-selected-viewport"),
       execution: 'client',
       parameters: { id: { type: 'number', integer: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1971,7 +1982,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.set_space',
       impact: 'reversible',
-      description: '切换模型空间 / 布局空间。space=layout 时可给 layoutId；不给就用当前/第一个布局。',
+      description: t("cad.tooltable.switch-model-space-layout-space-when-space-layou"),
       execution: 'client',
       parameters: {
         space: { type: 'string', required: true, enum: ['model', 'layout'] },
@@ -1985,7 +1996,7 @@ export function cadClientTools(api) {
         if (state?.layout !== null && state?.layout !== undefined) {
           return actionValue(api.setSpace?.(state.layout.id))
         }
-        return actionValue(api.createLayout?.('布局1'))
+        return actionValue(api.createLayout?.(t("cad.tooltable.layout1")))
       },
     }),
 
@@ -1994,12 +2005,12 @@ export function cadClientTools(api) {
       name: 'cad.blocks',
       impact: 'read',
       description:
-        '读块定义（DXF BLOCKS）：名称、图元数、顶层插入次数、嵌套引用、是否被引用、匿名标记。' +
-        '默认不列匿名块（*D1 等标注/填充产物），可 includeAnonymous=true 查看；query 按名称/说明过滤。',
+        t("cad.tooltable.read-block-definition-dxf-blocks-name-number-of") +
+        t("cad.tooltable.anonymous-blocks-marked-filled-products-such-as"),
       execution: 'client',
       parameters: {
-        includeAnonymous: { type: 'boolean', description: '是否包含匿名块；缺省 false' },
-        query: { type: 'string', description: '按名称/说明子串过滤（不区分大小写）' },
+        includeAnonymous: { type: 'boolean', description: t("cad.tooltable.whether-to-include-anonymous-blocks-default-fals") },
+        query: { type: 'string', description: t("cad.tooltable.filter-by-name-description-substring-case-insens") },
       },
       output: {
         schema: {
@@ -2028,15 +2039,15 @@ export function cadClientTools(api) {
             type: 'text',
             text:
               value.blocks.length === 0
-                ? '还没有匹配的块定义'
-                : `块定义 ${value.blocks.length} 个：` +
+                ? t("cad.tooltable.no-matching-block-definition-yet")
+                : t("cad.tooltable.block-definitions-p0", { p0: String(value.blocks.length) }) +
                   value.blocks
                     .map(
                       (block) =>
-                        `${block.name}（${block.entityCount} 图元 · ${block.insertCount} 次插入 · ` +
-                        `${block.referenced ? '已引用' : '未引用'}${block.anonymous ? ' · 匿名' : ''}）`,
+                        t("cad.tooltable.p0-p1-entity-p2-insertions", { p0: String(block.name), p1: String(block.entityCount), p2: String(block.insertCount) }) +
+                        `${block.referenced ? t("cad.tooltable.referenced") : t("cad.tooltable.not-referenced")}${block.anonymous ? t("cad.tooltable.anonymous") : ''}${t('cad.list.close-paren')}`,
                     )
-                    .join('、'),
+                    .join(t('cad.list.separator')),
           },
         ],
       },
@@ -2066,10 +2077,10 @@ export function cadClientTools(api) {
       name: 'cad.block_manage',
       impact: 'reversible',
       description:
-        '块管理动作（一次调用 = 一个撤销步）：rename 重命名并同步全部引用；delete 删除（仅未引用，' +
-        '被引用时给出可读拒绝）；redefine 用当前选中图元重建定义并替换成一个插入；purge_anonymous ' +
-        '清理未引用的匿名块；select_inserts 选中某块全部插入；edit 隔离编辑块定义（只支持一层）；' +
-        'save_edit 保存定义并联动刷新全部插入；cancel_edit 取消；set_attribute 写回 INSERT 的属性值。',
+        t("cad.tooltable.block-management-actions-one-call-one-undo-step") +
+        t("cad.tooltable.gives-readable-rejection-when-referenced-redefin") +
+        t("cad.tooltable.clean-up-unreferenced-anonymous-blocks-select-in") +
+        t("cad.tooltable.save-edit-saves-the-definition-and-refreshes-all"),
       execution: 'client',
       parameters: {
         action: {
@@ -2086,42 +2097,42 @@ export function cadClientTools(api) {
             'cancel_edit',
             'set_attribute',
           ],
-          description: '要执行的块管理动作',
+          description: t("cad.tooltable.block-management-action-to-perform"),
         },
-        name: { type: 'string', description: '块名（rename/delete/redefine/select_inserts/edit 用）' },
-        nextName: { type: 'string', description: '新块名（rename 用）' },
+        name: { type: 'string', description: t("cad.tooltable.block-name-for-rename-delete-redefine-select-ins") },
+        nextName: { type: 'string', description: t("cad.tooltable.new-block-name-for-rename") },
         insertId: {
           type: 'number',
           integer: true,
-          description: '块插入图元 id（set_attribute 用；省略则要求当前只选中一个插入）',
+          description: t("cad.tooltable.block-insertion-entity-id-used-by-set-attribute"),
         },
-        tag: { type: 'string', description: '属性 tag（set_attribute 用）' },
-        value: { type: 'string', description: '属性新值（set_attribute 用；空串表示清空值）' },
+        tag: { type: 'string', description: t("cad.tooltable.attribute-tag-for-set-attribute") },
+        value: { type: 'string', description: t("cad.tooltable.new-value-of-attribute-used-for-set-attribute-em") },
       },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         const need = (field, label) => {
           if (typeof args[field] !== 'string' || args[field] === '') {
-            throw new Error(`${args.action} 需要 ${field}（${label}）`)
+            throw new Error(t("cad.tooltable.p0-requires-p1-p2", { p0: String(args.action), p1: String(field), p2: String(label) }))
           }
           return args[field]
         }
         let result
         switch (args.action) {
           case 'rename':
-            result = api.renameBlock?.(need('name', '块名'), need('nextName', '新块名'))
+            result = api.renameBlock?.(need('name', t("cad.commands.block-name")), need('nextName', t("cad.tooltable.new-block-name")))
             break
           case 'delete':
-            result = api.deleteBlock?.(need('name', '块名'))
+            result = api.deleteBlock?.(need('name', t("cad.commands.block-name")))
             break
           case 'redefine':
-            result = api.redefineBlock?.(need('name', '块名'))
+            result = api.redefineBlock?.(need('name', t("cad.commands.block-name")))
             break
           case 'purge_anonymous':
             result = api.purgeAnonymousBlocks?.()
             break
           case 'select_inserts':
-            result = api.selectBlockInserts?.(need('name', '块名'))
+            result = api.selectBlockInserts?.(need('name', t("cad.commands.block-name")))
             break
           case 'edit':
             result =
@@ -2140,19 +2151,19 @@ export function cadClientTools(api) {
             if (!Number.isInteger(insertId)) {
               const selected = api.editor?.selectedEntities?.() ?? []
               if (selected.length !== 1 || selected[0]?.kind !== 'insert') {
-                throw new Error('set_attribute 需要 insertId，或当前只选中一个块插入')
+                throw new Error(t("cad.tooltable.set-attribute-requires-insertid-or-only-one-bloc"))
               }
               insertId = selected[0].id
             }
             result = api.setInsertAttributeValue?.(
               insertId,
-              need('tag', '属性 tag'),
+              need('tag', t("cad.tooltable.attribute-tag")),
               typeof args.value === 'string' ? args.value : '',
             )
             break
           }
           default:
-            throw new Error(`未知块管理动作：${String(args.action)}`)
+            throw new Error(t("cad.tooltable.unknown-block-management-action-p0", { p0: String(String(args.action)) }))
         }
         api.refresh?.()
         return actionValue(result)
@@ -2178,16 +2189,16 @@ export function cadClientTools(api) {
       name: 'cad.enter_block_edit',
       impact: 'read',
       description:
-        '进入块编辑：隔离显示块定义，后续 cad.create_entities / cad.move 等工具作用于块定义而不是图纸。' +
-        'block 省略时用当前选中的块插入（与「编辑块」命令同语义）。只支持一层；已在块编辑中会拒绝。' +
-        '进入不写文档；用 cad.save_block_edit 保存（一次撤销）或 cad.cancel_block_edit 放弃。',
+        t("cad.tooltable.enter-block-editing-the-block-definition-is-disp") +
+        t("cad.tooltable.when-block-is-omitted-the-currently-selected-blo") +
+        t("cad.tooltable.enter-without-writing-the-document-use-cad-save"),
       execution: 'client',
       parameters: {
-        block: { type: 'string', description: '要编辑的块名；省略 = 当前选中的块插入' },
+        block: { type: 'string', description: t("cad.tooltable.name-of-block-to-edit-omitted-currently-selected") },
       },
       output: {
         schema: actionSchema({
-          editingBlock: { type: 'string', description: '正在编辑的块名' },
+          editingBlock: { type: 'string', description: t("cad.tooltable.the-name-of-the-block-being-edited") },
         }),
         render: renderAction,
       },
@@ -2200,7 +2211,7 @@ export function cadClientTools(api) {
         api.refresh?.()
         return {
           ok: true,
-          message: checked.message ?? '已进入块编辑',
+          message: checked.message ?? t("cad.tooltable.entered-block-editing"),
           ...(typeof checked.editingBlock === 'string' && checked.editingBlock !== ''
             ? { editingBlock: checked.editingBlock }
             : {}),
@@ -2212,13 +2223,13 @@ export function cadClientTools(api) {
       name: 'cad.save_block_edit',
       impact: 'reversible',
       description:
-        '保存当前块编辑：把隔离编辑后的图元写成新的块定义，并联动刷新全部插入；整次编辑 = 一次撤销（cad.undo 可回退）。' +
-        '当前不在块编辑模式时拒绝。',
+        t("cad.tooltable.save-the-current-block-edit-write-the-isolated-e") +
+        t("cad.tooltable.reject-when-not-currently-in-block-editing-mode"),
       execution: 'client',
       parameters: {},
       output: {
         schema: actionSchema({
-          entityCount: { type: 'number', integer: true, description: '保存后块定义里的图元数' },
+          entityCount: { type: 'number', integer: true, description: t("cad.tooltable.the-number-of-entities-in-the-block-definition-a") },
         }),
         render: renderAction,
       },
@@ -2227,7 +2238,7 @@ export function cadClientTools(api) {
         api.refresh?.()
         return {
           ok: true,
-          message: checked.message ?? '已保存块编辑',
+          message: checked.message ?? t("cad.tooltable.saved-block-edit"),
           ...(Number.isInteger(checked.entityCount) ? { entityCount: checked.entityCount } : {}),
         }
       },
@@ -2237,15 +2248,15 @@ export function cadClientTools(api) {
       name: 'cad.cancel_block_edit',
       impact: 'read',
       description:
-        '取消当前块编辑：丢弃隔离编辑期间的改动并回到图纸，文档与进入前**逐位相同**；不产生 undo。' +
-        '当前不在块编辑模式时拒绝。',
+        t("cad.tooltable.cancel-current-block-editing-discard-the-changes") +
+        t("cad.tooltable.reject-when-not-currently-in-block-editing-mode"),
       execution: 'client',
       parameters: {},
       output: { schema: actionSchema(), render: renderAction },
       execute() {
         const checked = requireOk(api.cancelBlockEdit?.())
         api.refresh?.()
-        return { ok: true, message: checked.message ?? '已取消块编辑' }
+        return { ok: true, message: checked.message ?? t("cad.tooltable.block-edit-cancelled") }
       },
     }),
 
@@ -2253,10 +2264,10 @@ export function cadClientTools(api) {
       name: 'cad.block_create',
       impact: 'reversible',
       description:
-        '把选中图元定义成块（DXF BLOCK），并用一个真实 INSERT 替换选中集。' +
-        '块名省略时自动编号；重名/空选中会被拒绝。',
+        t("cad.tooltable.define-the-selected-entities-into-blocks-dxf-blo") +
+        t("cad.tooltable.automatically-number-when-the-block-name-is-omit"),
       execution: 'client',
-      parameters: { name: { type: 'string', description: '块名；省略自动编号' } },
+      parameters: { name: { type: 'string', description: t("cad.tooltable.block-name-omit-automatic-numbering") } },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         const result = actionValue(api.createBlock?.(args.name))
@@ -2269,13 +2280,13 @@ export function cadClientTools(api) {
       name: 'cad.block_insert',
       impact: 'reversible',
       description:
-        '在 (x, y) 插入一个块定义（真实 DXF INSERT，带块名/比例/旋转）。' +
-        '块不存在时给出已有块名清单。',
+        t("cad.tooltable.insert-a-block-definition-real-dxf-insert-with-b") +
+        t("cad.tooltable.if-the-block-does-not-exist-a-list-of-existing-b"),
       execution: 'client',
       parameters: {
-        name: { type: 'string', required: true, description: '块定义名' },
-        x: { type: 'number', required: true, description: '插入点 X（模型坐标）' },
-        y: { type: 'number', required: true, description: '插入点 Y（模型坐标）' },
+        name: { type: 'string', required: true, description: t("cad.tooltable.block-definition-name") },
+        x: { type: 'number', required: true, description: t("cad.tooltable.insertion-point-x-model-coordinates") },
+        y: { type: 'number', required: true, description: t("cad.tooltable.insertion-point-y-model-coordinates") },
       },
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
@@ -2288,7 +2299,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.block_explode',
       impact: 'reversible',
-      description: '炸开选中的块插入：按插入变换展开块定义里的图元，INSERT 被替换成普通图元。',
+      description: t("cad.tooltable.explode-selected-block-insertion-expand-the-enti"),
       execution: 'client',
       parameters: {},
       output: { schema: actionSchema(), render: renderAction },
@@ -2303,8 +2314,8 @@ export function cadClientTools(api) {
       name: 'cad.export_layout',
       impact: 'reversible',
       description:
-        '导出布局：把当前图纸（含 LAYOUT / VIEWPORT）写成 DXF 并触发下载。' +
-        '布局与视口是真实 DXF 对象，不是会话数据。',
+        t("cad.tooltable.export-layout-write-the-current-drawing-includin") +
+        t("cad.tooltable.layouts-and-viewports-are-real-dxf-objects-not-s"),
       execution: 'client',
       parameters: {},
       output: { schema: actionSchema(), render: renderAction },
@@ -2318,9 +2329,9 @@ export function cadClientTools(api) {
       name: 'cad.xref_attach',
       impact: 'reversible',
       description:
-        '附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉；参照表（路径/插入点/比例/旋转）随保存写入 DXF。文件缺失会给出可操作错误。',
+        t("cad.tooltable.attach-external-references-read-a-real-dxf-from"),
       execution: 'client',
-      parameters: { name: { type: 'string', required: true, description: '图纸目录里的 DXF 文件名' } },
+      parameters: { name: { type: 'string', required: true, description: t("cad.tooltable.dxf-file-name-in-drawing-directory") } },
       output: { schema: actionSchema(), render: renderAction },
       async execute(args) {
         return actionValue(await api.attachXref?.(args.name))
@@ -2330,7 +2341,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.xref_list',
       impact: 'read',
-      description: '列出已附着的外部参照（路径/图元数/是否缺失/是否卸载）。只读。',
+      description: t("cad.tooltable.lists-attached-external-references-path-number-o"),
       execution: 'client',
       parameters: {},
       output: {
@@ -2355,13 +2366,13 @@ export function cadClientTools(api) {
         },
         render: (_args, value) =>
           value.xrefs.length === 0
-            ? [{ type: 'text', text: '还没有外部参照' }]
+            ? [{ type: 'text', text: t("cad.tooltable.no-external-references-yet") }]
             : [
                 {
                   type: 'text',
                   text: value.xrefs
-                    .map((ref) => `${ref.name}(${ref.entityCount}${ref.missing ? ',缺失' : ref.visible ? '' : ',卸载'})`)
-                    .join('、'),
+                    .map((ref) => `${ref.name}(${ref.entityCount}${ref.missing ? t("cad.tooltable.missing") : ref.visible ? '' : t("cad.tooltable.unload")})`)
+                    .join(t('cad.list.separator')),
                 },
               ],
       },
@@ -2381,7 +2392,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.xref_reload',
       impact: 'read',
-      description: '重载外部参照（重新读磁盘文件）；name 省略时重载全部。缺失会标记并给出文件路径。',
+      description: t("cad.tooltable.reload-external-references-reread-disk-files-rel"),
       execution: 'client',
       parameters: { name: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },
@@ -2395,7 +2406,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.xref_unload',
       impact: 'reversible',
-      description: '卸载外部参照（会话级：只隐藏，不删记录；DXF 不携带 xref 卸载位，重开后自动加载）；name 省略时卸载全部。',
+      description: t("cad.tooltable.unload-external-references-session-level-only-hi"),
       execution: 'client',
       parameters: { name: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },
@@ -2411,7 +2422,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.xref_detach',
       impact: 'reversible',
-      description: '移除外部参照记录（不删磁盘文件）。',
+      description: t("cad.tooltable.removes-xref-records-does-not-delete-disk-files"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -2424,7 +2435,7 @@ export function cadClientTools(api) {
       name: 'cad.xref_bind',
       impact: 'reversible',
       description:
-        '绑定外部参照：把参照图元变成普通图元（可编辑、可保存），参照记录移除；一次撤销可还原。',
+        t("cad.tooltable.bind-external-references-turn-the-reference-enti"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: { schema: actionSchema(), render: renderAction },
@@ -2438,12 +2449,12 @@ export function cadClientTools(api) {
       name: 'cad.file_open',
       impact: 'irreversible',
       description:
-        '从图纸目录打开一张 DXF，替换当前图纸（未保存改动会丢失，没有撤销）。' +
-        '文件名相对图纸目录，不接受路径。',
+        t("cad.tooltable.open-a-dxf-from-the-drawing-catalog-and-replace") +
+        t("cad.tooltable.the-file-name-is-relative-to-the-drawing-directo"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: {
-        schema: actionSchema({ path: { type: 'string', description: '真实绝对路径' } }),
+        schema: actionSchema({ path: { type: 'string', description: t("cad.tooltable.true-absolute-path") } }),
         render: renderAction,
       },
       async execute(args) {
@@ -2457,7 +2468,7 @@ export function cadClientTools(api) {
       name: 'cad.file_save',
       impact: 'irreversible',
       description:
-        '保存到当前文件（真实 DXF 路径）。当前图纸来自夹具/未另存过时失败，提示先另存为。',
+        t("cad.tooltable.save-to-current-file-real-dxf-path-the-current-d"),
       execution: 'client',
       parameters: {},
       output: {
@@ -2474,7 +2485,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.file_save_as',
       impact: 'irreversible',
-      description: '另存为：写入图纸目录（真实绝对路径），同名覆盖。扩展名缺省补 .dxf。',
+      description: t("cad.tooltable.save-as-write-to-the-drawing-directory-real-abso"),
       execution: 'client',
       parameters: { name: { type: 'string', required: true } },
       output: {
@@ -2502,8 +2513,8 @@ async function runBatchEdit(api, ids, kind) {
   const boundaries = editor
     .visibleEntities()
     .filter((entity) => !scope.some((target) => target.id === entity.id))
-  if (scope.length === 0) throw new Error('请先选中要处理的图元（其余可见图元作为边界）')
-  if (boundaries.length === 0) throw new Error('选中之外没有可作边界的图元')
+  if (scope.length === 0) throw new Error(t("cad.tooltable.please-select-the-entities-to-be-processed-first"))
+  if (boundaries.length === 0) throw new Error(t("cad.commands.there-are-no-entities-outside-the-selection-that"))
   let result
   try {
     const response = await fetch(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
@@ -2519,12 +2530,12 @@ async function runBatchEdit(api, ids, kind) {
     result = payload
   } catch (failure) {
     throw new Error(
-      `${kind === 'trim' ? '批量修剪' : '批量延伸'}不可用：` +
+      t("cad.tooltable.p0-is-not-available", { p0: String(kind === 'trim' ? t("cad.commands.batch-trim") : t("cad.commands.batch-extend")) }) +
         `${failure instanceof Error ? failure.message : String(failure)}`,
     )
   }
   const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-  const replaced = editor.applyReplacements(result.splits, kind === 'trim' ? '批量修剪' : '批量延伸')
+  const replaced = editor.applyReplacements(result.splits, kind === 'trim' ? t("cad.commands.batch-trim") : t("cad.commands.batch-extend"))
   api.refresh()
   return report(editor, {
     touched: replaced,

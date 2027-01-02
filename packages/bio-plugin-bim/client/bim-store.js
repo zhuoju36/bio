@@ -28,6 +28,7 @@
  * 每次新建，避免订阅者拿到的旧快照被后续变更"隔空改写"。
  */
 
+import { t } from './i18n.js'
 import {
   buildSpatialIndex,
   defaultCollapsedIds,
@@ -183,7 +184,7 @@ function defaultNotify() {}
 export function createBimStore(options = {}) {
   const client = options.client
   if (client === null || typeof client !== 'object') {
-    throw new Error('bio-plugin-bim: 链接会话需要一个已绑定链接的 IFC 客户端。')
+    throw new Error(t("bim.bio-plugin-bim-a-link-session-needs-an-ifc"))
   }
   const notify = options.notify ?? defaultNotify
   const geometryGate = options.geometryGate ?? null
@@ -292,7 +293,7 @@ export function createBimStore(options = {}) {
    */
   async function attach(link) {
     if (link === null || typeof link !== 'object' || typeof link.id !== 'string' || link.id === '') {
-      notify('链接记录缺少 id，无法打开。', 'error')
+      notify(t("bim.the-link-record-has-no-id-and-cannot-be-opened"), 'error')
       return null
     }
     const seq = ++openSeq
@@ -715,7 +716,7 @@ export function createBimStore(options = {}) {
       if (seq === openSeq) {
         const info = errorOf(error)
         setGeometry({ loading: false, error: info })
-        notify(`几何加载失败：${info.message}`, 'error')
+        notify(t("bim.geometry-load-failed-0", { 0: info.message }), 'error')
       }
     } finally {
       pumpRunning = false
@@ -762,7 +763,7 @@ export function createBimStore(options = {}) {
       if (!current()) return cancel()
       guard += 1
       if (guard > 10000) {
-        throw new Error(`楼层 ${key === UNASSIGNED_STOREY_KEY ? 'none' : key} 的几何分页超过 10000 页，已中止。`)
+        throw new Error(t("bim.geometry-paging-for-storey-0-exceeded-10000", { 0: key === UNASSIGNED_STOREY_KEY ? 'none' : key }))
       }
       const page = await client.geometry(runtime.offset, GEOMETRY_PAGE_LIMIT, {
         merge: true,
@@ -776,7 +777,7 @@ export function createBimStore(options = {}) {
           legacyFirstPage = page
           return 'legacy'
         }
-        throw new Error('几何页格式在会话中途从 BIFC2 变成 BIFC1。')
+        throw new Error(t("bim.the-geometry-page-format-changed-from-bifc2-to"))
       }
       geometryMode = 'lazy'
       const pageChunks = Array.isArray(page.chunks) ? page.chunks : []
@@ -859,7 +860,7 @@ export function createBimStore(options = {}) {
     for (;;) {
       guard += 1
       if (guard > 10000) {
-        throw new Error('几何分页次数超过 10000，已中止（服务端 total 可能不稳定）。')
+        throw new Error(t("bim.geometry-paging-exceeded-10000-pages-and-was"))
       }
       const page = provided ?? await client.geometry(offset, GEOMETRY_PAGE_LIMIT, { merge: true, normals: false })
       provided = null
@@ -1030,7 +1031,7 @@ export function createBimStore(options = {}) {
       if (state.selectedIds.length !== 1 || state.selectedId !== element.id) return
       const info = errorOf(error)
       set({ propertiesLoading: false, propertiesError: info })
-      notify(`读取构件属性失败：${info.message}`, 'error')
+      notify(t("bim.failed-to-read-element-properties-0", { 0: info.message }), 'error')
     }
   }
 
@@ -1047,7 +1048,7 @@ export function createBimStore(options = {}) {
   async function loadPropertyCatalog() {
     if (state.propertyCatalog !== null) return state.propertyCatalog
     if (typeof client.propertyCatalog !== 'function') {
-      const message = '当前宿主不支持按属性着色（缺少属性目录接口）。'
+      const message = t("bim.this-host-does-not-support-coloring-by-property")
       const error = { code: 'property-catalog-unavailable', message }
       set({ propertyCatalogLoading: false, propertyCatalogError: error })
       throw Object.assign(new Error(message), { code: error.code })
@@ -1059,12 +1060,12 @@ export function createBimStore(options = {}) {
       try {
         const payload = await client.propertyCatalog()
         if (seq !== catalogSeq) {
-          throw Object.assign(new Error('IFC 链接会话已经切换。'), {
+          throw Object.assign(new Error(t("bim.the-ifc-link-session-has-changed")), {
             code: 'property-catalog-superseded',
           })
         }
         if (!Array.isArray(payload?.entries)) {
-          throw Object.assign(new Error('服务端返回的属性目录格式不正确。'), {
+          throw Object.assign(new Error(t("bim.the-server-returned-a-malformed-property-catalog")), {
             code: 'property-catalog-invalid',
           })
         }
@@ -1130,7 +1131,7 @@ export function createBimStore(options = {}) {
     if (normalized === null) {
       const error = {
         code: 'property-color-rule-invalid',
-        message: '按属性着色需要同时选择属性集与属性名。',
+        message: t("bim.coloring-by-property-needs-both-a-property-set"),
       }
       set({ colorByPropertyError: error })
       return { ok: false, error }
@@ -1138,7 +1139,7 @@ export function createBimStore(options = {}) {
     if (typeof client.propertyValues !== 'function') {
       const error = {
         code: 'property-values-unavailable',
-        message: '当前宿主不支持按属性着色（缺少批量属性值接口）。',
+        message: t("bim.this-host-does-not-support-coloring-by-property-2"),
       }
       set({ colorByPropertyError: error })
       return { ok: false, error }
@@ -1151,8 +1152,8 @@ export function createBimStore(options = {}) {
       const error = {
         code: 'property-colors-too-many-elements',
         message:
-          `模型有 ${state.propertyCatalog.totalElements} 个构件，超过按属性着色上限 ` +
-          `${MAX_PROPERTY_COLOR_ELEMENTS} 个；请先过滤/裁剪模型，或改用按类型着色。`,
+          t("bim.the-model-has-0-elements-above-the-coloring-by", { 0: state.propertyCatalog.totalElements }) +
+          t("bim.0-filter-or-clip-the-model-first-or-color-by", { 0: MAX_PROPERTY_COLOR_ELEMENTS }),
       }
       set({ colorByPropertyError: error })
       return { ok: false, error }
@@ -1170,7 +1171,7 @@ export function createBimStore(options = {}) {
       for (;;) {
         guard += 1
         if (guard > 10_000) {
-          throw Object.assign(new Error('属性值分页次数超过 10000，已中止。'), {
+          throw Object.assign(new Error(t("bim.property-value-paging-exceeded-10000-pages-and")), {
             code: 'property-values-pagination-limit',
           })
         }
@@ -1183,17 +1184,17 @@ export function createBimStore(options = {}) {
         if (seq !== colorSeq) {
           return {
             ok: false,
-            error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+            error: { code: 'cancelled', message: t("bim.the-coloring-by-property-request-was-superseded") },
           }
         }
         if (page === null || typeof page !== 'object') {
-          throw Object.assign(new Error('服务端返回的属性值响应格式不正确。'), {
+          throw Object.assign(new Error(t("bim.the-server-returned-a-malformed-property-value")), {
             code: 'property-values-invalid',
           })
         }
         const pageTotal = Number.isFinite(page.total) ? Math.max(0, Math.trunc(page.total)) : null
         if (pageTotal === null) {
-          throw Object.assign(new Error('服务端返回的属性值响应缺少 total。'), {
+          throw Object.assign(new Error(t("bim.the-server-s-property-value-response-is-missing")), {
             code: 'property-values-invalid',
           })
         }
@@ -1203,8 +1204,8 @@ export function createBimStore(options = {}) {
           if (total > MAX_PROPERTY_COLOR_ELEMENTS) {
             throw Object.assign(
               new Error(
-                `模型有 ${total} 个构件，超过按属性着色上限 ` +
-                  `${MAX_PROPERTY_COLOR_ELEMENTS} 个；请先过滤/裁剪模型，或改用按类型着色。`,
+                t("bim.the-model-has-0-elements-above-the-coloring-by", { 0: total }) +
+                  t("bim.0-filter-or-clip-the-model-first-or-color-by", { 0: MAX_PROPERTY_COLOR_ELEMENTS }),
               ),
               { code: 'property-colors-too-many-elements' },
             )
@@ -1212,7 +1213,7 @@ export function createBimStore(options = {}) {
           counts.total = total
         } else if (pageTotal !== total) {
           throw Object.assign(
-            new Error(`属性值分页的构件总数在读取期间变化（${total} → ${pageTotal}）。`),
+            new Error(t("bim.the-total-element-count-changed-during-property", { 0: total, 1: pageTotal })),
             { code: 'property-values-total-changed' },
           )
         }
@@ -1237,7 +1238,7 @@ export function createBimStore(options = {}) {
         const step = pageLimit > 0 ? pageLimit : entries.length
         const nextOffset = pageOffset + step
         if (step <= 0 || nextOffset <= offset) {
-          throw Object.assign(new Error('属性值分页没有前进，已中止。'), {
+          throw Object.assign(new Error(t("bim.property-value-paging-made-no-progress-and-was")), {
             code: 'property-values-stalled',
           })
         }
@@ -1248,7 +1249,7 @@ export function createBimStore(options = {}) {
       if (seq !== colorSeq) {
         return {
           ok: false,
-          error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+          error: { code: 'cancelled', message: t("bim.the-coloring-by-property-request-was-superseded") },
         }
       }
       const finalCounts = {
@@ -1282,7 +1283,7 @@ export function createBimStore(options = {}) {
       if (seq !== colorSeq) {
         return {
           ok: false,
-          error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+          error: { code: 'cancelled', message: t("bim.the-coloring-by-property-request-was-superseded") },
         }
       }
       const info = errorOf(error)
@@ -1474,7 +1475,7 @@ export function createBimStore(options = {}) {
 
   function isolateSelected() {
     if (state.selectedId === null) {
-      notify('请先在模型树里选择一个构件，再使用「隔离选中」。', 'warn')
+      notify(t("bim.select-an-element-in-the-model-tree-first-then"), 'warn')
       return false
     }
     set({ isolatedId: state.selectedId })
@@ -1492,7 +1493,7 @@ export function createBimStore(options = {}) {
    */
   function hideSelected() {
     if (state.selectedIds.length === 0) {
-      notify('请先在模型树里选择一个构件，再使用「隐藏选中」。', 'warn')
+      notify(t("bim.select-an-element-in-the-model-tree-first-then-2"), 'warn')
       return false
     }
     const next = new Set(state.hiddenElements)
@@ -1503,7 +1504,7 @@ export function createBimStore(options = {}) {
       added += 1
     }
     if (added === 0) {
-      notify('选中构件已经隐藏；用「显示全部」恢复。', 'warn')
+      notify(t("bim.the-selected-elements-are-hidden-use-show-all"), 'warn')
       return false
     }
     set({ hiddenElements: next })
@@ -1584,7 +1585,7 @@ export function createBimStore(options = {}) {
         ok: false,
         error: {
           code: 'element-not-found',
-          message: `链接「${state.linkId ?? '未知'}」里找不到构件「${String(ref)}」。`,
+          message: t("bim.element-1-was-not-found-in-link-0", { 0: state.linkId ?? t('bim.unknown'), 1: String(ref) }),
         },
       }
     }
@@ -1593,7 +1594,7 @@ export function createBimStore(options = {}) {
         ok: false,
         error: {
           code: 'properties-unavailable',
-          message: '当前宿主不支持读取构件属性（缺少 /api/ifc/properties 接口）。',
+          message: t("bim.this-host-does-not-support-reading-element"),
         },
       }
     }
@@ -1684,7 +1685,7 @@ export function createBimStore(options = {}) {
         ok: false,
         error: {
           code: 'element-not-found',
-          message: `链接「${state.linkId ?? '未知'}」里找不到构件「${String(ref)}」。`,
+          message: t("bim.element-1-was-not-found-in-link-0", { 0: state.linkId ?? t('bim.unknown'), 1: String(ref) }),
         },
       }
     }
@@ -1695,9 +1696,9 @@ export function createBimStore(options = {}) {
         error: {
           code: 'geometry-not-loaded',
           message:
-            `构件「${element.id}」的几何尚未加载：可能所在楼层当前不可见、` +
-            '已被按楼层惰性加载释放，或模型没有该构件的三角网格。' +
-            '请先显示该楼层并等待几何加载完成后再测量。',
+            t("bim.geometry-for-element-0-is-not-loaded-yet-its", { 0: element.id }) +
+            t("bim.released-by-lazy-storey-loading-or-the-model") +
+            t("bim.show-that-storey-and-wait-for-geometry-to"),
         },
       }
     }
@@ -1713,8 +1714,8 @@ export function createBimStore(options = {}) {
         error: {
           code: 'geometry-not-loaded',
           message:
-            `链接「${state.linkId ?? '未知'}」没有已加载的几何：` +
-            '可能模型仍在加载、楼层全部不可见，或该 IFC 没有三角网格。',
+            t("bim.link-0-has-no-loaded-geometry", { 0: state.linkId ?? t('bim.unknown') }) +
+            t("bim.the-model-may-still-be-loading-all-storeys-may"),
         },
       }
     }

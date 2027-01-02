@@ -1,11 +1,12 @@
 /**
- * 木结构设计对话框：首选项 / 设计组 / 构件覆盖项 / 导出。
+ * 木结构设计对话框：首选项 / 设计组 / 构件覆盖项。
  *
  * 全部走 `timberApi`（`/api/timber/*`），不直接读文档或 Results——服务端是唯一
  * 真相（sidecar + 结果缓存）。覆盖项表格按「默认 / 设计组 / 构件覆盖 / 生效 /
  * 来源」五列展示，每行可单独「恢复继承」，满足 SAP2000 式的可解释参数。
  */
 
+import { t } from './i18n.js'
 import { timberApi } from './api.js'
 import { TIMBER_HELP } from './help.js'
 import {
@@ -19,7 +20,7 @@ import {
 } from './messages.js'
 import { formRow, numberInput, selectInput, suggestLabelWidth, textInput } from './form-kit.js'
 import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
-import { forceUnit, formatNumber, lengthUnit } from '../bio-plugin-struct/units.js'
+import { formatNumber } from '../bio-plugin-struct/units.js'
 import { openCombinationPicker } from '../bio-plugin-struct/run-combinations-dialog.js'
 
 /** 选择本次要验算的组合；确认返回组合名数组，取消返回 undefined。 */
@@ -29,7 +30,7 @@ export function openRunCombinationsDialog(api, options = {}) {
     combinations: options.combinations,
     prefix: 'bio-timber',
     id: 'bio-timber.run-combinations',
-    title: '选择验算组合',
+    title: t('timber.ui.choose-check-combinations'),
     el,
     openDialog,
     addButton,
@@ -40,35 +41,35 @@ export function openRunCombinationsDialog(api, options = {}) {
 
 /* ───────────────────────────── 首选项 ───────────────────────────── */
 
-const SERVICE_LABELS = {
-  indoor: '正常室内条件（1.0/1.0）',
-  outdoor: '露天环境（0.9/0.85）',
-  'high-temperature': '长期高温 40–50℃（0.8/0.8）',
-  'permanent-load': '按恒荷载验算时（0.8/0.8，荷载持续作用）',
-  'timber-structure': '用于木构筑物时（0.9/1.0）',
-  'construction-short-term': '施工/维修短暂情况（1.2/1.0）',
-}
-const LIFE_LABELS = { '5': '5 年（1.10/1.10）', '25': '25 年（1.05/1.05）', '50': '50 年（1.00/1.00）', '100': '100 年及以上（0.90/0.90）' }
-const MOISTURE_LABELS = { 'air-dry': '气干材（不折减）', wet: '湿材（含水率 >25%，E ×0.90）' }
-const MEMBER_CATEGORY_LABELS = { main: '主要构件（λ ≤120）', general: '一般构件（λ ≤150）', bracing: '支撑（λ ≤200）' }
-const LATERAL_BRACING_LABELS = {
-  none: '无中间侧向支承（h/b ≤4 可 φl=1）',
-  purlins: '檩条等侧向支承（h/b ≤5）',
-  sheathing: '密铺板/搁栅（h/b ≤6.5）',
-  'sheathing-diaphragm': '密铺板+横隔板（h/b ≤7.5）',
-  'edges-fixed': '上下边缘连续约束（h/b ≤9）',
-}
-const DEFLECTION_LABELS = {
-  purlin: '檩条（L/200 或 L/250）',
-  rafter: '椽条（L/150）',
-  'ceiling-beam': '吊顶受弯构件（L/250）',
-  'floor-joist': '楼盖梁/搁栅（L/250）',
-  'wall-stud-rigid': '墙骨柱-刚性贴面（L/360）',
-  'wall-stud-flexible': '墙骨柱-柔性贴面（L/250）',
-  'roof-girder-industrial': '屋盖大梁-工业（L/120）',
-  'roof-girder-civil-no-plaster': '屋盖大梁-民用无粉刷吊顶（L/180）',
-  'roof-girder-civil-plaster': '屋盖大梁-民用有粉刷吊顶（L/240）',
-}
+const serviceLabels = () => ({
+  indoor: t('timber.ui.normal-indoor-condition-1-0-1-0'),
+  outdoor: t('timber.ui.exposed-environment-0-9-0-85'),
+  'high-temperature': t('timber.ui.long-term-high-temperature-40-50-c-0-8-0-8'),
+  'permanent-load': t('timber.ui.when-checking-under-permanent-load-0-8-0-8-sustained-load'),
+  'timber-structure': t('timber.ui.for-timber-structures-0-9-1-0'),
+  'construction-short-term': t('timber.ui.short-term-construction-maintenance-condition-1-2-1-0'),
+})
+const lifeLabels = () => ({ '5': t('timber.ui.5-years-1-10-1-10'), '25': t('timber.ui.25-years-1-05-1-05'), '50': t('timber.ui.50-years-1-00-1-00'), '100': t('timber.ui.100-years-or-more-0-90-0-90') })
+const moistureLabels = () => ({ 'air-dry': t('timber.ui.air-dry-timber-no-reduction'), wet: t('timber.ui.wet-timber-moisture-25-e-0-90') })
+const memberCategoryLabels = () => ({ main: t('timber.ui.primary-member-120'), general: t('timber.ui.secondary-member-150'), bracing: t('timber.ui.brace-200') })
+const lateralBracingLabels = () => ({
+  none: t('timber.ui.no-intermediate-lateral-support-h-b-4-allows-l-1'),
+  purlins: t('timber.ui.purlin-and-similar-lateral-support-h-b-5'),
+  sheathing: t('timber.ui.sheathing-joists-h-b-6-5'),
+  'sheathing-diaphragm': t('timber.ui.sheathing-diaphragm-h-b-7-5'),
+  'edges-fixed': t('timber.ui.continuous-restraint-at-top-and-bottom-edges-h-b-9'),
+})
+const deflectionLabels = () => ({
+  purlin: t('timber.ui.purlin-l-200-or-l-250'),
+  rafter: t('timber.ui.rafter-l-150'),
+  'ceiling-beam': t('timber.ui.suspended-ceiling-bending-member-l-250'),
+  'floor-joist': t('timber.ui.floor-beam-joist-l-250'),
+  'wall-stud-rigid': t('timber.ui.wall-stud-rigid-sheathing-l-360'),
+  'wall-stud-flexible': t('timber.ui.wall-stud-flexible-sheathing-l-250'),
+  'roof-girder-industrial': t('timber.ui.roof-girder-industrial-l-120'),
+  'roof-girder-civil-no-plaster': t('timber.ui.roof-girder-residential-no-plaster-ceiling-l-180'),
+  'roof-girder-civil-plaster': t('timber.ui.roof-girder-residential-with-plaster-ceiling-l-240'),
+})
 const optionsOf = (values, labels) => values.map((value) => ({ value, label: labels[value] ?? value }))
 
 export async function openPreferencesDialog(api) {
@@ -78,83 +79,83 @@ export async function openPreferencesDialog(api) {
   const SELECT_WIDTH = 230
   const NUMBER_WIDTH = 80
   const labelWidth = suggestLabelWidth([
-    '规范版本',
-    '强度等级组别',
-    '使用条件',
-    '设计使用年限',
-    '含水率条件',
-    '尺寸调整（4.3.2-2）',
-    '受压构件类别',
-    '挠度限值类别',
-    'Kx（强轴）',
-    'Ky（弱轴）',
+    t('timber.ui.code-version'),
+    t('timber.ui.grade-group'),
+    t('timber.ui.service-condition'),
+    t('timber.ui.design-working-life'),
+    t('timber.ui.moisture-condition'),
+    t('timber.ui.size-adjustment-4-3-2-2'),
+    t('timber.ui.compression-member-category'),
+    t('timber.ui.deflection-limit-category'),
+    t('timber.ui.kx-strong-axis'),
+    t('timber.ui.ky-weak-axis'),
     'Lx',
     'Ly',
     'le/ lu',
-    '侧向支承条件',
+    t('timber.ui.lateral-support-condition'),
     'e0/h',
-    'D/C 限值',
-    '抗震调整 γRE',
+    t('timber.ui.d-c-limit'),
+    t('timber.ui.seismic-adjustment-re'),
   ])
   const controls = {
-    gradeGroup: selectInput(preferences.gradeGroup, optionsOf(TIMBER_GROUPS, { A: 'A 组', B: 'B 组' })),
-    serviceCondition: selectInput(preferences.serviceCondition, optionsOf(SERVICE_CONDITIONS, SERVICE_LABELS)),
-    workingLife: selectInput(preferences.workingLife, optionsOf(WORKING_LIVES, LIFE_LABELS)),
-    moisture: selectInput(preferences.moisture, optionsOf(MOISTURE_CONDITIONS, MOISTURE_LABELS)),
-    memberCategory: selectInput(preferences.memberCategory, optionsOf(MEMBER_CATEGORIES, MEMBER_CATEGORY_LABELS)),
-    deflectionCategory: selectInput(preferences.deflectionCategory, optionsOf(DEFLECTION_CATEGORIES, DEFLECTION_LABELS)),
+    gradeGroup: selectInput(preferences.gradeGroup, optionsOf(TIMBER_GROUPS, { A: t('timber.ui.group-a'), B: t('timber.ui.group-b') })),
+    serviceCondition: selectInput(preferences.serviceCondition, optionsOf(SERVICE_CONDITIONS, serviceLabels())),
+    workingLife: selectInput(preferences.workingLife, optionsOf(WORKING_LIVES, lifeLabels())),
+    moisture: selectInput(preferences.moisture, optionsOf(MOISTURE_CONDITIONS, moistureLabels())),
+    memberCategory: selectInput(preferences.memberCategory, optionsOf(MEMBER_CATEGORIES, memberCategoryLabels())),
+    deflectionCategory: selectInput(preferences.deflectionCategory, optionsOf(DEFLECTION_CATEGORIES, deflectionLabels())),
     defaultKx: numberInput(api, preferences.defaultKx, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Kx' }),
     defaultKy: numberInput(api, preferences.defaultKy, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Ky' }),
     defaultLx: numberInput(api, preferences.defaultLx, { min: 0, step: 0.1, unit: 'm', width: NUMBER_WIDTH, ariaLabel: 'Lx' }),
     defaultLy: numberInput(api, preferences.defaultLy, { min: 0, step: 0.1, unit: 'm', width: NUMBER_WIDTH, ariaLabel: 'Ly' }),
     defaultLeFactor: numberInput(api, preferences.defaultLeFactor, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'le/lu' }),
-    defaultLateralBracing: selectInput(preferences.defaultLateralBracing, optionsOf(LATERAL_BRACING, LATERAL_BRACING_LABELS)),
+    defaultLateralBracing: selectInput(preferences.defaultLateralBracing, optionsOf(LATERAL_BRACING, lateralBracingLabels())),
     defaultInitialEccentricityRatio: numberInput(api, preferences.defaultInitialEccentricityRatio, { min: 0, max: 1, step: 0.01, width: NUMBER_WIDTH, ariaLabel: 'e0/h' }),
-    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, width: NUMBER_WIDTH, ariaLabel: 'D/C 限值' }),
+    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, width: NUMBER_WIDTH, ariaLabel: t('timber.ui.d-c-limit') }),
   }
   const applySizeAdjustment = el('input', { type: 'checkbox', checked: preferences.applySizeAdjustment })
   const considerSeismic = el('input', { type: 'checkbox', checked: preferences.considerSeismic })
   const row = (label, control, options = {}) => formRow(api, label, control, { labelWidth, ...options })
   const content = el('div', {}, [
     el('div', { class: 'bio-form-grid' }, [
-      row('规范版本', el('span', { class: 'bio-form-static', text: 'GB 50005-2017' }), { help: TIMBER_HELP.codeVersion }),
-      row('强度等级组别', controls.gradeGroup, { width: SELECT_WIDTH, help: TIMBER_HELP.gradeGroup }),
-      row('使用条件', controls.serviceCondition, { width: SELECT_WIDTH, help: TIMBER_HELP.serviceCondition }),
-      row('设计使用年限', controls.workingLife, { width: SELECT_WIDTH, help: TIMBER_HELP.workingLife }),
-      row('含水率条件', controls.moisture, { width: SELECT_WIDTH, help: TIMBER_HELP.moisture }),
+      row(t('timber.ui.code-version'), el('span', { class: 'bio-form-static', text: 'GB 50005-2017' }), { help: TIMBER_HELP.codeVersion }),
+      row(t('timber.ui.grade-group'), controls.gradeGroup, { width: SELECT_WIDTH, help: TIMBER_HELP.gradeGroup }),
+      row(t('timber.ui.service-condition'), controls.serviceCondition, { width: SELECT_WIDTH, help: TIMBER_HELP.serviceCondition }),
+      row(t('timber.ui.design-working-life'), controls.workingLife, { width: SELECT_WIDTH, help: TIMBER_HELP.workingLife }),
+      row(t('timber.ui.moisture-condition'), controls.moisture, { width: SELECT_WIDTH, help: TIMBER_HELP.moisture }),
       row(
-        '尺寸调整（4.3.2-2）',
+        t('timber.ui.size-adjustment-4-3-2-2'),
         el('label', { class: 'bio-timber-check' }, [
           applySizeAdjustment,
-          el('span', { text: '短边 ≥150mm 时强度提高 10%' }),
+          el('span', { text: t('timber.ui.strength-increased-by-10-when-the-shorter-side-is-150-mm') }),
         ]),
         { help: TIMBER_HELP.applySizeAdjustment },
       ),
-      row('受压构件类别', controls.memberCategory, { width: SELECT_WIDTH, help: TIMBER_HELP.memberCategory }),
-      row('挠度限值类别', controls.deflectionCategory, { width: SELECT_WIDTH, help: TIMBER_HELP.deflectionCategory }),
-      row('Kx（强轴）', controls.defaultKx, { help: TIMBER_HELP.Kx }),
-      row('Ky（弱轴）', controls.defaultKy, { help: TIMBER_HELP.Ky }),
+      row(t('timber.ui.compression-member-category'), controls.memberCategory, { width: SELECT_WIDTH, help: TIMBER_HELP.memberCategory }),
+      row(t('timber.ui.deflection-limit-category'), controls.deflectionCategory, { width: SELECT_WIDTH, help: TIMBER_HELP.deflectionCategory }),
+      row(t('timber.ui.kx-strong-axis'), controls.defaultKx, { help: TIMBER_HELP.Kx }),
+      row(t('timber.ui.ky-weak-axis'), controls.defaultKy, { help: TIMBER_HELP.Ky }),
       row('Lx', controls.defaultLx, { help: TIMBER_HELP.Lx }),
       row('Ly', controls.defaultLy, { help: TIMBER_HELP.Ly }),
       row('le/lu', controls.defaultLeFactor, { help: TIMBER_HELP.leFactor }),
-      row('侧向支承条件', controls.defaultLateralBracing, { width: SELECT_WIDTH, help: TIMBER_HELP.lateralBracing }),
+      row(t('timber.ui.lateral-support-condition'), controls.defaultLateralBracing, { width: SELECT_WIDTH, help: TIMBER_HELP.lateralBracing }),
       row('e0/h', controls.defaultInitialEccentricityRatio, { help: TIMBER_HELP.initialEccentricityRatio }),
-      row('D/C 限值', controls.dcLimit, {
-        hint: '0.5–1.0；可比规范更严，不能更松',
+      row(t('timber.ui.d-c-limit'), controls.dcLimit, {
+        hint: t('timber.ui.0-5-1-0-may-be-stricter-than-the-code-never-looser'),
         help: TIMBER_HELP.dcLimit,
       }),
       row(
-        '抗震调整 γRE',
+        t('timber.ui.seismic-adjustment-re'),
         el('label', { class: 'bio-timber-check' }, [
           considerSeismic,
-          el('span', { text: '地震组合按表 4.2.10：柱/梁 0.80，偏拉/受剪 0.85' }),
+          el('span', { text: t('timber.ui.seismic-combinations-per-table-4-2-10-columns-beams-0-80-tension') }),
         ]),
         { help: TIMBER_HELP.considerSeismic },
       ),
     ]),
     error.node,
   ])
-  const dialog = openDialog(api, { title: '木结构设计首选项', content })
+  const dialog = openDialog(api, { title: t('timber.ui.timber-design-preferences'), content })
   useDialogError(dialog, error)
   const numberOrNull = (control) => {
     if (typeof control.value === 'number') return control.value
@@ -185,16 +186,16 @@ export async function openPreferencesDialog(api) {
     dcLimit: numberOf(controls.dcLimit),
     considerSeismic: considerSeismic.checked,
   })
-  addButton(api, dialog.footer, '取消', () => dialog.close())
+  addButton(api, dialog.footer, t('timber.ui.cancel'), () => dialog.close())
   addButton(
     api,
     dialog.footer,
-    '恢复默认',
+    t('timber.ui.restore-defaults'),
     async () => {
       error.clear()
       await timberApi.resetPreferences()
       dialog.close()
-      api.notify?.('首选项已恢复默认', 'info')
+      api.notify?.(t('timber.ui.preferences-restored-to-defaults'), 'info')
       window.dispatchEvent(new CustomEvent('bio:timber-changed'))
     },
     { danger: true, onError: (message) => error.show(message) },
@@ -202,13 +203,13 @@ export async function openPreferencesDialog(api) {
   addButton(
     api,
     dialog.footer,
-    '保存',
+    t('timber.ui.save'),
     async () => {
       error.clear()
       try {
         await timberApi.updatePreferences(collect())
         dialog.close()
-        api.notify?.('木结构设计首选项已保存', 'info')
+        api.notify?.(t('timber.ui.timber-design-preferences-saved'), 'info')
         window.dispatchEvent(new CustomEvent('bio:timber-changed'))
       } catch (failure) {
         error.show(failure instanceof Error ? failure.message : String(failure))
@@ -223,7 +224,7 @@ export async function openPreferencesDialog(api) {
 
 export async function openGroupsDialog(api) {
   const error = errorBox()
-  const nameInput = el('input', { class: 'bio-timber-input', type: 'text', placeholder: '例如：首层框架柱' })
+  const nameInput = el('input', { class: 'bio-timber-input', type: 'text', placeholder: t('timber.ui.e-g-first-floor-frame-column') })
   const idInput = el('input', { class: 'bio-timber-input', type: 'text', placeholder: 'group-1' })
   const groupTable = el('div', {})
   const memberList = el('div', { class: 'bio-timber-section' })
@@ -301,48 +302,48 @@ export async function openGroupsDialog(api) {
 
   const renderGroups = () => {
     groupTable.replaceChildren()
-    groupTable.append(el('h4', { text: '已有设计组' }))
+    groupTable.append(el('h4', { text: t('timber.ui.existing-design-groups') }))
     if (groups.length === 0) {
-      groupTable.append(el('div', { class: 'bio-timber-note', text: '还没有设计组。一个构件只能属于一个组；组内可设组级覆盖项。' }))
+      groupTable.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.no-design-groups-yet-a-member-can-belong-to-one-group-only-groups-can') }))
       return
     }
     const table = el('table', { class: 'bio-timber-table' }, [
       el('thead', {}, [
         el('tr', {}, [
           el('th', { text: 'id' }),
-          el('th', { text: '组名' }),
-          el('th', { text: '构件' }),
-          el('th', { text: '组覆盖项' }),
-          el('th', { text: '操作' }),
+          el('th', { text: t('timber.ui.group-name') }),
+          el('th', { text: t('timber.ui.member') }),
+          el('th', { text: t('timber.ui.group-overrides') }),
+          el('th', { text: t('timber.ui.actions') }),
         ]),
       ]),
     ])
     const body = el('tbody', {})
     for (const group of groups) {
-      const edit = el('button', { class: 'bio-timber-btn', type: 'button', text: '载入编辑' })
+      const edit = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.load-for-editing') })
       edit.addEventListener('click', () => {
         idInput.value = group.id
         nameInput.value = group.name
         void loadSelected(group.memberIds)
       })
-      const overridesButton = el('button', { class: 'bio-timber-btn', type: 'button', text: '组覆盖…' })
+      const overridesButton = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.group-override') })
       overridesButton.addEventListener('click', () => {
         const memberId = group.memberIds[0]
         if (memberId === undefined) {
-          error.show('该组没有构件，无法设置组覆盖项。')
+          error.show(t('timber.ui.this-group-has-no-members-so-group-overrides-cannot-be-set'))
           return
         }
         openMemberDesignDialog(api, { memberId, mode: 'group', groupId: group.id }).catch((failure) => {
           error.show(failure instanceof Error ? failure.message : String(failure))
         })
       })
-      const remove = el('button', { class: 'bio-timber-btn danger', type: 'button', text: '删除' })
+      const remove = el('button', { class: 'bio-timber-btn danger', type: 'button', text: t('timber.ui.delete') })
       remove.addEventListener('click', async () => {
         error.clear()
         try {
           await timberApi.deleteGroup(group.id)
           groups = groups.filter((candidate) => candidate.id !== group.id)
-          api.notify?.(`设计组「${group.name}」已删除`, 'info')
+          api.notify?.(t('timber.ui.design-group-name-deleted', { name: group.name }), 'info')
           window.dispatchEvent(new CustomEvent('bio:timber-changed'))
           await loadMeta()
         } catch (failure) {
@@ -353,8 +354,8 @@ export async function openGroupsDialog(api) {
         el('tr', {}, [
           el('td', { text: group.id }),
           el('td', { text: group.name }),
-          el('td', { text: group.memberIds.map((id) => `#${id}`).join('、') || '—' }),
-          el('td', { text: Object.keys(group.overrides).length === 0 ? '—' : `${Object.keys(group.overrides).length} 根构件` }),
+          el('td', { text: group.memberIds.map((id) => `#${id}`).join(t('timber.ui.enum-separator')) || '—' }),
+          el('td', { text: Object.keys(group.overrides).length === 0 ? '—' : t('timber.ui.count-members', { count: Object.keys(group.overrides).length }) }),
           el('td', {}, [edit, overridesButton, remove]),
         ]),
       )
@@ -365,38 +366,38 @@ export async function openGroupsDialog(api) {
 
   const renderSelected = () => {
     const panel = el('div', { class: 'bio-timber-selected' })
-    panel.append(el('h4', { text: `已选构件（${selectionCount()} 根，不随筛选/分页隐藏）` }))
+    panel.append(el('h4', { text: t('timber.ui.selected-members-count-filtering-or-paging-does-not-deselect-them', { count: selectionCount() }) }))
     if (selectionCount() === 0) {
-      panel.append(el('div', { class: 'bio-timber-note', text: '还没有选择构件：在下方筛选并查询后勾选。' }))
+      panel.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.no-members-selected-yet-filter-and-query-below-then-tick-the-members') }))
       return panel
     }
     const current = new Set(rows.map((row) => row.id))
     const hidden = [...selected.entries()].filter(([memberId]) => !current.has(memberId))
     if (hidden.length === 0) {
-      panel.append(el('div', { class: 'bio-timber-note', text: '当前页已包含全部已选构件。' }))
+      panel.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-page-already-contains-all-selected-members') }))
       return panel
     }
     const table = el('table', { class: 'bio-timber-table' }, [
       el('thead', {}, [
         el('tr', {}, [
-          el('th', { text: '构件' }),
-          el('th', { text: '截面' }),
-          el('th', { text: '材料' }),
-          el('th', { text: '当前设计组' }),
+          el('th', { text: t('timber.ui.member') }),
+          el('th', { text: t('timber.ui.section') }),
+          el('th', { text: t('timber.ui.material') }),
+          el('th', { text: t('timber.ui.current-design-group') }),
           el('th', { text: '' }),
         ]),
       ]),
     ])
     const body = el('tbody', {})
     for (const [memberId, info] of hidden) {
-      const remove = el('button', { class: 'bio-timber-btn danger', type: 'button', text: '移出' })
+      const remove = el('button', { class: 'bio-timber-btn danger', type: 'button', text: t('timber.ui.remove') })
       remove.addEventListener('click', () => {
         selected.delete(memberId)
         render()
       })
       body.append(
         el('tr', {}, [
-          el('td', { text: info === null ? `#${memberId}（摘要未载入）` : `#${info.id} ${info.name}` }),
+          el('td', { text: info === null ? t('timber.ui.memberid-summary-not-loaded', { memberId: memberId }) : `#${info.id} ${info.name}` }),
           el('td', { text: info?.section ?? '—' }),
           el('td', { text: info?.material ?? '—' }),
           el('td', { text: info?.group ?? '—' }),
@@ -426,21 +427,21 @@ export async function openGroupsDialog(api) {
   const renderToolbar = () => {
     const facets = meta?.facets ?? { materials: [], sections: [], groups: [] }
     const toolbar = el('div', { class: 'bio-timber-toolbar' })
-    const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
+    const material = selectField(t('timber.ui.material'), optionsOf(facets.materials, t('timber.ui.all-materials')), draft.material, (value) => {
       draft = { ...draft, material: value }
     })
-    const section = selectField('截面', optionsOf(facets.sections, '全部截面'), draft.section, (value) => {
+    const section = selectField(t('timber.ui.section'), optionsOf(facets.sections, t('timber.ui.all-sections')), draft.section, (value) => {
       draft = { ...draft, section: value }
     })
-    const group = selectField('编组', optionsOf(facets.groups, '全部编组'), draft.group, (value) => {
+    const group = selectField(t('timber.ui.model-group'), optionsOf(facets.groups, t('timber.ui.all-model-groups')), draft.group, (value) => {
       draft = { ...draft, group: value }
     })
     const query = el('input', {
       class: 'bio-timber-input',
       type: 'search',
-      placeholder: '搜构件号/名称/截面/材料',
+      placeholder: t('timber.ui.search-member-id-name-section-material'),
       value: draft.query,
-      'aria-label': '搜索构件号、名称、截面或材料',
+      'aria-label': t('timber.ui.search-member-id-name-section-or-material'),
     })
     query.addEventListener('input', () => {
       draft = { ...draft, query: query.value }
@@ -451,13 +452,13 @@ export async function openGroupsDialog(api) {
       applied = { ...draft }
       void runQuery(0)
     })
-    const run = el('button', { class: 'bio-timber-btn primary', type: 'button', text: loading ? '查询中…' : '查询' })
+    const run = el('button', { class: 'bio-timber-btn primary', type: 'button', text: loading ? t('timber.ui.querying') : t('timber.ui.query') })
     if (loading) run.disabled = true
     run.addEventListener('click', () => {
       applied = { ...draft }
       void runQuery(0)
     })
-    const clear = el('button', { class: 'bio-timber-btn', type: 'button', text: '清除筛选' })
+    const clear = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.clear-filters') })
     clear.addEventListener('click', () => {
       draft = { material: '', section: '', group: '', query: '' }
       applied = { ...draft }
@@ -468,10 +469,10 @@ export async function openGroupsDialog(api) {
       render()
     })
     toolbar.append(
-      labeled('材料', material),
-      labeled('截面', section),
-      labeled('编组', group),
-      labeled('搜索', query),
+      labeled(t('timber.ui.material'), material),
+      labeled(t('timber.ui.section'), section),
+      labeled(t('timber.ui.model-group'), group),
+      labeled(t('timber.ui.search'), query),
       run,
       clear,
     )
@@ -482,15 +483,15 @@ export async function openGroupsDialog(api) {
     if (!queried) return null
     const shown = rows.length
     const node = el('div', { class: 'bio-timber-pager' }, [
-      el('span', { text: `共 ${total} 根 · 当前 ${shown === 0 ? 0 : offset + 1}–${offset + shown}` }),
+      el('span', { text: t('timber.ui.total-total-showing-from-to', { total: total, from: shown === 0 ? 0 : offset + 1, to: offset + shown }) }),
     ])
-    const previous = el('button', { class: 'bio-timber-btn', type: 'button', text: '上一页' })
+    const previous = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.previous') })
     previous.disabled = loading || offset <= 0
     previous.addEventListener('click', () => {
       if (offset <= 0 || loading) return
       void runQuery(Math.max(0, offset - 200))
     })
-    const next = el('button', { class: 'bio-timber-btn', type: 'button', text: '下一页' })
+    const next = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.next') })
     next.disabled = loading || offset + shown >= total
     next.addEventListener('click', () => {
       if (offset + shown >= total || loading) return
@@ -502,44 +503,44 @@ export async function openGroupsDialog(api) {
 
   const renderMembers = () => {
     memberList.replaceChildren()
-    memberList.append(el('h4', { text: '构件集合（按需查询，不加载全量）' }))
+    memberList.append(el('h4', { text: t('timber.ui.member-set-queried-on-demand-not-loaded-in-full') }))
     if (meta === null) {
-      memberList.append(el('div', { class: 'bio-timber-note', text: loading ? '读取构件候选值…' : '构件候选值不可用。' }))
+      memberList.append(el('div', { class: 'bio-timber-note', text: loading ? t('timber.ui.loading-member-candidates') : t('timber.ui.member-candidates-are-unavailable') }))
       return
     }
     if (meta.memberCount === 0) {
-      memberList.append(el('div', { class: 'bio-timber-note', text: '当前文档没有框架构件。' }))
+      memberList.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.the-current-document-has-no-frame-members') }))
       return
     }
     memberList.append(
       el('div', {
         class: 'bio-timber-note',
-        text: `文档共 ${meta.memberCount} 根构件；打开对话框只取候选值，选择筛选后点「查询」才按每页 200 根取数。`,
+        text: t('timber.ui.the-document-has-count-members-opening-the-dialog-only-loads', { count: meta.memberCount }),
       }),
       renderToolbar(),
       renderSelected(),
     )
     if (!queried) {
-      memberList.append(el('div', { class: 'bio-timber-empty', text: '设置材料/截面/编组/搜索后点「查询」加载构件。' }))
+      memberList.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.set-material-section-group-search-filters-and-click-query-to-load') }))
       return
     }
     if (loading && rows.length === 0) {
-      memberList.append(el('div', { class: 'bio-timber-empty', text: '查询中…' }))
+      memberList.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.querying') }))
       return
     }
     if (rows.length === 0) {
-      memberList.append(el('div', { class: 'bio-timber-empty', text: '筛选条件下没有构件。放宽条件或清除筛选后重试。' }))
+      memberList.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.no-members-match-the-filters-broaden-the-filters-or-clear-them-and') }))
       return
     }
     const table = el('table', { class: 'bio-timber-table' }, [
       el('thead', {}, [
         el('tr', {}, [
-          el('th', { text: '选' }),
-          el('th', { text: '构件' }),
-          el('th', { text: '截面' }),
-          el('th', { text: '材料' }),
-          el('th', { text: '长度(m)' }),
-          el('th', { text: '当前设计组' }),
+          el('th', { text: t('timber.ui.select') }),
+          el('th', { text: t('timber.ui.member') }),
+          el('th', { text: t('timber.ui.section') }),
+          el('th', { text: t('timber.ui.material') }),
+          el('th', { text: t('timber.ui.length-m') }),
+          el('th', { text: t('timber.ui.current-design-group') }),
         ]),
       ]),
     ])
@@ -572,20 +573,20 @@ export async function openGroupsDialog(api) {
     renderGroups()
     renderMembers()
   }
-  const groupLabelWidth = suggestLabelWidth(['设计组 id', '设计组名'])
+  const groupLabelWidth = suggestLabelWidth([t('timber.ui.design-group-id'), t('timber.ui.design-group-name')])
   const content = el('div', {}, [
     el('p', {
       class: 'bio-timber-note',
       // 只保留一句影响用户操作的规则；参数级解释交给各字段的「?」。
-      text: '一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。',
+      text: t('timber.ui.a-member-may-belong-to-only-one-design-group-saving-removes-it-from'),
     }),
     el('div', { class: 'bio-form-grid' }, [
-      formRow(api, '设计组 id', idInput, {
+      formRow(api, t('timber.ui.design-group-id'), idInput, {
         labelWidth: groupLabelWidth,
         width: 240,
-        help: '稳定标识；新建时自己起一个，例如 group-1。',
+        help: t('timber.ui.stable-id-choose-your-own-when-creating-one-e-g-group-1'),
       }),
-      formRow(api, '设计组名', nameInput, { labelWidth: groupLabelWidth, width: 240 }),
+      formRow(api, t('timber.ui.design-group-name'), nameInput, { labelWidth: groupLabelWidth, width: 240 }),
     ]),
     groupTable,
     memberList,
@@ -596,24 +597,24 @@ export async function openGroupsDialog(api) {
   }
   window.addEventListener('bio:timber-changed', onTimberChanged)
   const dialog = openDialog(api, {
-    title: '木结构设计组',
+    title: t('timber.ui.timber-design-group'),
     content,
     wide: true,
     onClose: () => window.removeEventListener('bio:timber-changed', onTimberChanged),
   })
   useDialogError(dialog, error)
-  addButton(api, dialog.footer, '关闭', () => dialog.close())
+  addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close())
   addButton(
     api,
     dialog.footer,
-    '保存设计组',
+    t('timber.ui.save-design-group'),
     async () => {
       error.clear()
       const id = idInput.value.trim()
       const name = nameInput.value.trim()
-      if (id === '') throw new Error('设计组 id 不能为空')
-      if (name === '') throw new Error('设计组名不能为空')
-      if (selected.size === 0) throw new Error('至少选择一个构件')
+      if (id === '') throw new Error(t('timber.ui.design-group-id-cannot-be-empty'))
+      if (name === '') throw new Error(t('timber.ui.design-group-name-cannot-be-empty'))
+      if (selected.size === 0) throw new Error(t('timber.ui.select-at-least-one-member'))
       const existing = groups.find((group) => group.id === id)
       const overrides = { ...(existing?.overrides ?? {}) }
       // 被移出组的构件，其组覆盖项一并移除（避免看不见的悬空覆盖）。
@@ -626,7 +627,7 @@ export async function openGroupsDialog(api) {
         memberIds: [...selected.keys()].sort((a, b) => a - b),
         overrides,
       })
-      api.notify?.(`设计组「${name}」已保存`, 'info')
+      api.notify?.(t('timber.ui.design-group-name-saved', { name: name }), 'info')
       window.dispatchEvent(new CustomEvent('bio:timber-changed'))
       await loadMeta()
       if (queried) await runQuery(offset)
@@ -643,18 +644,18 @@ export async function openGroupsDialog(api) {
 // 8 列覆盖表在 wide(720) 里本来就紧：把"强轴计算长度系数"这类解释从列宽
 // 挪到 title，标签只留 Kx/Lx/le 等短标签，表格才不会为说明文字留出一大截横向滚动。
 const FIELD_DEFS = [
-  { key: 'Kx', label: 'Kx', description: '强轴（绕 w）计算长度系数', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Ky', label: 'Ky', description: '弱轴（绕 v）计算长度系数', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Lx', label: 'Lx (m)', description: '强轴计算长度（m）', kind: 'number', min: 0 },
-  { key: 'Ly', label: 'Ly (m)', description: '弱轴计算长度（m）', kind: 'number', min: 0 },
-  { key: 'leFactor', label: 'le/lu', description: '受弯侧向计算长度系数（表 5.2.2-2）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'lateralBracing', label: '侧向支承', kind: 'enum', options: [...LATERAL_BRACING] },
-  { key: 'gradeGroup', label: '组别', kind: 'enum', options: [...TIMBER_GROUPS] },
-  { key: 'memberCategory', label: '受压类别', kind: 'enum', options: [...MEMBER_CATEGORIES] },
-  { key: 'deflectionCategory', label: '挠度类别', kind: 'enum', options: [...DEFLECTION_CATEGORIES] },
-  { key: 'initialEccentricityRatio', label: 'e0/h', description: '压弯初始偏心距系数（5.3.2）', kind: 'number', min: 0, max: 1 },
-  { key: 'dcLimit', label: 'D/C 限值', kind: 'number', min: 0.5, max: 1 },
-  { key: 'designSection', label: '设计截面', kind: 'json' },
+  { key: 'Kx', label: 'Kx', get description() { return t('timber.ui.strong-axis-about-w-effective-length-factor') }, kind: 'number', min: 0.1, max: 10 },
+  { key: 'Ky', label: 'Ky', get description() { return t('timber.ui.weak-axis-about-v-effective-length-factor') }, kind: 'number', min: 0.1, max: 10 },
+  { key: 'Lx', label: 'Lx (m)', get description() { return t('timber.ui.strong-axis-effective-length-m') }, kind: 'number', min: 0 },
+  { key: 'Ly', label: 'Ly (m)', get description() { return t('timber.ui.weak-axis-effective-length-m') }, kind: 'number', min: 0 },
+  { key: 'leFactor', label: 'le/lu', get description() { return t('timber.ui.lateral-effective-length-factor-for-bending-members-table-5-2-2-2') }, kind: 'number', min: 0.1, max: 10 },
+  { key: 'lateralBracing', get label() { return t('timber.ui.lateral-support') }, kind: 'enum', options: [...LATERAL_BRACING] },
+  { key: 'gradeGroup', get label() { return t('timber.ui.group') }, kind: 'enum', options: [...TIMBER_GROUPS] },
+  { key: 'memberCategory', get label() { return t('timber.ui.compression-category') }, kind: 'enum', options: [...MEMBER_CATEGORIES] },
+  { key: 'deflectionCategory', get label() { return t('timber.ui.deflection-category') }, kind: 'enum', options: [...DEFLECTION_CATEGORIES] },
+  { key: 'initialEccentricityRatio', label: 'e0/h', get description() { return t('timber.ui.beam-column-initial-eccentricity-factor-5-3-2') }, kind: 'number', min: 0, max: 1 },
+  { key: 'dcLimit', get label() { return t('timber.ui.d-c-limit') }, kind: 'number', min: 0.5, max: 1 },
+  { key: 'designSection', get label() { return t('timber.ui.design-section') }, kind: 'json' },
 ]
 
 const fieldDescription = (def) => def.description ?? def.label
@@ -685,7 +686,7 @@ function parseInput(def, raw) {
   if (raw === '') return { present: false }
   if (def.kind === 'number') {
     const value = Number(raw)
-    if (!Number.isFinite(value)) throw new Error(`${fieldDescription(def)} 不是数值：${raw}`)
+    if (!Number.isFinite(value)) throw new Error(t('timber.ui.field-is-not-a-number-raw', { field: fieldDescription(def), raw: raw }))
     return { present: true, value }
   }
   if (def.kind === 'enum') return { present: true, value: raw }
@@ -694,7 +695,7 @@ function parseInput(def, raw) {
       const value = JSON.parse(raw)
       return { present: true, value }
     } catch {
-      throw new Error(`${fieldDescription(def)} 不是合法 JSON：${raw}（示例：{"shape":"rect","params":{"b":0.2,"h":0.4}}）`)
+      throw new Error(t('timber.ui.field-is-not-valid-json-raw-example-shape-rect-params-b-0-2-h-0-4', { field: fieldDescription(def), raw: raw }))
     }
   }
   return { present: true, value: raw }
@@ -703,11 +704,11 @@ function parseInput(def, raw) {
 export async function openMemberDesignDialog(api, options) {
   const state = await timberApi.state()
   const memberSummary = state.members.find((member) => member.id === options.memberId)
-  if (memberSummary === undefined) throw new Error(`构件 ${options.memberId} 不存在`)
+  if (memberSummary === undefined) throw new Error(t('timber.ui.member-memberid-does-not-exist', { memberId: options.memberId }))
   const group = options.mode === 'group'
     ? state.groups.find((candidate) => candidate.id === options.groupId)
     : state.groups.find((candidate) => candidate.memberIds.includes(options.memberId))
-  if (options.mode === 'group' && group === undefined) throw new Error(`设计组 ${options.groupId} 不存在`)
+  if (options.mode === 'group' && group === undefined) throw new Error(t('timber.ui.design-group-groupid-does-not-exist', { groupId: options.groupId }))
   const groupFields = (options.mode === 'group' ? group.overrides : group?.overrides)?.[String(options.memberId)] ?? {}
   const memberFields = state.memberOverrides[String(options.memberId)] ?? {}
   const error = errorBox()
@@ -715,14 +716,14 @@ export async function openMemberDesignDialog(api, options) {
   const table = el('table', { class: 'bio-timber-table' }, [
     el('thead', {}, [
       el('tr', {}, [
-        el('th', { text: '字段' }),
-        el('th', { text: '默认' }),
-        el('th', { text: '设计组' }),
-        el('th', { text: '构件覆盖' }),
-        el('th', { text: '生效' }),
-        el('th', { text: '来源' }),
-        el('th', { text: options.mode === 'group' ? '组覆盖值' : '覆盖值' }),
-        el('th', { text: '恢复继承' }),
+        el('th', { text: t('timber.ui.field') }),
+        el('th', { text: t('timber.ui.default') }),
+        el('th', { text: t('timber.ui.design-group') }),
+        el('th', { text: t('timber.ui.member-override') }),
+        el('th', { text: t('timber.ui.effective') }),
+        el('th', { text: t('timber.ui.source') }),
+        el('th', { text: options.mode === 'group' ? t('timber.ui.group-override-value') : t('timber.ui.override-value') }),
+        el('th', { text: t('timber.ui.restore-inherited') }),
       ]),
     ]),
   ])
@@ -733,12 +734,12 @@ export async function openMemberDesignDialog(api, options) {
     const overrideValue = memberFields[def.key]
     const effective =
       overrideValue !== undefined ? overrideValue : groupValue !== undefined ? groupValue : defaultValue
-    const source = overrideValue !== undefined ? '构件覆盖' : groupValue !== undefined ? '设计组' : '首选项'
+    const source = overrideValue !== undefined ? t('timber.ui.member-override') : groupValue !== undefined ? t('timber.ui.design-group') : t('timber.ui.preferences')
     const initial = options.mode === 'group' ? groupValue : overrideValue
     let input
     if (def.kind === 'enum') {
       input = selectInput(initial ?? '', [
-        { value: '', label: '（继承）' },
+        { value: '', label: t('timber.ui.inherited-2') },
         ...def.options.map((value) => ({ value, label: value })),
       ], { width: 128 })
     } else if (def.kind === 'json') {
@@ -746,7 +747,7 @@ export async function openMemberDesignDialog(api, options) {
       // 内容留在输入框内横向滚动，不撑破 8 列覆盖表。
       input = textInput(initial === undefined || initial === null ? '' : JSON.stringify(initial), {
         width: 240,
-        placeholder: '留空继承；JSON：{"shape":"h","params":{...}}',
+        placeholder: t('timber.ui.blank-to-inherit-json-shape-h-params'),
       })
     } else {
       input = numberInput(api, initial, {
@@ -758,7 +759,7 @@ export async function openMemberDesignDialog(api, options) {
         ariaLabel: fieldDescription(def),
       })
     }
-    const restore = el('button', { class: 'bio-timber-btn', type: 'button', text: '恢复' })
+    const restore = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.restore') })
     restore.addEventListener('click', async () => {
       error.clear()
       try {
@@ -772,7 +773,7 @@ export async function openMemberDesignDialog(api, options) {
         } else {
           await timberApi.clearMemberOverride(options.memberId, def.key)
         }
-        api.notify?.(`${fieldDescription(def)} 已恢复继承`, 'info')
+        api.notify?.(t('timber.ui.field-restored-to-inherited', { field: fieldDescription(def) }), 'info')
         window.dispatchEvent(new CustomEvent('bio:timber-changed'))
         dialog.close()
         await openMemberDesignDialog(api, options)
@@ -783,7 +784,7 @@ export async function openMemberDesignDialog(api, options) {
     rows.push({ def, input })
     body.append(
       el('tr', {}, [
-        el('td', { text: def.label, title: def.description === undefined ? def.label : `${def.label}：${def.description}` }),
+        el('td', { text: def.label, title: def.description === undefined ? def.label : t('timber.ui.field-title', { label: def.label, description: def.description }) }),
         el('td', { text: displayValue(defaultValue) }),
         el('td', { text: displayValue(groupValue) }),
         el('td', { text: displayValue(overrideValue) }),
@@ -799,20 +800,30 @@ export async function openMemberDesignDialog(api, options) {
     el('p', {
       class: 'bio-timber-note',
       text:
-        `构件 #${options.memberId} ${memberSummary.name} · ${memberSummary.sectionName ?? '无截面'} · ` +
-        `${options.mode === 'group' ? `组「${group.name}」组级覆盖` : '构件覆盖'}。` +
-        '留空 = 继承；「恢复」只清该字段。数值 L 留空 = 几何长度；β 留空 = 按端弯矩自动。',
+        (options.mode === 'group'
+          ? t('timber.ui.member-override-note-group', {
+              memberId: options.memberId,
+              name: memberSummary.name,
+              section: memberSummary.sectionName ?? t('timber.ui.no-section'),
+              group: group.name,
+            })
+          : t('timber.ui.member-override-note', {
+              memberId: options.memberId,
+              name: memberSummary.name,
+              section: memberSummary.sectionName ?? t('timber.ui.no-section'),
+            })) +
+        t('timber.ui.blank-inherit-restore-clears-only-this-field-blank-l-geometric-length'),
     }),
     table,
     error.node,
   ])
-  const dialog = openDialog(api, { title: options.mode === 'group' ? '设计组覆盖项' : '构件设计覆盖项', content, wide: true })
+  const dialog = openDialog(api, { title: options.mode === 'group' ? t('timber.ui.design-group-overrides') : t('timber.ui.member-design-overrides'), content, wide: true })
   useDialogError(dialog, error)
-  addButton(api, dialog.footer, '关闭', () => dialog.close())
+  addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close())
   addButton(
     api,
     dialog.footer,
-    '保存',
+    t('timber.ui.save'),
     async () => {
       error.clear()
       const parsed = {}
@@ -834,13 +845,13 @@ export async function openMemberDesignDialog(api, options) {
         await timberApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
       } else {
         if (Object.keys(parsed).length === 0 && toClear.length === 0) {
-          throw new Error('没有要保存的覆盖项（输入留空 = 继承）')
+          throw new Error(t('timber.ui.no-overrides-to-save-blank-input-inherit'))
         }
         for (const key of toClear) await timberApi.clearMemberOverride(options.memberId, key)
         if (Object.keys(parsed).length > 0) await timberApi.setMemberOverride(options.memberId, parsed)
       }
       dialog.close()
-      api.notify?.('设计覆盖项已保存', 'info')
+      api.notify?.(t('timber.ui.design-overrides-saved'), 'info')
       window.dispatchEvent(new CustomEvent('bio:timber-changed'))
     },
     { primary: true, onError: (message) => error.show(message) },
@@ -848,7 +859,7 @@ export async function openMemberDesignDialog(api, options) {
   addButton(
     api,
     dialog.footer,
-    options.mode === 'group' ? '清除该构件组覆盖' : '清除全部覆盖',
+    options.mode === 'group' ? t('timber.ui.clear-this-member-s-group-override') : t('timber.ui.clear-all-overrides'),
     async () => {
       error.clear()
       if (options.mode === 'group') {
@@ -859,73 +870,13 @@ export async function openMemberDesignDialog(api, options) {
         await timberApi.clearMemberOverride(options.memberId)
       }
       dialog.close()
-      api.notify?.('覆盖项已清除', 'info')
+      api.notify?.(t('timber.ui.overrides-cleared'), 'info')
       window.dispatchEvent(new CustomEvent('bio:timber-changed'))
     },
     { danger: true, onError: (message) => error.show(message) },
   )
   return dialog
 }
-
-/* ───────────────────────────── 导出 ───────────────────────────── */
-
-function download(filename, content, mime) {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.append(anchor)
-  anchor.click()
-  anchor.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-export async function openExportDialog(api) {
-  const state = await timberApi.state()
-  const error = errorBox()
-  const exportDisabled = state.result === null
-  const noteText =
-    state.result === null
-      ? state.resultStale === true
-        ? '上一次验算结果已过期：请重新点「运行验算」后再导出最新报告。报告含依据/限制/逐站表。'
-        : '当前没有可用结果：请先点「运行验算」。报告不是截图，含依据/限制/逐站表，可直接进计算书附录。'
-      : '导出当前用户已运行的验算结果。CSV 给 Excel，Markdown 给文档，HTML 可直接打印。'
-  const content = el('div', {}, [
-    el('p', {
-      class: 'bio-timber-note',
-      text: noteText,
-    }),
-    error.node,
-  ])
-  const dialog = openDialog(api, { title: '导出木结构设计报告', content })
-  useDialogError(dialog, error)
-  addButton(api, dialog.footer, '关闭', () => dialog.close())
-  for (const [format, label] of [['markdown', 'Markdown'], ['csv', 'CSV'], ['html', 'HTML']]) {
-    addButton(
-      api,
-      dialog.footer,
-      `导出 ${label}`,
-      async () => {
-        error.clear()
-        try {
-          // 报告按当前显示单位系统导出（力 + 长度；应力/弯矩派生）。
-          const report = await timberApi.report(format, {
-            force: forceUnit(),
-            length: lengthUnit(),
-          })
-          download(report.filename, report.content, report.mime)
-          api.notify?.(`已导出 ${report.filename}`, 'info')
-        } catch (failure) {
-          error.show(failure instanceof Error ? failure.message : String(failure))
-        }
-      },
-      { primary: format === 'markdown', disabled: exportDisabled, onError: (message) => error.show(message) },
-    )
-  }
-  return dialog
-}
-
 
 /* ───────────────────────── 构件选择（覆盖项入口） ───────────────────────── */
 
@@ -937,12 +888,12 @@ export async function openMemberPickerDialog(api) {
   const searchInput = el('input', {
     class: 'bio-timber-input',
     type: 'search',
-    placeholder: '输入构件号 / 名称 / 截面 / 设计组筛选…',
-    'aria-label': '筛选构件',
+    placeholder: t('timber.ui.filter-by-member-id-name-section-design-group'),
+    'aria-label': t('timber.ui.filter-members'),
   })
   const select = el('select', { class: 'bio-timber-select' })
   const matchNote = el('p', { class: 'bio-timber-note', text: '' })
-  const labelWidth = suggestLabelWidth(['筛选', '构件'])
+  const labelWidth = suggestLabelWidth([t('timber.ui.filter'), t('timber.ui.member')])
 
   const syncFilteredMembers = () => {
     const keyword = searchInput.value.trim().toLowerCase()
@@ -958,7 +909,12 @@ export async function openMemberPickerDialog(api) {
       ...filtered.map((member) =>
         el('option', {
           value: String(member.id),
-          text: `#${member.id} ${member.name}（${member.sectionName ?? '无截面'}${member.groupName === undefined ? '' : ` · ${member.groupName}`}）`,
+          text: t('timber.ui.member-option', {
+            id: member.id,
+            name: member.name,
+            section: member.sectionName ?? t('timber.ui.no-section'),
+            groupSuffix: member.groupName === undefined ? '' : ` · ${member.groupName}`,
+          }),
         }),
       ),
     )
@@ -971,10 +927,10 @@ export async function openMemberPickerDialog(api) {
     }
     matchNote.textContent =
       members.length === 0
-        ? '当前文档没有框架构件（0 / 0）。'
+        ? t('timber.ui.the-current-document-has-no-frame-members-0-0')
         : filtered.length === 0
-          ? `没有匹配的构件（0 / ${members.length}），请调整筛选条件。`
-          : `已匹配 ${filtered.length} / ${members.length} 个构件`
+          ? t('timber.ui.no-matching-members-0-total-adjust-the-filters', { total: members.length })
+          : t('timber.ui.matched-total-members-matched', { matched: filtered.length, total: members.length })
   }
 
   searchInput.addEventListener('input', syncFilteredMembers)
@@ -983,30 +939,30 @@ export async function openMemberPickerDialog(api) {
   const content = el('div', {}, [
     el('p', {
       class: 'bio-timber-note',
-      text: '构件覆盖项优先于设计组与首选项；留空 = 继承，每行可单独恢复。',
+      text: t('timber.ui.member-overrides-take-precedence-over-design-groups-and-preferences'),
     }),
     el('div', { class: 'bio-form-grid' }, [
-      formRow(api, '筛选', searchInput, { labelWidth, width: 420 }),
-      formRow(api, '构件', select, {
+      formRow(api, t('timber.ui.filter'), searchInput, { labelWidth, width: 420 }),
+      formRow(api, t('timber.ui.member'), select, {
         labelWidth,
         width: 420,
-        help: '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
+        help: t('timber.ui.to-edit-design-group-overrides-open-group-overrides-from-the-design'),
       }),
     ]),
     matchNote,
     error.node,
   ])
-  const dialog = openDialog(api, { title: '构件设计覆盖项', content })
+  const dialog = openDialog(api, { title: t('timber.ui.member-design-overrides'), content })
   useDialogError(dialog, error)
-  addButton(api, dialog.footer, '取消', () => dialog.close())
+  addButton(api, dialog.footer, t('timber.ui.cancel'), () => dialog.close())
   addButton(
     api,
     dialog.footer,
-    '编辑覆盖…',
+    t('timber.ui.edit-override'),
     async () => {
       error.clear()
-      if (members.length === 0) throw new Error('当前文档没有框架构件。')
-      if (select.value === '') throw new Error('没有匹配的构件，请调整筛选条件。')
+      if (members.length === 0) throw new Error(t('timber.ui.the-current-document-has-no-frame-members'))
+      if (select.value === '') throw new Error(t('timber.ui.no-matching-members-adjust-the-filters'))
       const memberId = Number(select.value)
       dialog.close()
       await openMemberDesignDialog(api, { memberId, mode: 'member' })

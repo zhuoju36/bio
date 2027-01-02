@@ -151,10 +151,7 @@ const plugin = {
       const dispose = api.registerRibbonTab(MULTISTORY_TAB)
       if (typeof dispose === 'function') disposers.push(dispose)
     } else {
-      notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「多高层」页签未注册；多高层对话框命令仍可能被直接调用。',
-        'warn',
-      )
+      notify(t('multistory.warn.ribbon-tab-unavailable'), 'warn')
     }
 
     if (typeof api.registerRibbonCommand === 'function') {
@@ -163,10 +160,7 @@ const plugin = {
         if (typeof dispose === 'function') disposers.push(dispose)
       }
     } else {
-      notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：多高层命令未注册。',
-        'warn',
-      )
+      notify(t('multistory.warn.ribbon-command-unavailable'), 'warn')
     }
 
     const win = typeof window !== 'undefined' ? window : null

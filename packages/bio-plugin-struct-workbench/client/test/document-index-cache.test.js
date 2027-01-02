@@ -383,13 +383,8 @@ test('membersOfSelection：同 id 取第一个、缺失 / 非正整数跳过、�
 
 /* ─────────────── 指定命令的选择快照 ─────────────── */
 
-test('assignSelectionOf：构件 / 结点 / 连接主选中、重复 id 去重、缺文档不抛', () => {
+test('assignSelectionOf：构件 / 结点主选中、重复 id 去重、缺文档不抛', () => {
   const document = sampleDocument()
-  // v7：Link 在 members 里（`kind: 'link'`），不是独立 `document.links`。
-  document.members = [
-    ...document.members,
-    { id: 99, kind: 'link', joints: [1, 2], stiffness: [1, 0, 0, 0, 0, 0] },
-  ]
 
   const memberSelection = assignSelectionOf({
     state: {
@@ -400,7 +395,6 @@ test('assignSelectionOf：构件 / 结点 / 连接主选中、重复 id 去重�
   })
   assert.deepEqual(memberSelection.memberIds, [2, 1], '重复 id 去重，主选中不重复追加')
   assert.deepEqual(memberSelection.nodeIds, [])
-  assert.equal(memberSelection.link, undefined)
 
   const nodeSelection = assignSelectionOf({
     state: {
@@ -415,16 +409,6 @@ test('assignSelectionOf：构件 / 结点 / 连接主选中、重复 id 去重�
     [2, 3],
   )
 
-  const linkSelection = assignSelectionOf({
-    state: {
-      document,
-      selection: { kind: 'link', id: 99 },
-      selectionSet: { members: [], nodes: [] },
-    },
-  })
-  assert.equal(linkSelection.link?.id, 99)
-  assert.deepEqual(linkSelection.nodeIds, [])
-
   const missingDocument = assignSelectionOf({
     state: {
       document: null,
@@ -435,7 +419,6 @@ test('assignSelectionOf：构件 / 结点 / 连接主选中、重复 id 去重�
   assert.deepEqual(missingDocument.memberIds, [1])
   assert.deepEqual(missingDocument.nodeIds, [1])
   assert.deepEqual(missingDocument.nodes, [], '缺文档时结点为空，不抛异常')
-  assert.equal(missingDocument.link, undefined)
 })
 
 test('assignSelectionOf：结点列表按文档缓存', () => {

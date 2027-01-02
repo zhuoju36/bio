@@ -234,6 +234,33 @@ test('migrateDocumentToCurrent：v10 原样返回、v9 迁移、v8 及更早显�
   )
 })
 
+test('migrateDocumentToCurrent：旧 v10 内联六刚度在打开时转换为属性，并存字段被清除', () => {
+  const legacyV10 = structuredClone(v9Document())
+  legacyV10['formatVersion'] = 10
+  const before = structuredClone(legacyV10)
+  const migrated = migrateDocumentToCurrent(legacyV10)
+
+  assert.deepEqual(legacyV10, before, '迁移不修改调用方对象')
+  assert.notEqual(migrated as unknown, legacyV10)
+  const link = migrated.members.find((member) => member.kind === 'link')!
+  assert.equal(link.linkPropertyId, 'linkprop-2')
+  assert.equal(Object.hasOwn(link as unknown as object, 'stiffness'), false)
+  assert.equal(migrated.linkProperties?.[0]?.id, 'linkprop-2')
+  assert.equal(migrated.linkProperties?.[0]?.directions.U3?.effectiveStiffness, 3e6)
+
+  // 已有属性引用的旧 v10 同时残留 stiffness：只删残留，不重复生成属性。
+  const withBoth = structuredClone(migrated) as unknown as Record<string, unknown>
+  const members = withBoth['members'] as Record<string, unknown>[]
+  const linked = members.find((member) => member['kind'] === 'link')!
+  linked['stiffness'] = [1, 2, 3, 4, 5, 6]
+  const cleaned = migrateDocumentToCurrent(withBoth)
+  assert.equal(cleaned.linkProperties?.length, migrated.linkProperties?.length)
+  assert.equal(
+    Object.hasOwn(cleaned.members.find((member) => member.kind === 'link')! as unknown as object, 'stiffness'),
+    false,
+  )
+})
+
 test('畸形输入：非对象 / 坏字段形状给出明确错误或原样保留，不抛 TypeError', () => {
   for (const malformed of [null, undefined, 1, 'x', []]) {
     assert.throws(
@@ -277,7 +304,8 @@ test('畸形输入：非对象 / 坏字段形状给出明确错误或原样保�
   assert.equal((badPropsValue as Record<string, unknown>)['broken'], true)
   const link = migratedBadProps.members.find((member) => member.kind === 'link')!
   assert.equal(link.linkPropertyId, undefined)
-  assert.equal(link.stiffness?.length, 6)
+  const legacyStiffness = (link as unknown as Record<string, unknown>)['stiffness']
+  assert.equal(Array.isArray(legacyStiffness) ? legacyStiffness.length : undefined, 6)
 })
 
 test('迁移后的 v9 文档通过 v10 打开校验；v8 及更早仍 format-version-unsupported', () => {

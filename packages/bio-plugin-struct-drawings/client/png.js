@@ -10,6 +10,7 @@
  */
 
 import { A3_PAGE, DEFAULT_PNG_DPI } from './composition.js'
+import { t } from './i18n.js'
 
 /** 合法 PNG DPI（与对话框 150/200/300 三档一致；越界回退默认）。 */
 export function normalizeDpi(value) {
@@ -44,7 +45,7 @@ function messageOf(error) {
  */
 export async function svgToPngBlob(svg, options = {}) {
   if (typeof svg !== 'string' || svg.trim() === '') {
-    throw new Error('没有可渲染的 SVG 内容。')
+    throw new Error(t('drawings.png.empty-svg'))
   }
   const settings = options !== null && typeof options === 'object' ? options : {}
   const documentRef =
@@ -59,13 +60,13 @@ export async function svgToPngBlob(svg, options = {}) {
     typeof documentRef !== 'object' ||
     typeof documentRef.createElement !== 'function'
   ) {
-    throw new Error('当前宿主没有 DOM，无法用 canvas 生成 PNG。')
+    throw new Error(t('drawings.png.no-dom'))
   }
   if (typeof ImageCtor !== 'function') {
-    throw new Error('当前宿主没有 Image，无法把 SVG 画到 canvas。')
+    throw new Error(t('drawings.png.no-image'))
   }
   if (typeof BlobCtor !== 'function') {
-    throw new Error('当前宿主没有 Blob，无法生成 PNG 文件。')
+    throw new Error(t('drawings.png.no-blob'))
   }
 
   const canvas = documentRef.createElement('canvas')
@@ -73,7 +74,7 @@ export async function svgToPngBlob(svg, options = {}) {
   canvas.height = height
   const context = canvas.getContext('2d')
   if (context === null || typeof context !== 'object') {
-    throw new Error('当前宿主没有 canvas 2D 上下文，无法生成 PNG。')
+    throw new Error(t('drawings.png.no-context'))
   }
 
   let objectUrl = null
@@ -96,7 +97,7 @@ export async function svgToPngBlob(svg, options = {}) {
     await new Promise((resolve, reject) => {
       image.onload = () => resolve()
       image.onerror = () =>
-        reject(new Error('浏览器无法解码结构体系构成图 SVG（可能缺少字体或 SVG 过大）。'))
+        reject(new Error(t('drawings.png.decode-failed')))
       image.src = source
     })
 
@@ -105,12 +106,12 @@ export async function svgToPngBlob(svg, options = {}) {
     context.drawImage(image, 0, 0, width, height)
 
     if (typeof canvas.toBlob !== 'function') {
-      throw new Error('当前宿主 canvas 不支持 toBlob，无法生成 PNG。')
+      throw new Error(t('drawings.png.no-to-blob'))
     }
     const blob = await new Promise((resolve, reject) => {
       canvas.toBlob((result) => {
         if (result === null || result === undefined) {
-          reject(new Error('canvas 没有生成 PNG 数据。'))
+          reject(new Error(t('drawings.png.no-data')))
         } else {
           resolve(result)
         }

@@ -217,7 +217,9 @@ export function createMergedTools(options = {}) {
         ...issues,
         {
           code: 'tool-name-conflict',
-          message: t('ai.tools.conflict', { tools: conflicts.join('、') }),
+          message: t('ai.tools.conflict', {
+            tools: conflicts.join(t('ai.list.separator')),
+          }),
         },
       ]
     }
@@ -453,7 +455,7 @@ export function createMergedTools(options = {}) {
       if (isAiSolveTool(name) && !permissionAllowsSolve()) {
         return {
           ok: false,
-          error: `已拒绝：${AI_SOLVE_BLOCKED_REASON} 本次没有执行求解。`,
+          error: t('ai.tools.solve-blocked', { reason: AI_SOLVE_BLOCKED_REASON }),
           rejected: true,
         }
       }
@@ -462,7 +464,7 @@ export function createMergedTools(options = {}) {
         const available = mergedTools
           .list()
           .map((candidate) => candidate.name)
-          .join('、')
+          .join(t('ai.list.separator'))
         return {
           ok: false,
           error:
@@ -623,7 +625,7 @@ export function guardToolsByProject(tools, options = {}) {
   const rejected = () => ({
     ok: false,
     rejected: true,
-    error: '已切换工作区：旧工作区的工具调用已取消，本次没有执行。',
+    error: t('ai.tools.workspace-switched'),
   })
 
   return new Proxy(tools, {

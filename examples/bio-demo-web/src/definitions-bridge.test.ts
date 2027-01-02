@@ -297,10 +297,10 @@ test('定义命令：saveLinkProperty 打到 /api/struct/definitions/link-proper
   }
   const issues = [
     {
-      code: 'member-link-property-stiffness-ignored',
-      message: '构件 2 同时给了 linkPropertyId 与 stiffness：以 linkPropertyId 为准。',
+      code: 'member-link-stiffness-not-applicable',
+      message: '构件 2 带了内联六刚度 stiffness：v10 的 link 必须引用 linkProperties。',
       field: 'members[1].stiffness',
-      severity: 'warning',
+      severity: 'error',
     },
   ]
   const serverError = {

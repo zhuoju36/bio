@@ -190,19 +190,19 @@ function disabledReasonOf(commandId, state) {
   if (commandId === 'cmd:redo' && state.canRedo !== true) return t('cad.ribbon.redo.empty')
   if (commandId === 'cmd:blockCreate' && !(state.selected > 0)) return needSelection()
   if (commandId === 'cmd:blockInsert' && !(state.blockCount > 0)) {
-    return '还没有块定义：先选中图元用「创建块」'
+    return t("cad.commands.there-is-no-block-definition-yet-first-select-th")
   }
   if (commandId === 'cmd:blockEdit' && state.editingBlock) {
-    return `正在编辑块「${state.editingBlock}」：只支持编辑一层，请先保存或取消`
+    return t("cad.viewport.editing-block-p0-only-supports-editing-one-layer", { p0: String(state.editingBlock) })
   }
   if (commandId === 'cmd:blockEdit' && !(state.selectedBlocks > 0)) {
-    return '请先选中一个块插入（或从块管理器点「编辑」）'
+    return t("cad.viewport.please-select-a-block-to-insert-first-or-click-e")
   }
   if (
     (commandId === 'cmd:blockEditSave' || commandId === 'cmd:blockEditCancel') &&
     !state.blockEditActive
   ) {
-    return '当前没有正在编辑的块'
+    return t("cad.viewport.there-are-currently-no-blocks-being-edited")
   }
   if (
     commandId === 'cmd:explode' &&
@@ -211,18 +211,18 @@ function disabledReasonOf(commandId, state) {
   ) {
     return t('cad.ribbon.explode.need-polyline')
   }
-  if (commandId === 'cmd:clipboardPaste' && state.clipboard !== true) return '剪贴板为空：先复制图元'
+  if (commandId === 'cmd:clipboardPaste' && state.clipboard !== true) return t("cad.ribbon.clipboard-is-empty-copy-the-entity-first")
   if (commandId === 'cmd:fileSave' && state.fileName === null) {
-    return '当前图纸没有文件路径：请先用「另存为」保存'
+    return t("cad.ribbon.the-current-drawing-does-not-have-a-file-path-pl")
   }
   if (MODEL_SPACE_ONLY.has(commandId) && state.space === 'layout') {
-    return '布局空间只读模型几何：请先切到模型空间（状态栏或布局标签）'
+    return t("cad.ribbon.the-layout-space-only-reads-the-model-geometry-p")
   }
   if (LAYOUT_SPACE_ONLY.has(commandId) && state.space === 'model') {
-    return '请先切换到布局空间（状态栏或布局标签）'
+    return t("cad.ribbon.please-switch-to-the-layout-space-status-bar-or")
   }
   if (VIEWPORT_SELECTION_REQUIRED.has(commandId) && state.selectedViewport === null) {
-    return '请先在布局里选中一个视口（点击布局页里的视口框）'
+    return t("cad.ribbon.please-select-a-viewport-in-the-layout-first-cli")
   }
   if (SELECTION_REQUIRED.has(commandId) && !(state.selected > 0)) return needSelection()
   return null
@@ -279,10 +279,10 @@ export function createCadRibbonCommands({ viewportOf, notify }) {
         const hasCheck = entry.kind === 'toggle' || commandId.startsWith('tool:')
         commands.push({
           id: shellCommandId(commandId),
-          title: entry.label,
+          title: () => entry.label,
           tab: shellTab,
           group: group.id,
-          groupLabel: group.label,
+          groupLabel: () => group.label,
           order: baseOf(groupIndex) + index,
           // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
           // 文件页只允许命令显式声明 small（平台「新建」保持大按钮）；

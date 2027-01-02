@@ -358,7 +358,7 @@ export async function deleteMembersFlow({
         failed: missing.map((id) => ({
           id,
           stage: 'references',
-          message: `引用清单里缺少构件 #${id}（服务端返回不完整），为避免误删，本次不做任何写入。`,
+          message: t('struct.auto.76a6276169', { p0: id }),
         })),
       }
     }
@@ -422,5 +422,5 @@ function issueTextOf(payload) {
       candidate !== null && typeof candidate === 'object' ? textOf(candidate.message) : '',
     )
     .filter((line) => line !== '' && line !== '?')
-  return lines.length > 0 ? lines.join('\n') : '服务端返回了不可读的失败响应'
+  return lines.length > 0 ? lines.join('\n') : t('struct.auto.e628cdbfee')
 }

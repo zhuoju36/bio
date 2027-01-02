@@ -22,6 +22,7 @@
  * 拉好，`scene-provider.js` 只负责把 typed array 塞进 BufferGeometry。
  */
 
+import { t } from './i18n.js'
 import * as THREE from 'three'
 import {
   DEFAULT_SECTION_COLORS,
@@ -125,7 +126,7 @@ export function readTokenColor(root, name, fallback) {
 export function createViewportPanel(store, api) {
   return {
     id: VIEWPORT_PANEL_ID,
-    title: 'BIM 视口',
+    title: t("bim.bim-viewport"),
     slot: 'main',
     order: 10,
     mount(container) {
@@ -139,8 +140,8 @@ export function createViewportPanel(store, api) {
       status.dataset.bimViewportStatus = ''
       const empty = createEl(doc, 'div', 'bio-bim-viewport-empty')
       empty.dataset.bimViewportEmpty = ''
-      empty.textContent = '项目里还没有 IFC 链接。用「导入 IFC」按路径加入，或打开一个项目。'
-      const hint = createEl(doc, 'div', 'bio-bim-hint', '用「开始 → 导入 IFC」按路径加入模型')
+      empty.textContent = t("bim.there-are-no-ifc-links-in-the-project-yet-use-2")
+      const hint = createEl(doc, 'div', 'bio-bim-hint', t("bim.use-start-import-ifc-to-add-a-model-by-path"))
       root.append(canvasHost, status, empty, hint)
 
       /**
@@ -328,14 +329,14 @@ export function createViewportPanel(store, api) {
 
       const fit = () => {
         if (host === null || providers.size === 0) {
-          api?.notify?.('视口还没有准备好，暂时不能缩放到全部。', 'warn')
+          api?.notify?.(t("bim.the-viewport-is-not-ready-cannot-zoom-to-all-yet"), 'warn')
           return false
         }
         // `visibleBounds()` = 合并所有可见链接后的单个 Box3；`bounds()` 是拾取
         // 粗筛的页级 AABB 数组，不能拿来 fit。
         const box = visibleBounds()
         if (box === null) {
-          api?.notify?.('当前没有可见几何可缩放（可能被楼层过滤、隔离或链接显隐了）。', 'warn')
+          api?.notify?.(t("bim.no-visible-geometry-to-zoom-to-it-may-be"), 'warn')
           return false
         }
         try {
@@ -343,7 +344,7 @@ export function createViewportPanel(store, api) {
           host.fit(box, { animate: true, margin: 1.35 })
           return true
         } catch (error) {
-          api?.notify?.(`缩放到全部失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+          api?.notify?.(t("bim.zoom-to-all-failed-0", { 0: error instanceof Error ? error.message : String(error) }), 'error')
           return false
         }
       }
@@ -357,14 +358,14 @@ export function createViewportPanel(store, api) {
       const fitElement = (linkId, elementId) => {
         const provider = providers.get(linkId)
         if (host === null || provider === undefined) {
-          api?.notify?.('视口还没有准备好，暂时不能缩放到选择。', 'warn')
+          api?.notify?.(t("bim.the-viewport-is-not-ready-cannot-zoom-to-the"), 'warn')
           return false
         }
         const box = typeof provider.elementBounds === 'function'
           ? provider.elementBounds(elementId)
           : null
         if (box === null) {
-          api?.notify?.('选中的构件还没有几何可缩放（可能仍在加载）。', 'warn')
+          api?.notify?.(t("bim.the-selected-elements-have-no-geometry-to-zoom"), 'warn')
           return false
         }
         try {
@@ -372,7 +373,7 @@ export function createViewportPanel(store, api) {
           host.fit(box, { animate: true, margin: 1.35 })
           return true
         } catch (error) {
-          api?.notify?.(`缩放到选择失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+          api?.notify?.(t("bim.zoom-to-selection-failed-0", { 0: error instanceof Error ? error.message : String(error) }), 'error')
           return false
         }
       }
@@ -922,37 +923,37 @@ export function createViewportPanel(store, api) {
           const firstColorRule = colorLinks[0]?.colorByProperty ?? null
 
           let text = ''
-          if (state.status === 'opening') text = '正在打开项目…'
+          if (state.status === 'opening') text = t("bim.opening-project")
           else if (loadingLinks > 0 && !hasGeometry) {
-            text = `几何加载中（${loadingLinks}/${links.length} 个链接 · ${loadedChunks} chunk）`
+            text = t("bim.loading-geometry-0-1-links-2-chunks", { 0: loadingLinks, 1: links.length, 2: loadedChunks })
           } else if (hasGeometry) {
-            const pageText = pages > 0 ? `${pages} 页 / ` : ''
-            text = `几何 ${pageText}${loadedChunks} chunk · ${triangles} 三角形 · ` +
-              `${links.length} 个链接 · 显示 ${state.visibleCount} 个构件` +
-              (elapsed === '' ? '' : ` · 首次三角化 ${elapsed}`)
+            const pageText = pages > 0 ? t("bim.0-pages", { 0: pages }) : ''
+            text = t("bim.geometry-0-1-chunks-2-triangles", { 0: pageText, 1: loadedChunks, 2: triangles }) +
+              t("bim.0-links-1-elements-visible", { 0: links.length, 1: state.visibleCount }) +
+              (elapsed === '' ? '' : t("bim.first-triangulation-0", { 0: elapsed }))
             if (primary !== null && primaryLink !== null) {
-              text += ` · 选中 ${primaryLink.displayName} / ${elementLabel(primary)}`
+              text += t("bim.selected-0-1", { 0: primaryLink.displayName, 1: elementLabel(primary) })
             }
             if (anyDegraded) {
-              text += ` · 三角预算超限，已降级为包围盒（源 ${sourceTriangles} 三角形）`
+              text += t("bim.triangle-budget-exceeded-fell-back-to-bounding", { 0: sourceTriangles })
             }
-            if (loadingLinks > 0) text += `（还在加载 ${loadingLinks} 个链接）`
+            if (loadingLinks > 0) text += t("bim.0-links-still-loading", { 0: loadingLinks })
           } else if (links.length > 0 && state.status !== 'loading') {
-            text = '这些链接还没有可显示的三角网格'
+            text = t("bim.these-links-have-no-triangle-mesh-to-display-yet")
           }
           // 状态条上带碰撞计数（M3）：结果面板在底部，状态条是抬头就能看到的
           // 那一个数；空结果不占位。
-          if (clashCount > 0) text += `${text === '' ? '' : ' · '}碰撞 ${clashCount} 条`
+          if (clashCount > 0) text += t("bim.0-clash-results-1", { 0: text === '' ? '' : ' · ', 1: clashCount })
           // 剖切开启时在状态条报当前状态（方向/偏移/翻转），关闭不占位。
           if (cut.enabled) text += `${text === '' ? '' : ' · '}${formatSectionCut(cut)}`
           // 当前着色规则常驻状态条（对话框关闭后仍能确认颜色规则）。
           if (firstColorRule !== null) {
             const rule = `${firstColorRule.propertySet} / ${firstColorRule.propertyName}`
-            const suffix = colorLinks.length > 1 ? `（${colorLinks.length} 个链接）` : ''
-            text += `${text === '' ? '' : ' · '}按属性着色 ${rule}${suffix}`
+            const suffix = colorLinks.length > 1 ? t("bim.0-links-2", { 0: colorLinks.length }) : ''
+            text += t("bim.0-colored-by-property-1-2", { 0: text === '' ? '' : ' · ', 1: rule, 2: suffix })
           }
           if (links.some((link) => link.colorByPropertyLoading === true)) {
-            text += `${text === '' ? '' : ' · '}正在读取属性值…`
+            text += t("bim.0-loading-property-values", { 0: text === '' ? '' : ' · ' })
           }
           status.textContent = text
           status.style.setProperty('display', text === '' ? 'none' : '')
@@ -980,16 +981,16 @@ export function createViewportPanel(store, api) {
           let showEmpty = false
           if (links.length === 0) {
             showEmpty = true
-            empty.textContent = '项目里还没有 IFC 链接。用「导入 IFC」按路径加入，或打开一个项目。'
+            empty.textContent = t("bim.there-are-no-ifc-links-in-the-project-yet-use-2")
           } else if (!hasGeometry && loadingLinks > 0) {
             showEmpty = true
-            empty.textContent = '正在加载几何…'
+            empty.textContent = t("bim.loading-geometry")
           } else if (!hasGeometry && state.status !== 'loading') {
             const failed = links.filter((link) => link.status === 'error')
             showEmpty = true
             empty.textContent = failed.length > 0
-              ? `链接几何加载失败：${failed[0].error?.message ?? '未知原因'}`
-              : '这些链接没有可显示的三角网格（可能只有属性或未支持的表达）。'
+              ? t("bim.link-geometry-failed-to-load-0", { 0: failed[0].error?.message ?? t('bim.unknown-reason') })
+              : t("bim.these-links-have-no-triangle-mesh-to-display")
           }
           empty.style.setProperty('display', showEmpty ? 'flex' : 'none')
         }
@@ -1028,11 +1029,11 @@ export function createViewportPanel(store, api) {
         onState(store.getState())
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        empty.textContent = `无法创建三维视口：${message}`
+        empty.textContent = t("bim.cannot-create-the-3d-viewport-0", { 0: message })
         empty.style.setProperty('display', 'flex')
-        status.textContent = '三维视口不可用（模型树与属性仍可使用）'
+        status.textContent = t("bim.the-3d-viewport-is-unavailable-the-model-tree")
         root.dataset.bimStatus = status.textContent
-        api?.notify?.(`三维视口不可用：${message}`, 'error')
+        api?.notify?.(t("bim.the-3d-viewport-is-unavailable-0", { 0: message }), 'error')
       }
 
       const localPointOf = (event) => {

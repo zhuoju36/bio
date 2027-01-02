@@ -26,7 +26,6 @@ import type {
   DocumentMemberV8,
   Point3,
   ProjectDocumentV8,
-  SixDof,
 } from '@building-in-one/bio-struct-analysis'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import { materialOf, rectFrameSection, solidSectionOf, surfaceSectionOf } from './struct-v8.ts'
@@ -131,7 +130,7 @@ function fixtureDocument(): ProjectDocumentV8 {
       kind: 'link',
       name: 'L1',
       joints: [15, 16],
-      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+      linkPropertyId: 'linkprop-1',
     },
   ]
   return {
@@ -151,6 +150,14 @@ function fixtureDocument(): ProjectDocumentV8 {
     solidSections: [SOLID_SECTION],
     cableSections: [],
     materials: [C30],
+    linkProperties: [
+      {
+        id: 'linkprop-1',
+        name: 'L1 弹簧',
+        type: 'linear',
+        directions: { U1: { effectiveStiffness: 1e6 } },
+      },
+    ],
     groups: [
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
       { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },

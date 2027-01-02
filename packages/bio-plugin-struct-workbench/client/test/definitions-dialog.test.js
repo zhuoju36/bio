@@ -846,7 +846,7 @@ test('索截面对话框：标题/引用数/材料与面积回填来自 cables',
   assert.match(byClass(handle.root, 'defs-list-item').textContent, /主索 φ50（2）/)
 })
 
-test('索截面对话框：新建有材料占位，保存走 cable 类别且载荷为 family/材料/面积', async () => {
+test('索截面对话框：新建预选默认材料与面积，保存走 cable 类别且载荷为 family/材料/面积', async () => {
   const doc = createStubDocument()
   const { source, calls } = createSource(createDefinitionsStore())
   const { api } = makeApi(doc, source)
@@ -856,9 +856,10 @@ test('索截面对话框：新建有材料占位，保存走 cable 类别且载�
   byClass(handle.root, 'defs-new').dispatch('click')
   await flush()
   const material = byClass(handle.root, 'defs-cable-material')
-  assert.equal(material.value, '')
-  assert.match(material.textContent, /请选择材料/)
-  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true, '未选材料不能保存')
+  assert.equal(material.value, 'mat-2')
+  assert.equal(byClass(handle.root, 'defs-cable-area').value, '1500')
+  assert.equal(byClass(handle.root, 'defs-name').value, '索截面 1')
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, false, '默认草稿应可直接保存')
 
   choose(material, 'mat-2')
   typeInto(byClass(handle.root, 'defs-name'), '新索')

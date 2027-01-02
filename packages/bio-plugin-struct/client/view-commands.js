@@ -1167,7 +1167,7 @@ function forceViewCommand(id, view, order, icon) {
   return {
     id,
     view,
-    label: spec.label,
+    get label() { return t(FORCE_VIEW_KEYS[view]) },
     titleKey: FORCE_VIEW_KEYS[view],
     group: RESULT_GROUP_FORCE,
     // 分组标题是函数：切语言后 refresh() 现算，不冻结在注册那一刻。
@@ -1216,7 +1216,7 @@ export const RESULT_VIEW_COMMANDS = [
   {
     id: 'struct.result.stress',
     view: 'stress',
-    label: '应力',
+    get label() { return t('struct.result.stress') },
     titleKey: 'struct.result.stress',
     group: RESULT_GROUP_STRESS,
     groupLabel: () => t('struct.group.stress'),
@@ -1228,7 +1228,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.frame-stress.axial',
     view: 'frameStress',
     component: 'axial',
-    label: '轴向应力',
+    get label() { return t('struct.frameStress.component.axial') },
     titleKey: 'struct.frameStress.component.axial',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
@@ -1239,7 +1239,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.frame-stress.shear-v',
     view: 'frameStress',
     component: 'shearV',
-    label: 'v 向剪应力',
+    get label() { return t('struct.frameStress.component.shearV') },
     titleKey: 'struct.frameStress.component.shearV',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
@@ -1250,7 +1250,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.frame-stress.shear-w',
     view: 'frameStress',
     component: 'shearW',
-    label: 'w 向剪应力',
+    get label() { return t('struct.frameStress.component.shearW') },
     titleKey: 'struct.frameStress.component.shearW',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
@@ -1261,7 +1261,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.frame-stress.von-mises',
     view: 'frameStress',
     component: 'vonMises',
-    label: '冯米斯应力',
+    get label() { return t('struct.frameStress.component.vonMises') },
     titleKey: 'struct.frameStress.component.vonMises',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
@@ -1457,7 +1457,7 @@ export function createResultCommands({
         if (component !== undefined) store.setFrameStressComponent?.(component)
         store.setResultView(view)
         // P159：底栏结果表只有概览，结果视图不再联动表格分量。
-        return available ? say(`结果视图：${t(titleKey)}`) : ''
+        return available ? say(t('struct.auto.9b64b6121f', { p0: t(titleKey) })) : ''
       },
     }),
   )
@@ -1510,7 +1510,7 @@ export function createResultCommands({
           ? store.hasAvailableResult('deformation')
           : true
       store.setResultView('deformation')
-      return available ? say(`结果视图：${t('struct.result.deformation')}`) : ''
+      return available ? say(t('struct.auto.9b64b6121f', { p0: t('struct.result.deformation') })) : ''
     },
   }
 
@@ -1663,8 +1663,8 @@ export function createResultCommands({
       const switched = requestTableTab(RESULT_TABLE_TAB, target)
       return say(
         switched
-          ? '已切到底栏「结果表」'
-          : '请在底栏点「结果表」（当前宿主没有提供从命令切换底栏标签的入口）',
+          ? t('struct.auto.05eb722969')
+          : t('struct.auto.62231849f0'),
       )
     },
   }
@@ -1683,7 +1683,7 @@ export function createResultCommands({
     groupLabel: () => t('struct.group.output'),
     order: 41,
     icon: ICONS.report,
-    planned: '后续阶段',
+    planned: t('struct.auto.eba64ea02b'),
   }
 
   /**
@@ -1739,7 +1739,7 @@ export function createResultCommands({
 export function createRibbonCommandRegistrar({
   api,
   commands,
-  label = '视图',
+  label = t('struct.auto.325446a521'),
   warn = (message) => console.warn(message),
 } = {}) {
   if (api === null || typeof api !== 'object' || typeof api.registerRibbonCommand !== 'function') {
@@ -1910,9 +1910,9 @@ export function createRibbonCommandRegistrar({
       const reason = first.error instanceof Error ? first.error.message : String(first.error)
       warn(
         `[bio-plugin-struct] ${String(failed.length)} 条${label}命令未能注册（首个：${first.id}：${reason}）。` +
-          '同 id 的骨架占位仍占着功能区；合并到主分支时必须删除 ' +
-          'examples/bio-demo-web/public/ribbon-skeleton.js 里同 id 的占位' +
-          '（或让骨架暴露 unregister），否则这些真命令在演示页里仍是禁用占位。',
+          t('struct.auto.fff074fdf7') +
+          t('struct.auto.127d8d6862') +
+          t('struct.auto.85ebd73085'),
       )
     }
   }
@@ -1952,7 +1952,7 @@ export function createViewCommandRegistrar({
   return createRibbonCommandRegistrar({
     api,
     commands: () => createViewCommands({ store, viewport, report }),
-    label: '「视图」',
+    label: t('struct.auto.7cf6df76c3'),
     warn,
   })
 }

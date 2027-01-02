@@ -279,10 +279,12 @@ export function validateStageRows(document, rows) {
     if (id !== undefined) members.set(id, member)
   }
   const kindLabelOf = (kind) => {
-    if (kind === 'frame') return '框架'
-    if (kind === 'surface') return '面'
-    if (kind === 'solid') return '体块'
-    return typeof kind === 'string' && kind !== '' ? kind : '未知种类'
+    if (kind === 'frame') return t('workbench.frame')
+    if (kind === 'surface') return t('workbench.surface')
+    if (kind === 'solid') return t('workbench.solid')
+    return typeof kind === 'string' && kind !== ''
+      ? kind
+      : t('workbench.stage.unknown-kind')
   }
 
   const names = new Map()

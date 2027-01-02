@@ -25,6 +25,8 @@
  * 只参与校验，不会被 {@link applyCadRibbonLayout} 覆盖。
  */
 
+import { t } from './i18n.js'
+
 /**
  * 新页签（平台自带 文件/视图/工具，其余由 CAD 插件注册）。
  *
@@ -37,15 +39,15 @@
  * 能力仍保留给其它 profile 的页签。
  */
 export const CAD_RIBBON_TABS = [
-  { id: 'edit', title: '编辑', order: 15 },
-  { id: 'manage', title: '管理', order: 16 },
-  { id: 'curve', title: '曲线', order: 85 },
-  { id: 'surface', title: '曲面', order: 86 },
-  { id: 'solid', title: '实体', order: 87 },
-  { id: 'mesh', title: '网格', order: 88 },
+  { id: 'edit', title: () => t('cad3d.ribbon.tab.edit'), order: 15 },
+  { id: 'manage', title: () => t('cad3d.ribbon.tab.manage'), order: 16 },
+  { id: 'curve', title: () => t('cad3d.ribbon.tab.curve'), order: 85 },
+  { id: 'surface', title: () => t('cad3d.ribbon.tab.surface'), order: 86 },
+  { id: 'solid', title: () => t('cad3d.ribbon.tab.solid'), order: 87 },
+  { id: 'mesh', title: () => t('cad3d.ribbon.tab.mesh'), order: 88 },
   { id: 'sdf', title: 'SDF', order: 88.5 },
-  { id: 'annotate', title: '注释', order: 89 },
-  { id: 'transform', title: '变换', order: 90 },
+  { id: 'annotate', title: () => t('cad3d.ribbon.tab.annotate'), order: 89 },
+  { id: 'transform', title: () => t('cad3d.ribbon.tab.transform'), order: 90 },
 ]
 
 /**
@@ -62,7 +64,7 @@ const LAYOUT = [
   {
     tab: 'file',
     group: 'file',
-    groupLabel: '文件',
+    groupLabel: () => t('cad3d.ribbon.group.file'),
     // 与宿主「新建」(order 5) 同组：CAD 的新建/打开/保存排在它后面。
     base: 0,
     commands: [
@@ -76,7 +78,7 @@ const LAYOUT = [
   {
     tab: 'file',
     group: 'cad3d-exchange',
-    groupLabel: '三维交换',
+    groupLabel: () => t('cad3d.ribbon.group.exchange'),
     // 宿主「系统」组从 order 80 起，交换组基址（40）仍落在它之前。
     base: 40,
     commands: [
@@ -93,7 +95,7 @@ const LAYOUT = [
   {
     tab: 'edit',
     group: 'cad3d-select',
-    groupLabel: '选择',
+    groupLabel: () => t('cad3d.ribbon.group.select'),
     commands: [
       'cad3d.edit.select-all',
       'cad3d.edit.select-invert',
@@ -107,7 +109,7 @@ const LAYOUT = [
   {
     tab: 'edit',
     group: 'cad3d-clipboard',
-    groupLabel: '剪贴板',
+    groupLabel: () => t('cad3d.ribbon.group.clipboard'),
     commands: [
       'cad3d.edit.copy-clipboard',
       'cad3d.edit.cut-clipboard',
@@ -118,19 +120,19 @@ const LAYOUT = [
   {
     tab: 'edit',
     group: 'cad3d-modify',
-    groupLabel: '修改',
+    groupLabel: () => t('cad3d.ribbon.group.modify'),
     commands: ['cad3d.geo.delete'],
   },
   {
     tab: 'edit',
     group: 'cad3d-history',
-    groupLabel: '历史',
+    groupLabel: () => t('cad3d.ribbon.group.history'),
     commands: ['cad3d.geo.undo', 'cad3d.geo.redo'],
   },
   {
     tab: 'edit',
     group: 'cad3d-controlpoints',
-    groupLabel: '控制点',
+    groupLabel: () => t('cad3d.ribbon.group.controlpoints'),
     commands: [
       'cad3d.controlpoints.on',
       'cad3d.controlpoints.off',
@@ -143,7 +145,7 @@ const LAYOUT = [
   {
     tab: 'edit',
     group: 'cad3d-snap',
-    groupLabel: '捕捉',
+    groupLabel: () => t('cad3d.ribbon.group.snap'),
     commands: [
       'cad3d.snap.toggle',
       'cad3d.snap.settings',
@@ -161,13 +163,13 @@ const LAYOUT = [
   {
     tab: 'manage',
     group: 'cad3d-group',
-    groupLabel: '编组',
+    groupLabel: () => t('cad3d.ribbon.group.group'),
     commands: ['cad3d.edit.group', 'cad3d.edit.ungroup', 'cad3d.edit.select-group'],
   },
   {
     tab: 'manage',
     group: 'cad3d-selection-set',
-    groupLabel: '选择集',
+    groupLabel: () => t('cad3d.ribbon.group.selection-set'),
     commands: [
       'cad3d.edit.selection-set-save',
       'cad3d.edit.selection-set-restore',
@@ -177,7 +179,7 @@ const LAYOUT = [
   {
     tab: 'manage',
     group: 'cad3d-block',
-    groupLabel: '块',
+    groupLabel: () => t('cad3d.ribbon.group.block'),
     commands: [
       'cad3d.block.create',
       'cad3d.block.insert',
@@ -192,7 +194,7 @@ const LAYOUT = [
   {
     tab: 'manage',
     group: 'cad3d-layer',
-    groupLabel: '图层',
+    groupLabel: () => t('cad3d.ribbon.group.layer'),
     commands: [
       'cad3d.geo.layer-new',
       'cad3d.geo.layer-rename',
@@ -207,7 +209,7 @@ const LAYOUT = [
   {
     tab: 'view',
     group: 'cad3d-view',
-    groupLabel: '视图',
+    groupLabel: () => t('cad3d.ribbon.group.view'),
     commands: [
       'cad3d.view.zoom-extents',
       'cad3d.view.fit',
@@ -220,19 +222,19 @@ const LAYOUT = [
   {
     tab: 'view',
     group: 'cad3d-view-named',
-    groupLabel: '命名视图',
+    groupLabel: () => t('cad3d.ribbon.group.view-named'),
     commands: ['cad3d.view.save', 'cad3d.view.manage', 'cad3d.view.list'],
   },
   {
     tab: 'view',
     group: 'cad3d-view-display',
-    groupLabel: '显示分析',
+    groupLabel: () => t('cad3d.ribbon.group.view-display'),
     commands: ['cad3d.view.display', 'cad3d.view.section', 'cad3d.view.zebra'],
   },
   {
     tab: 'view',
     group: 'cad3d-visibility',
-    groupLabel: '可见性',
+    groupLabel: () => t('cad3d.ribbon.group.visibility'),
     // P302：隐藏/隔离/显示全部/显示选中从编辑页移到视图页，单独一组。
     commands: [
       'cad3d.edit.hide',
@@ -244,7 +246,7 @@ const LAYOUT = [
   {
     tab: 'view',
     group: 'cad3d-cplane',
-    groupLabel: '工作平面',
+    groupLabel: () => t('cad3d.ribbon.group.cplane'),
     commands: [
       'cad3d.cplane.world',
       'cad3d.cplane.top',
@@ -262,7 +264,7 @@ const LAYOUT = [
   {
     tab: 'curve',
     group: 'cad3d-curve-create',
-    groupLabel: '创建',
+    groupLabel: () => t('cad3d.ribbon.group.curve-create'),
     commands: [
       // P267：曲线创建全部改为交互式（点击/坐标取点，不要求先建点对象）；
       // “先建点再选点”的旧 line/polyline 命令已从命令表移除。
@@ -279,7 +281,7 @@ const LAYOUT = [
   {
     tab: 'curve',
     group: 'cad3d-curve-edit',
-    groupLabel: '编辑',
+    groupLabel: () => t('cad3d.ribbon.group.curve-edit'),
     commands: [
       'cad3d.geo.curve-offset',
       'cad3d.geo.curve-trim',
@@ -301,7 +303,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-create',
-    groupLabel: '创建',
+    groupLabel: () => t('cad3d.ribbon.group.surface-create'),
     commands: [
       'cad3d.surface.planar',
       'cad3d.surface.extrude',
@@ -320,7 +322,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-legacy',
-    groupLabel: '按点选创建',
+    groupLabel: () => t('cad3d.ribbon.group.surface-legacy'),
     // 旧的点选建面命令仅保留命令行/兼容注册，不再占 Ribbon 空间。
     hidden: true,
     commands: [
@@ -335,7 +337,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-edit',
-    groupLabel: '编辑',
+    groupLabel: () => t('cad3d.ribbon.group.surface-edit'),
     commands: [
       'cad3d.surface.join',
       'cad3d.surface.trim-curve',
@@ -367,7 +369,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-advanced',
-    groupLabel: '过渡与控制',
+    groupLabel: () => t('cad3d.ribbon.group.surface-advanced'),
     commands: [
       'cad3d.surface.blend',
       'cad3d.surface.match',
@@ -390,7 +392,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-net',
-    groupLabel: '控制网',
+    groupLabel: () => t('cad3d.ribbon.group.surface-net'),
     // 原生临时控制网会话保留给命令行/兼容测试，避免与「控制点编辑」双套分组冲突。
     hidden: true,
     commands: [
@@ -403,7 +405,7 @@ const LAYOUT = [
   {
     tab: 'surface',
     group: 'cad3d-surface-analysis',
-    groupLabel: '分析',
+    groupLabel: () => t('cad3d.ribbon.group.surface-analysis'),
     // S5：只读分析（曲率/拔模角/断面/面积体积）+ 关闭覆盖层；不写文档、不占 undo。
     commands: [
       'cad3d.surface.zebra',
@@ -419,13 +421,13 @@ const LAYOUT = [
   {
     tab: 'solid',
     group: 'cad3d-solid-create',
-    groupLabel: '创建',
+    groupLabel: () => t('cad3d.ribbon.group.solid-create'),
     commands: ['cad3d.create.box', 'cad3d.create.cylinder'],
   },
   {
     tab: 'solid',
     group: 'cad3d-brep',
-    groupLabel: 'B-rep 编辑',
+    groupLabel: () => t('cad3d.ribbon.group.brep'),
     commands: [
       'cad3d.brep.fillet',
       'cad3d.brep.chamfer',
@@ -438,13 +440,13 @@ const LAYOUT = [
   {
     tab: 'solid',
     group: 'cad3d-brep-result',
-    groupLabel: '结果',
+    groupLabel: () => t('cad3d.ribbon.group.brep-result'),
     commands: ['cad3d.brep.toggle', 'cad3d.brep.clear'],
   },
   {
     tab: 'solid',
     group: 'cad3d-solid-cleanup',
-    groupLabel: '清理',
+    groupLabel: () => t('cad3d.ribbon.group.solid-cleanup'),
     commands: ['cad3d.delete.all'],
   },
 
@@ -452,7 +454,7 @@ const LAYOUT = [
   {
     tab: 'mesh',
     group: 'cad3d-mesh-exchange',
-    groupLabel: '交换',
+    groupLabel: () => t('cad3d.ribbon.group.mesh-exchange'),
     // P312 用户要求：网格页不再提供「导入网格 / 导出网格」Ribbon 入口。
     // 命令本身保留给命令行/AI（不改变既有命令语义），只是不渲染按钮。
     hidden: true,
@@ -461,7 +463,7 @@ const LAYOUT = [
   {
     tab: 'mesh',
     group: 'cad3d-mesh-edit',
-    groupLabel: '编辑',
+    groupLabel: () => t('cad3d.ribbon.group.mesh-edit'),
     commands: [
       'cad3d.geo.mesh-boolean',
       // M3/P250：切割 / 修剪 / 合并与布尔同属「编辑」组，参数走命令行的
@@ -478,7 +480,7 @@ const LAYOUT = [
   {
     tab: 'mesh',
     group: 'cad3d-mesh-poly',
-    groupLabel: '多边形',
+    groupLabel: () => t('cad3d.ribbon.group.mesh-poly'),
     commands: [
       'cad3d.geo.mesh-extrude-face',
       'cad3d.geo.mesh-merge-faces',
@@ -491,7 +493,7 @@ const LAYOUT = [
   {
     tab: 'mesh',
     group: 'cad3d-mesh-cleanup',
-    groupLabel: '清理',
+    groupLabel: () => t('cad3d.ribbon.group.mesh-cleanup'),
     commands: [
       'cad3d.geo.mesh-weld',
       'cad3d.geo.mesh-unweld',
@@ -505,7 +507,7 @@ const LAYOUT = [
   {
     tab: 'mesh',
     group: 'cad3d-mesh-inspect',
-    groupLabel: '查看',
+    groupLabel: () => t('cad3d.ribbon.group.mesh-inspect'),
     commands: [
       'cad3d.geo.mesh-measure',
       // P253/M5：只读分析/显示入口（曲率、拔模、边界/非流形边、统计、显示开关）。
@@ -521,7 +523,7 @@ const LAYOUT = [
   {
     tab: 'sdf',
     group: 'cad3d-sdf-create',
-    groupLabel: '创建',
+    groupLabel: () => t('cad3d.ribbon.group.sdf-create'),
     base: 5800,
     commands: [
       'cad3d.sdf.sphere',
@@ -535,7 +537,7 @@ const LAYOUT = [
   {
     tab: 'sdf',
     group: 'cad3d-sdf-combine',
-    groupLabel: '组合',
+    groupLabel: () => t('cad3d.ribbon.group.sdf-combine'),
     base: 5900,
     commands: [
       'cad3d.sdf.union',
@@ -547,7 +549,7 @@ const LAYOUT = [
   {
     tab: 'sdf',
     group: 'cad3d-sdf-transform',
-    groupLabel: '变换',
+    groupLabel: () => t('cad3d.ribbon.group.sdf-transform'),
     base: 6000,
     commands: [
       'cad3d.sdf.translate',
@@ -559,14 +561,14 @@ const LAYOUT = [
   {
     tab: 'sdf',
     group: 'cad3d-sdf-mesh',
-    groupLabel: '网格',
+    groupLabel: () => t('cad3d.ribbon.group.sdf-mesh'),
     base: 6100,
     commands: ['cad3d.sdf.mesh-preview', 'cad3d.sdf.to-mesh'],
   },
   {
     tab: 'sdf',
     group: 'cad3d-sdf-settings',
-    groupLabel: '设置',
+    groupLabel: () => t('cad3d.ribbon.group.sdf-settings'),
     base: 6200,
     commands: [
       'cad3d.sdf.resolution',
@@ -579,25 +581,25 @@ const LAYOUT = [
   {
     tab: 'annotate',
     group: 'cad3d-annotate-dimension',
-    groupLabel: '尺寸',
+    groupLabel: () => t('cad3d.ribbon.group.annotate-dimension'),
     commands: ['cad3d.annotate.dimension'],
   },
   {
     tab: 'annotate',
     group: 'cad3d-annotate-text',
-    groupLabel: '文字',
+    groupLabel: () => t('cad3d.ribbon.group.annotate-text'),
     commands: ['cad3d.annotate.text'],
   },
   {
     tab: 'annotate',
     group: 'cad3d-annotate-symbol',
-    groupLabel: '符号',
+    groupLabel: () => t('cad3d.ribbon.group.annotate-symbol'),
     commands: ['cad3d.annotate.leader', 'cad3d.annotate.level'],
   },
   {
     tab: 'annotate',
     group: 'cad3d-annotate-measure',
-    groupLabel: '测量',
+    groupLabel: () => t('cad3d.ribbon.group.annotate-measure'),
     commands: [
       'cad3d.annotate.measure-distance',
       'cad3d.annotate.measure-angle',
@@ -609,7 +611,7 @@ const LAYOUT = [
   {
     tab: 'transform',
     group: 'cad3d-transform',
-    groupLabel: '变换',
+    groupLabel: () => t('cad3d.ribbon.group.transform'),
     commands: [
       'cad3d.edit.move',
       'cad3d.edit.rotate',
@@ -620,7 +622,7 @@ const LAYOUT = [
   {
     tab: 'transform',
     group: 'cad3d-mirror-array',
-    groupLabel: '镜像/阵列',
+    groupLabel: () => t('cad3d.ribbon.group.mirror-array'),
     commands: ['cad3d.edit.mirror', 'cad3d.edit.array'],
   },
 
@@ -628,7 +630,7 @@ const LAYOUT = [
   {
     tab: 'manage',
     group: 'cad3d-automation',
-    groupLabel: '自动化',
+    groupLabel: () => t('cad3d.ribbon.group.automation'),
     commands: ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
   },
 ]

@@ -6,6 +6,7 @@
  * 默认按中心线，也可切换为真实截面外轮廓。本模块不写项目文档。
  */
 
+import { t } from './i18n.js'
 import {
   EXPRESSION,
   boxEdges3D,
@@ -209,7 +210,10 @@ export function layoutThreeView(prepared, options = {}) {
   const title = cleanTitle(options.title, THREE_VIEW_DRAWING_NAME)
   const drawingNo = cleanTitle(options.drawingNo, THREE_VIEW_DRAWING_NO)
   const date = cleanDate(options.date, options.now instanceof Date ? options.now : new Date())
-  const projectName = cleanText(options.projectName ?? totals?.projectName, '未命名项目')
+  const projectName = cleanText(
+    options.projectName ?? totals?.projectName,
+    t('drawings.composition.project-untitled'),
+  )
   const page = normalizePage(options)
   const layout = pageLayout(page)
   const mm = (value) => value * layout.scale
@@ -217,7 +221,7 @@ export function layoutThreeView(prepared, options = {}) {
   if (layers.length === 0) {
     return {
       ok: false,
-      error: prepared?.error ?? '没有可绘制的框架构件。',
+      error: prepared?.error ?? t('drawings.composition.error.no-drawable-frames'),
       page,
       meta: { title, drawingNo, date, projectName, expression, page },
       stats: null,
@@ -242,7 +246,7 @@ export function layoutThreeView(prepared, options = {}) {
   if (valid.length === 0) {
     return {
       ok: false,
-      error: '没有可绘制的框架构件。',
+      error: t('drawings.composition.error.no-drawable-frames'),
       page,
       meta: { title, drawingNo, date, projectName, expression, page },
       stats: null,
@@ -578,7 +582,7 @@ export function buildThreeView(input = {}) {
   if (document === null || typeof document !== 'object') {
     return {
       ok: false,
-      error: '当前没有可用的结构项目文档。',
+      error: t('drawings.composition.error.no-document'),
       diagnostics: [],
       stats: null,
     }
@@ -586,7 +590,7 @@ export function buildThreeView(input = {}) {
   if (groupOrder.length === 0) {
     return {
       ok: false,
-      error: '请至少选择一个编组。',
+      error: t('drawings.composition.error.no-selection'),
       diagnostics: [],
       stats: null,
     }
@@ -595,12 +599,12 @@ export function buildThreeView(input = {}) {
   const prepared = prepareLayers(document, groupOrder, {
     expression: source.expression,
     // 三视图不展示分层轴测，重叠构件仍只画一次；提示避免引用“层序”。
-    overlapOwnerLabel: '先选中的编组',
+    overlapOwnerLabel: t('drawings.composition.overlap-first-selected-label'),
   })
   if (prepared.ok !== true) {
     return {
       ok: false,
-      error: prepared.error ?? '没有可绘制的框架构件。',
+      error: prepared.error ?? t('drawings.composition.error.no-drawable-frames'),
       diagnostics: prepared.diagnostics,
       stats: null,
     }
@@ -614,7 +618,7 @@ export function buildThreeView(input = {}) {
   if (layout.ok !== true) {
     return {
       ok: false,
-      error: layout.error ?? '没有可绘制的框架构件。',
+      error: layout.error ?? t('drawings.composition.error.no-drawable-frames'),
       diagnostics: prepared.diagnostics,
       stats: null,
     }

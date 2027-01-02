@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { isAiProjectOperation, runTool } from '@building-in-one/bio-sdk'
-import type { MaterialTakeoffAnalysisPort } from '@building-in-one/bio-plugin-struct-material-takeoff'
+import type { MaterialTakeoffAnalysisPort } from './material-core.ts'
 
 import { QUANTITY_TAKEOFF_TOOL_NAMES, quantityTakeoffTools } from './tools.ts'
 import type { QuantityTakeoffProjectWriteInput, QuantityTakeoffToolDeps } from './tools.ts'

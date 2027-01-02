@@ -13,6 +13,7 @@
  */
 
 /** 注释对象族：四个 kind 共用 `an-` 前缀与计数器。 */
+import { t } from './i18n.js'
 export const GEO_ANNOTATION_KINDS = Object.freeze([
   'linear-dimension',
   'text',
@@ -22,10 +23,10 @@ export const GEO_ANNOTATION_KINDS = Object.freeze([
 
 /** 注释类型 → 中文名（列表/属性面板/状态栏共用）。 */
 export const GEO_ANNOTATION_LABELS = Object.freeze({
-  'linear-dimension': '线性尺寸',
-  text: '文字',
-  leader: '引线',
-  level: '标高',
+  get 'linear-dimension'() { return t('cad3d.dialog.linear-dimension') },
+  get text() { return t('cad3d.ribbon.group.annotate-text') },
+  get leader() { return t('cad3d.dialog.leader') },
+  get level() { return t('cad3d.dialog.elevation') },
 })
 
 /** 文档 kind 是否是注释对象。 */
@@ -53,9 +54,9 @@ export const GEO_MEASUREMENT_KINDS = Object.freeze(['distance', 'angle', 'area']
 
 /** 测量类型 → 中文名。 */
 export const GEO_MEASUREMENT_LABELS = Object.freeze({
-  distance: '距离',
-  angle: '角度',
-  area: '面积',
+  get distance() { return t('cad3d.command.annotate.measure-distance.title') },
+  get angle() { return t('cad3d.panel.angle') },
+  get area() { return t('cad3d.panel.area') },
 })
 
 function isRecord(value) {
@@ -385,11 +386,11 @@ export function annotationValueText(document, def) {
 
 /** 状态栏一句话：`线性尺寸 · 3.00 m`。 */
 export function annotationStatusText(document, def) {
-  const label = GEO_ANNOTATION_LABELS[def?.kind] ?? '标注'
+  const label = GEO_ANNOTATION_LABELS[def?.kind] ?? t('cad3d.controlpoints.annotation')
   const value = annotationValueText(document, def)
   if (def?.kind === 'text' || def?.kind === 'leader') {
     const clipped = value.length > 24 ? `${value.slice(0, 24)}…` : value
-    return `${label} · ${clipped === '' ? '（空文字）' : clipped}`
+    return `${label} · ${clipped === '' ? t('cad3d.controlpoints.empty-text') : clipped}`
   }
   return `${label} · ${value}`
 }
@@ -452,37 +453,37 @@ export function formatMeasurement(kind, value) {
  *   | {ok:false, message:string}}
  */
 export function measurementFromPointRefs(document, kind, ids) {
-  const label = GEO_MEASUREMENT_LABELS[kind] ?? '测量'
+  const label = GEO_MEASUREMENT_LABELS[kind] ?? t('cad3d.ribbon.group.annotate-measure')
   if (!Array.isArray(ids) || ids.length === 0) {
-    return { ok: false, message: `${label}需要先点选点对象。` }
+    return { ok: false, message: t('cad3d.controlpoints.p0-requires-picking-point-objects-first', { p0: label }) }
   }
   const points = []
   for (const id of ids) {
     const point = resolveAnnotationPoint(document, id)
     if (point === undefined) {
-      return { ok: false, message: `点 ${id} 不存在或已被删除，无法${label}。` }
+      return { ok: false, message: t('cad3d.controlpoints.point-p0-does-not-exist-or-has-been-deleted', { p0: id, p1: label }) }
     }
     points.push(point)
   }
   if (kind === 'distance') {
-    if (points.length < 2) return { ok: false, message: '距离测量需要 2 个点。' }
+    if (points.length < 2) return { ok: false, message: t('cad3d.controlpoints.distance-measurement-requires-2-points') }
     const value = measurePointDistance(points[0], points[1])
-    return { ok: true, kind, value, unit: 'm', text: `距离 ${formatMeasurement(kind, value)}`, points }
+    return { ok: true, kind, value, unit: 'm', text: t('cad3d.controlpoints.distance-p0', { p0: formatMeasurement(kind, value) }), points }
   }
   if (kind === 'angle') {
-    if (points.length < 3) return { ok: false, message: '角度测量需要 3 个点（第二点为顶点）。' }
+    if (points.length < 3) return { ok: false, message: t('cad3d.controlpoints.angle-measurement-requires-3-points-the-second') }
     const value = measurePointAngle(points[0], points[1], points[2])
     if (value === undefined) {
-      return { ok: false, message: '角度测量失败：存在重合点，请换三个不重合的点。' }
+      return { ok: false, message: t('cad3d.controlpoints.angle-measurement-failed-coincident-points') }
     }
-    return { ok: true, kind, value, unit: '°', text: `角度 ${formatMeasurement(kind, value)}`, points }
+    return { ok: true, kind, value, unit: '°', text: t('cad3d.controlpoints.angle-p0', { p0: formatMeasurement(kind, value) }), points }
   }
   if (kind === 'area') {
-    if (points.length < 3) return { ok: false, message: '面积测量至少需要 3 个点。' }
+    if (points.length < 3) return { ok: false, message: t('cad3d.controlpoints.area-measurement-requires-at-least-3-points') }
     const value = measurePolygonArea(points)
-    return { ok: true, kind, value, unit: 'm²', text: `面积 ${formatMeasurement(kind, value)}`, points }
+    return { ok: true, kind, value, unit: 'm²', text: t('cad3d.controlpoints.area-p0', { p0: formatMeasurement(kind, value) }), points }
   }
-  return { ok: false, message: `未知的测量类型：${String(kind)}。` }
+  return { ok: false, message: t('cad3d.controlpoints.unknown-measurement-type-p0', { p0: String(kind) }) }
 }
 
 /**

@@ -52,6 +52,7 @@
  * 本模块不做这件悄悄改图层的事。README「已知限制」已写明。
  */
 
+import { t } from './i18n.js'
 import {
   SITE_STRING_KEYS,
   boundaryPolygonFromDocument,
@@ -133,7 +134,7 @@ function setbackRulesForDocument(rules, resolved) {
  */
 export function createSiteSession({ fetch, notify }) {
   if (typeof fetch !== 'function') {
-    throw new TypeError('createSiteSession 需要注入 fetch 函数')
+    throw new TypeError(t("site.createsitesession-needs-an-injected-fetch"))
   }
   const notifyFn = typeof notify === 'function' ? notify : null
 
@@ -184,11 +185,11 @@ export function createSiteSession({ fetch, notify }) {
     try {
       response = await fetch(STATE_URL, { method: 'GET' })
     } catch (error) {
-      return failure(`读取文档失败（GET ${STATE_URL}）：${errorMessage(error)}`)
+      return failure(t("site.failed-to-read-the-document-get-0-1", { 0: STATE_URL, 1: errorMessage(error) }))
     }
     if (responseFailed(response)) {
       return failure(
-        `读取文档失败（GET ${STATE_URL}）：HTTP ${String(statusOf(response) ?? 'unknown')}`,
+        t("site.failed-to-read-the-document-get-0-http-1", { 0: STATE_URL, 1: String(statusOf(response) ?? 'unknown') }),
         statusOf(response),
       )
     }
@@ -196,13 +197,13 @@ export function createSiteSession({ fetch, notify }) {
     try {
       body = await response.json()
     } catch (error) {
-      return failure(`读取文档失败（GET ${STATE_URL}）：响应不是合法 JSON（${errorMessage(error)}）`)
+      return failure(t("site.failed-to-read-the-document-get-0-response-is", { 0: STATE_URL, 1: errorMessage(error) }))
     }
     if (!isRecord(body) || body.ok !== true) {
-      return failure(`读取文档失败（GET ${STATE_URL}）：服务端没有返回 ok:true`)
+      return failure(t("site.failed-to-read-the-document-get-0-the-server", { 0: STATE_URL }))
     }
     if (!isRecord(body.document)) {
-      return failure(`读取文档失败（GET ${STATE_URL}）：响应缺少 document`)
+      return failure(t("site.failed-to-read-the-document-get-0-the-response", { 0: STATE_URL }))
     }
     return { ok: true, document: body.document }
   }
@@ -217,11 +218,11 @@ export function createSiteSession({ fetch, notify }) {
         body: JSON.stringify(body),
       })
     } catch (error) {
-      return failure(`写入失败（POST ${path}）：${errorMessage(error)}`)
+      return failure(t("site.write-failed-post-0-1", { 0: path, 1: errorMessage(error) }))
     }
     if (responseFailed(response)) {
       return failure(
-        `写入失败（POST ${path}）：HTTP ${String(statusOf(response) ?? 'unknown')}`,
+        t("site.write-failed-post-0-http-1", { 0: path, 1: String(statusOf(response) ?? 'unknown') }),
         statusOf(response),
       )
     }
@@ -238,7 +239,7 @@ export function createSiteSession({ fetch, notify }) {
       const message =
         error !== undefined && typeof error.message === 'string'
           ? error.message
-          : `写入失败（POST ${path}）：服务端返回 ok:false`
+          : t("site.write-failed-post-0-the-server-returned-ok-false", { 0: path })
       return failure(message, statusOf(response))
     }
     return { ok: true, body: reply }
@@ -258,7 +259,7 @@ export function createSiteSession({ fetch, notify }) {
   async function writeContextInternal(context) {
     const normalized = normalizeSiteContext(context)
     if (!normalized.ok) {
-      const message = `siteContext 不合法：${normalized.errors.join('；')}`
+      const message = t("site.invalid-sitecontext-0", { 0: normalized.errors.join('；') })
       report(message)
       return failure(message)
     }
@@ -336,7 +337,7 @@ export function createSiteSession({ fetch, notify }) {
      */
     async writeContextPatch(patch) {
       if (patch === null || typeof patch !== 'object') {
-        return failure('writeContextPatch 需要对象补丁')
+        return failure(t("site.writecontextpatch-needs-an-object-patch"))
       }
       const document = await fetchDocument()
       if (!document.ok) {
@@ -346,7 +347,7 @@ export function createSiteSession({ fetch, notify }) {
       const parsed = siteContextFromDocument(document.document)
       if (!parsed.ok) {
         const message =
-          `文档还没有可用的场地上下文（${parsed.reason}）；请先写入经纬度与真北`
+          t("site.the-document-has-no-usable-site-context-0-write", { 0: parsed.reason })
         report(message)
         return failure(message)
       }
@@ -368,7 +369,7 @@ export function createSiteSession({ fetch, notify }) {
      */
     async bindBoundary(objectId) {
       if (typeof objectId !== 'string' || objectId.trim() === '') {
-        return failure('objectId 必须是非空字符串')
+        return failure(t("site.objectid-must-be-a-non-empty-string"))
       }
       const document = await fetchDocument()
       if (!document.ok) {
@@ -377,7 +378,7 @@ export function createSiteSession({ fetch, notify }) {
       }
       const polygon = boundaryPolygonFromDocument(document.document, objectId)
       if (!polygon.ok) {
-        const message = `绑定红线失败：${polygon.reason}`
+        const message = t("site.failed-to-bind-the-boundary-0", { 0: polygon.reason })
         report(message)
         return failure(message)
       }
@@ -386,7 +387,7 @@ export function createSiteSession({ fetch, notify }) {
         : {}
       const parsed = parseSiteContext(userStrings[SITE_STRING_KEYS.context])
       if (!parsed.ok) {
-        const message = `绑定红线失败：文档还没有可用的场地上下文（${parsed.reason}）；请先写入经纬度与真北`
+        const message = t("site.failed-to-bind-the-boundary-the-document-has-no", { 0: parsed.reason })
         report(message)
         return failure(message)
       }
@@ -394,7 +395,7 @@ export function createSiteSession({ fetch, notify }) {
         (candidate) => isRecord(candidate) && candidate.id === objectId,
       )
       if (!isRecord(object)) {
-        const message = `绑定红线失败：找不到对象 ${objectId}`
+        const message = t("site.failed-to-bind-the-boundary-object-0-was-not", { 0: objectId })
         report(message)
         return failure(message)
       }
@@ -460,7 +461,7 @@ export function createSiteSession({ fetch, notify }) {
     async generateSetback(options) {
       const objectId = options?.objectId
       if (typeof objectId !== 'string' || objectId.trim() === '') {
-        return failure('生成退界线需要先绑定用地红线（objectId 必须是非空字符串）')
+        return failure(t("site.bind-a-site-boundary-before-generating-a-2"))
       }
       const document = await fetchDocument()
       if (!document.ok) {
@@ -469,21 +470,21 @@ export function createSiteSession({ fetch, notify }) {
       }
       const polygon = boundaryPolygonFromDocument(document.document, objectId)
       if (!polygon.ok) {
-        const message = `生成退界线失败：${polygon.reason}`
+        const message = t("site.failed-to-generate-the-setback-line-0", { 0: polygon.reason })
         report(message)
         return failure(message)
       }
       const userStrings = isRecord(document.document.userStrings) ? document.document.userStrings : {}
       const parsed = parseSiteContext(userStrings[SITE_STRING_KEYS.context])
       if (!parsed.ok) {
-        const message = `生成退界线失败：文档还没有可用的场地上下文（${parsed.reason}）；请先写入经纬度与真北`
+        const message = t("site.failed-to-generate-the-setback-line-the", { 0: parsed.reason })
         report(message)
         return failure(message)
       }
 
       const offset = offsetPolygon2d(polygon.points, options.rules ?? {})
       if (!offset.ok) {
-        const message = `退距生成失败：${offset.reason}`
+        const message = t("site.failed-to-generate-the-setback-0", { 0: offset.reason })
         report(message)
         return failure(message)
       }
@@ -492,7 +493,7 @@ export function createSiteSession({ fetch, notify }) {
         (candidate) => isRecord(candidate) && candidate.id === objectId,
       )
       if (!isRecord(object)) {
-        const message = `生成退界线失败：找不到对象 ${objectId}`
+        const message = t("site.failed-to-generate-the-setback-line-object-0", { 0: objectId })
         report(message)
         return failure(message)
       }
@@ -535,7 +536,7 @@ export function createSiteSession({ fetch, notify }) {
         }
         const id = isRecord(created.body) && typeof created.body.id === 'string' ? created.body.id : null
         if (id === null) {
-          const message = '生成退界线失败：创建接口没有返回对象 id'
+          const message = t("site.failed-to-generate-the-setback-line-the-create")
           report(message)
           return failure(message)
         }
@@ -589,7 +590,7 @@ export function createSiteSession({ fetch, notify }) {
     /** 订阅本会话写操作后的快照；返回退订。 */
     subscribe(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('session.subscribe(listener) 需要函数')
+        throw new TypeError(t("site.session-subscribe-listener-needs-a-function"))
       }
       listeners.add(listener)
       return () => {

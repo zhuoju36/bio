@@ -65,7 +65,7 @@ export function rigidLinkAnchors(document) {
     anchors.push({
       key: String(node.id),
       id: node.id,
-      label: `节点 #${String(node.id)}`,
+      label: t('workbench.auto.f990b42c32', { p0: String(node.id) }),
       point: [node.point[0], node.point[1], node.point[2]],
       kind,
     })
@@ -147,8 +147,8 @@ export function openRigidLinkDialog(api, options = {}) {
       : undefined)
   if (source === undefined || typeof source.saveRigidLink !== 'function') {
     api.notify?.(
-      '刚性连接：当前宿主没有提供写入口（缺 source.saveRigidLink）。' +
-        '请确认宿主已升级 /api/struct/rigid-links。',
+      t('workbench.auto.4cbd4d998a') +
+        t('workbench.auto.62da9a3502'),
       'error',
     )
     return undefined
@@ -158,14 +158,14 @@ export function openRigidLinkDialog(api, options = {}) {
   try {
     document = source.document()
   } catch (error) {
-    api.notify?.(`刚性连接窗口打不开：${messageOf(error)}`, 'error')
+    api.notify?.(t('workbench.auto.6fe6b556db', { p0: messageOf(error) }), 'error')
     return undefined
   }
   const anchors = rigidLinkAnchors(document)
   if (anchors.length < 2) {
     api.notify?.(
-      '文档里可作刚性连接端点的锚点不足 2 个：请先建构件 / 体块（或 Link），' +
-        '刚性连接的两端必须落在已有节点上。',
+      t('workbench.auto.f7daa3df82') +
+        t('workbench.auto.32226437c7'),
       'error',
     )
     return undefined
@@ -196,17 +196,17 @@ export function openRigidLinkDialog(api, options = {}) {
 
   const handle = openWorkbenchDialog(api, {
     id: RIGID_LINK_DIALOG_ID,
-    title: editing ? `编辑刚性连接 #${String(link?.id ?? '?')}` : '新建刚性连接',
+    title: editing ? t('workbench.auto.01cc022859', { p0: String(link?.id ?? '?') }) : t('workbench.auto.723f312783'),
     ...DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
       // P155：确认统一走平台消息对话框（api.ui.confirm）；异步守卫由平台等待。
       const confirm = resolveConfirm(api, options.confirm)
       if (confirm === undefined) return true
-      return confirm('刚性连接还没有保存，确定关闭？', {
-        title: '未保存的刚性连接',
-        detail: '关闭会丢弃这次编辑；已经保存的连接不受影响。',
-        confirmLabel: '放弃编辑',
+      return confirm(t('workbench.auto.b91824502c'), {
+        title: t('workbench.auto.89815dec0d'),
+        detail: t('workbench.auto.d57c42ec45'),
+        confirmLabel: t('workbench.auto.42b87380f4'),
         tone: 'danger',
       })
     },
@@ -312,7 +312,7 @@ export function openRigidLinkDialog(api, options = {}) {
     } else if (draft.master === draft.slave) {
       list.push({
         field: 'rigid-link-endpoints',
-        message: `两端选的是同一个节点：自连接 u = u 无作用。共用节点本来就是刚接，不需要再建刚性连接。`,
+        message: t('workbench.auto.71d0eaf8bd'),
       })
     }
     const { explicit, touchesSolid } = effectiveMask()
@@ -320,8 +320,8 @@ export function openRigidLinkDialog(api, options = {}) {
       list.push({
         field: 'rigid-link-dofs',
         message:
-          '有一端是体块，却显式绑定了转动自由度：实体没有转动刚度，这**不会传递弯矩**，仍等价于铰接。' +
-          '请改成「只平动 3」或「自动」。',
+          t('workbench.auto.2e16bd7d97') +
+          t('workbench.auto.eb6d5d3e4d'),
       })
     }
     return list
@@ -334,15 +334,17 @@ export function openRigidLinkDialog(api, options = {}) {
     errorLine.update(first?.message ?? '', 'error')
     const { mask, touchesSolid } = effectiveMask()
     solidNote.hidden = !touchesSolid
+    const maskLabel = t('workbench.rigid-link.effective-mask', {
+      mask: String(mask),
+      labels: rigidLinkDofLabels(mask).join('/') || t('workbench.rigid-link.mask-none'),
+    })
     solidNote.textContent = touchesSolid
-      ? `当前有效掩码 ${String(mask)}（${rigidLinkDofLabels(mask).join('/') || '无'}）：` +
-        '实体-框架的刚性连接**只能约束平动**，不产生弯矩传递（实体无转动刚度）。' +
-        '设计假定是刚接时，弯矩需要多点运动学 MPC（θ = (u_a − u_b)/h）。'
-      : `当前有效掩码 ${String(mask)}（${rigidLinkDofLabels(mask).join('/') || '无'}）：框架-框架的 6 自由度刚接。`
+      ? maskLabel + t('workbench.auto.69489629a1') + t('workbench.auto.f96560baa6')
+      : maskLabel + t('workbench.rigid-link.frame-frame-rigid')
     const enabled = !saving && list.length === 0
     saveButton.setDisabled(!enabled)
     saveButton.setLabel(saving ? t('workbench.dialog.submitting') : t('dialog.ok'))
-    statusLine.textContent = dirty ? '未保存' : ''
+    statusLine.textContent = dirty ? t('workbench.auto.9326c33ca7') : ''
   }
 
   nameInput.native.addEventListener('input', () => {
@@ -403,7 +405,7 @@ export function openRigidLinkDialog(api, options = {}) {
       const message =
         result?.error?.message ??
         (Array.isArray(result?.issues) && result.issues[0]?.message) ??
-        '保存失败，但服务端没有给出原因。'
+        t('workbench.auto.2884b41fca')
       errorLine.element.hidden = false
       errorLine.update(message, 'error')
       refresh()
@@ -419,7 +421,7 @@ export function openRigidLinkDialog(api, options = {}) {
         // 刷新失败不掩盖保存成功；SSE 会再刷新一次。
       }
     }
-    api.setStatus?.('刚性连接已保存')
+    api.setStatus?.(t('workbench.auto.df11335a48'))
     if (closeAfter) handle.close()
     return true
   }

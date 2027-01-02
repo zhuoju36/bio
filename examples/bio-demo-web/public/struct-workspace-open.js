@@ -75,7 +75,7 @@ import { registerCatalog, t } from '@building-in-one/bio-i18n'
  * 求解状态栏词条（B-07）。注册在应用自己的 catalog 下，而不是往平台包塞词条：
  * 这三态是 demo 状态栏的展示口径。
  */
-const WORKSPACE_STATUS_MESSAGES = {
+export const WORKSPACE_STATUS_MESSAGES = {
   'zh-CN': {
     'status.solvedLatest': '已求解（结果最新，耗时 {ms} ms）',
     'status.partialWith': '部分完成（{details}）',
@@ -83,6 +83,30 @@ const WORKSPACE_STATUS_MESSAGES = {
     'status.partialFailed': '失败 {count} 个工况',
     'status.partialNotRun': '未解 {count} 个工况',
     'status.partialSkippedCombinations': '缺 {count} 个组合',
+    'workspace.state-not-object': '{url} 的响应不是 JSON 对象',
+    'workspace.missing-project-document':
+      '{url} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，宿主无法把完整 ProjectDocument 交给结构工作台。',
+    'workspace.id-empty': '工作区 id 为空',
+    'workspace.no-fetch-read': '当前环境没有 fetch，无法读取工作区',
+    'workspace.no-fetch-open': '当前环境没有 fetch，无法打开文档',
+    'workspace.no-source': '宿主没有提供结构工作台数据源',
+    'workspace.status.no-document': '结构工作台：未打开文档（{error}）',
+    'workspace.issue-more': '另有 {count} 条',
+    'workspace.issue-separator': '；',
+    'workspace.open-bad-response':
+      '打开响应缺少 ok:true（{url} 的形状与契约不一致）',
+    'workspace.opening': '结构工作台：正在打开 {workspaceId}…',
+    'workspace.read-failed': '读取工作区 {workspaceId} 的完整文档失败：{message}',
+    'workspace.open-failed': '结构工作台打不开文档：{error}{details}',
+    'workspace.snapshot-load-failed': '读取结构工作台快照失败：{message}',
+    'workspace.banner.open-failed': '结构工作台：文档打不开（{error}）{details}',
+    'workspace.banner.read-failed': '结构工作台：{message}',
+    'workspace.edit-only-notify':
+      '文档已打开，但只能编辑：存在会阻止分析的问题（{count} 条），求解/验算已禁用。',
+    'workspace.edit-only-banner':
+      '只能编辑：文档存在会阻止分析的问题，求解/验算已禁用。{details}',
+    'workspace.id-invalid': '宿主没有给出有效的工作区 id，无法打开结构工作台文档。',
+    'workspace.open-flow-failed': '打开工作区 {workspaceId} 失败：{message}',
   },
   'en-US': {
     'status.solvedLatest': 'Solved (up to date, {ms} ms)',
@@ -91,6 +115,34 @@ const WORKSPACE_STATUS_MESSAGES = {
     'status.partialFailed': '{count} failed case(s)',
     'status.partialNotRun': '{count} not run',
     'status.partialSkippedCombinations': '{count} missing combination(s)',
+    'workspace.state-not-object': 'The response from {url} is not a JSON object',
+    'workspace.missing-project-document':
+      'The response from {url} has no projectDocument field: the summary (formatVersion/name/guid) cannot be opened as a document, so the host cannot pass a complete ProjectDocument to the struct workbench.',
+    'workspace.id-empty': 'Workspace id is empty',
+    'workspace.no-fetch-read': 'This environment has no fetch; the workspace cannot be read',
+    'workspace.no-fetch-open': 'This environment has no fetch; the document cannot be opened',
+    'workspace.no-source': 'The host provided no struct workbench data source',
+    'workspace.status.no-document': 'Struct workbench: no document open ({error})',
+    'workspace.issue-more': '{count} more',
+    'workspace.issue-separator': '; ',
+    'workspace.open-bad-response':
+      'The open response lacks ok:true ({url} does not match the contract)',
+    'workspace.opening': 'Struct workbench: opening {workspaceId}…',
+    'workspace.read-failed':
+      'Failed to read the full document of workspace {workspaceId}: {message}',
+    'workspace.open-failed': 'Struct workbench cannot open the document: {error}{details}',
+    'workspace.snapshot-load-failed':
+      'Failed to read the struct workbench snapshot: {message}',
+    'workspace.banner.open-failed':
+      'Struct workbench: document cannot be opened ({error}){details}',
+    'workspace.banner.read-failed': 'Struct workbench: {message}',
+    'workspace.edit-only-notify':
+      'The document opened but is edit-only: {count} issue(s) block analysis, so solving and checks are disabled.',
+    'workspace.edit-only-banner':
+      'Edit only: the document has issues that block analysis; solving and checks are disabled.{details}',
+    'workspace.id-invalid':
+      'The host provided no valid workspace id; the struct workbench document cannot be opened.',
+    'workspace.open-flow-failed': 'Failed to open workspace {workspaceId}: {message}',
   },
 }
 
@@ -270,15 +322,13 @@ export function shouldAutoOpen({ urlWorkspace = null, storedId = null, profile =
  */
 export function projectDocumentOfState(payload, stateUrl = WORKBENCH_OPEN.state) {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { error: `${stateUrl} 的响应不是 JSON 对象` }
+    return { error: t('workspace.state-not-object', { url: stateUrl }) }
   }
   const record = /** @type {Record<string, unknown>} */ (payload)
   const document = record.projectDocument
   if (document === undefined || document === null) {
     return {
-      error:
-        `${stateUrl} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，` +
-        '宿主无法把完整 ProjectDocument 交给结构工作台。',
+      error: t('workspace.missing-project-document', { url: stateUrl }),
     }
   }
   return typeof record.origin === 'string' ? { document, origin: record.origin } : { document }
@@ -300,10 +350,10 @@ export function projectDocumentOfState(payload, stateUrl = WORKBENCH_OPEN.state)
  */
 export async function probeWorkspaceDocument({ workspaceId, fetch: fetchImpl, stateUrl } = {}) {
   const id = nonEmptyString(workspaceId)
-  if (id === null) return { ok: false, reason: '工作区 id 为空' }
+  if (id === null) return { ok: false, reason: t('workspace.id-empty') }
   const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
   if (typeof doFetch !== 'function') {
-    return { ok: false, reason: '当前环境没有 fetch，无法读取工作区' }
+    return { ok: false, reason: t('workspace.no-fetch-read') }
   }
   const url = typeof stateUrl === 'string' ? stateUrl : WORKBENCH_OPEN.state
   try {
@@ -448,8 +498,8 @@ export function summarizeIssues(issues, limit = 3) {
   if (lines.length === 0) return ''
   const shown = lines.slice(0, limit)
   const rest = lines.length - shown.length
-  if (rest > 0) shown.push(`另有 ${rest} 条`)
-  return shown.join('；')
+  if (rest > 0) shown.push(t('workspace.issue-more', { count: rest }))
+  return shown.join(t('workspace.issue-separator'))
 }
 
 /**
@@ -479,7 +529,7 @@ export function readWorkbenchState(source) {
     analysisBlocked: true,
   }
   if (source === null || source === undefined) {
-    reading.documentError = '宿主没有提供结构工作台数据源'
+    reading.documentError = t('workspace.no-source')
     return reading
   }
   try {
@@ -579,7 +629,7 @@ function solveStatusText(run) {
  */
 export function describeWorkbenchStatus(reading) {
   if (typeof reading.documentError === 'string' && reading.documentError.length > 0) {
-    return `结构工作台：未打开文档（${reading.documentError}）`
+    return t('workspace.status.no-document', { error: reading.documentError })
   }
   const fingerprint =
     reading.fingerprint !== undefined
@@ -617,7 +667,16 @@ export function selectStatusText(pluginStatus, workbenchStatus) {
   const plugin = typeof pluginStatus === 'string' ? pluginStatus.trim() : ''
   const workbench = typeof workbenchStatus === 'string' ? workbenchStatus.trim() : ''
   // "正在…"是过程反馈：压过工作台状态，否则求解期间界面显示上一次的结论。
-  if (plugin.startsWith('正在')) return plugin
+  // 插件状态随 locale 生成，英文的进行时开场也要识别，否则英文界面在求解
+  // 期间会一直显示上一次的结论。
+  if (
+    plugin.startsWith('正在') ||
+    /^(?:Solving|Loading|Saving|Opening|Reading|Importing|Exporting|Running|Computing|Generating|Preparing|Building|Checking|Applying|Deleting|Renaming|Starting|Switching)\b/u.test(
+      plugin,
+    )
+  ) {
+    return plugin
+  }
   return workbench !== '' ? workbench : plugin
 }
 
@@ -676,7 +735,7 @@ export function createWorkspaceOpener(options) {
    * 预取失败 / 形状不可消费时回落到正常请求，错误口径与原来一致。
    */
   async function readProjectDocument(workspaceId) {
-    if (typeof fetchImpl !== 'function') return { error: '当前环境没有 fetch，无法读取工作区' }
+    if (typeof fetchImpl !== 'function') return { error: t('workspace.no-fetch-read') }
     let prefetched = null
     try {
       prefetched = prefetchedState(workspaceId)
@@ -715,7 +774,9 @@ export function createWorkspaceOpener(options) {
    * POST 打开；返回 `{ opened, issues }` 或 `{ error, issues }`（不抛）。
    */
   async function postOpen(body) {
-    if (typeof fetchImpl !== 'function') return { error: '当前环境没有 fetch，无法打开文档', issues: [] }
+    if (typeof fetchImpl !== 'function') {
+      return { error: t('workspace.no-fetch-open'), issues: [] }
+    }
     try {
       const response = await fetchImpl(openUrl, {
         method: 'POST',
@@ -737,7 +798,7 @@ export function createWorkspaceOpener(options) {
         if (record.ok !== true) {
           // 200 但 ok !== true：不把"形状不认识"当成功——打开与否是决策，不能猜。
           return {
-            error: `打开响应缺少 ok:true（${openUrl} 的形状与契约不一致）`,
+            error: t('workspace.open-bad-response', { url: openUrl }),
             issues: decisionIssues,
           }
         }
@@ -799,13 +860,13 @@ export function createWorkspaceOpener(options) {
       }
     }
     showBanner(null)
-    setStatus(`结构工作台：正在打开 ${workspaceId}…`)
+    setStatus(t('workspace.opening', { workspaceId }))
 
     // ① 完整文档
     const read = await readProjectDocument(workspaceId)
     const readError = read.error ?? null
     if (readError !== null) {
-      notify(`读取工作区 ${workspaceId} 的完整文档失败：${readError}`, 'error')
+      notify(t('workspace.read-failed', { workspaceId, message: readError }), 'error')
     }
 
     // ② 交给工作台打开（拿不到正文就跳过：不拿摘要去撞一次注定 400 的请求）
@@ -829,7 +890,11 @@ export function createWorkspaceOpener(options) {
     if (openError !== null) {
       const details = summarizeIssues(issues)
       notify(
-        `结构工作台打不开文档：${openError}${details === '' ? '' : `；${details}`}`,
+        t('workspace.open-failed', {
+          error: openError,
+          details:
+            details === '' ? '' : t('workspace.issue-separator') + details,
+        }),
         'error',
       )
     }
@@ -851,7 +916,7 @@ export function createWorkspaceOpener(options) {
       try {
         await source.reload()
       } catch (error) {
-        notify(`读取结构工作台快照失败：${messageOf(error)}`, 'error')
+        notify(t('workspace.snapshot-load-failed', { message: messageOf(error) }), 'error')
       }
     }
 
@@ -864,18 +929,23 @@ export function createWorkspaceOpener(options) {
     if (openError !== null) {
       const details = summarizeIssues(issues)
       showBanner(
-        `结构工作台：文档打不开（${openError}）${details === '' ? '' : ` · ${details}`}`,
+        t('workspace.banner.open-failed', {
+          error: openError,
+          details: details === '' ? '' : ` · ${details}`,
+        }),
       )
     } else if (readError !== null) {
-      showBanner(`结构工作台：${readError}`)
+      showBanner(t('workspace.banner.read-failed', { message: readError }))
     } else if (blocked) {
       const details = summarizeIssues(issues)
       notify(
-        `文档已打开，但只能编辑：存在会阻止分析的问题（${issues.length} 条），求解/验算已禁用。`,
+        t('workspace.edit-only-notify', { count: issues.length }),
         'error',
       )
       showBanner(
-        `只能编辑：文档存在会阻止分析的问题，求解/验算已禁用。${details === '' ? '' : ` · ${details}`}`,
+        t('workspace.edit-only-banner', {
+          details: details === '' ? '' : ` · ${details}`,
+        }),
       )
     } else {
       showBanner(null)
@@ -913,11 +983,11 @@ export function createWorkspaceOpener(options) {
         opened: false,
         analysisBlocked: true,
         issues: [],
-        readError: '工作区 id 为空',
+        readError: t('workspace.id-empty'),
         openError: null,
         status: reportStatus(),
       }
-      notify('宿主没有给出有效的工作区 id，无法打开结构工作台文档。', 'error')
+      notify(t('workspace.id-invalid'), 'error')
       return Promise.resolve(failure)
     }
     const existing = inFlight.get(workspaceId)
@@ -934,7 +1004,10 @@ export function createWorkspaceOpener(options) {
       .catch((error) => {
         // perform 契约上不抛；真抛了也不能让"切换工作区的闸门"永远挂着。
         console.error('[bio-demo] 打开工作区流程异常', error)
-        notify(`打开工作区 ${workspaceId} 失败：${messageOf(error)}`, 'error')
+        notify(
+          t('workspace.open-flow-failed', { workspaceId, message: messageOf(error) }),
+          'error',
+        )
         return {
           workspaceId,
           documentLoaded: false,

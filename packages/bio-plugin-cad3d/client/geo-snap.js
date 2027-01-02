@@ -45,21 +45,22 @@ import {
   sampleCurveObject,
 } from './geo-model.js'
 import { curvePrimitive as curvePrimitiveOf } from './geo-curve-primitive.js'
+import { t } from './i18n.js'
 
 /** 捕捉类型 → 中文名（标记文字、验收脚本共用）。 */
 export const SNAP_TYPE_LABELS = Object.freeze({
-  endpoint: '端点',
-  intersection: '交点',
-  point: '点',
-  vertex: '顶点',
-  knot: '节点',
-  quadrant: '象限',
-  center: '中心',
-  midpoint: '中点',
-  perpendicular: '垂足',
-  tangent: '切点',
-  nearest: '最近点',
-  grid: '网格',
+  get endpoint() { return t('cad3d.model.endpoint') },
+  get intersection() { return t('cad3d.model.intersection') },
+  get point() { return t('cad3d.command.geo.point.title') },
+  get vertex() { return t('cad3d.panel.vertex') },
+  get knot() { return t('cad3d.panel.knots') },
+  get quadrant() { return t('cad3d.model.quadrant') },
+  get center() { return t('cad3d.panel.center-2') },
+  get midpoint() { return t('cad3d.model.midpoint') },
+  get perpendicular() { return t('cad3d.model.perpendicular') },
+  get tangent() { return t('cad3d.model.tangent') },
+  get nearest() { return t('cad3d.model.nearest') },
+  get grid() { return t('cad3d.ribbon.tab.mesh') },
 })
 
 /** 几何捕捉类型（不含网格；顺序即设置对话框的展示顺序）。 */
@@ -582,13 +583,13 @@ export function createSnapSettings(initial = {}) {
       /** 状态栏字样：开/关/单次 + 当前半径。 */
       text: enabled
         ? oneShot
-          ? `捕捉：开（单次，半径 ${radiusPx} px）`
-          : `捕捉：开（半径 ${radiusPx} px）`
-        : '捕捉：关',
+          ? t('cad3d.model.snap-on-one-shot-radius-p0-px', { p0: radiusPx })
+          : t('cad3d.model.snap-on-radius-p0-px', { p0: radiusPx })
+        : t('cad3d.model.snap-off'),
       /** 命令提示里的完整说明：类型 + 网格间距 + 半径。 */
       detail: enabled
-        ? `捕捉：开（${activeLabels.join('/')}${gridEnabled ? `，网格 ${gridSize} m` : ''}，半径 ${radiusPx} px${oneShot ? '，单次' : ''}）`
-        : '捕捉：关',
+        ? t('cad3d.model.snap-on-p0-p1-radius-p2-px-p3', { p0: activeLabels.join('/'), p1: gridEnabled ? t('cad3d.model.grid-p0-m', { p0: gridSize }) : '', p2: radiusPx, p3: oneShot ? t('cad3d.model.one-shot') : '' })
+        : t('cad3d.model.snap-off'),
     }
   }
 

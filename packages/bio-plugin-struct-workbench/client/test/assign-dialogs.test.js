@@ -17,7 +17,6 @@ import { test } from 'node:test'
 import {
   ASSIGN_DIALOG_IDS,
   openFrameTaperAssignDialog,
-  openLinkStiffnessAssignDialog,
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
@@ -30,9 +29,9 @@ import {
   openSurfaceSectionAssignDialog,
   openSurfaceThicknessAssignDialog,
   orientationUpdates,
-  parseStiffnessInputs,
   releasesOfState,
 } from '../assign-dialogs.js'
+import * as assignDialogs from '../assign-dialogs.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -161,21 +160,6 @@ function supportDocument(support = undefined) {
 /** 带支座的结点列表（命令的目标身份是 joint）。 */
 function supportedJoints(document) {
   return document.joints.filter((joint) => joint.support !== undefined)
-}
-
-function linkDocument() {
-  const document = sampleDocument()
-  document.links = [
-    {
-      id: 12,
-      positions: [
-        [6, 0, 4],
-        [6, 0, 3.999],
-      ],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
-    },
-  ]
-  return document
 }
 
 function findAction(root, action) {
@@ -776,22 +760,16 @@ test('支座对话框：固定会撞上已有弹簧 → 拒绝并指向「节点
   assert.match(byClass(root, 'assign-dialog-error').textContent, /UZ/)
 })
 
-test('连接刚度对话框：改 k3 → patch {stiffness} 写连接', async () => {
-  const document = linkDocument()
-  const { fetch, requests } = createFetch()
-  const { api, host } = createApi(createStubDocument())
-  const view = viewOf(document, { fetchBox: { fetch } })
-  const dialog = openLinkStiffnessAssignDialog(api, { view, link: document.links[0] })
-  byClass(host.last().handle.root, 'assign-link-k3').value = '2000000'
-  await confirmDialog(host)
-  await dialog
-  assert.equal(requests[0].url, '/api/struct/links')
-  assert.deepEqual(requests[0].body, {
-    action: 'update',
-    id: 12,
-    patch: { stiffness: [0, 0, 2000000, 0, 0, 0] },
-  })
-  assert.equal(parseStiffnessInputs(['0', '0', '0', '0', '0', '0']), undefined, '全 0 必须拒绝')
+test('v10：不再导出「指定连接刚度」对话框 / 提交函数（连接只引用属性库）', () => {
+  for (const name of [
+    'openLinkStiffnessAssignDialog',
+    'submitLinkStiffness',
+    'parseStiffnessInputs',
+    'LINK_ENDPOINT',
+  ]) {
+    assert.equal(name in assignDialogs, false, `${name} 应已移除`)
+  }
+  assert.equal(ASSIGN_DIALOG_IDS.linkStiffness, undefined)
 })
 
 /* ─────────────────────────── 失败 / 锁定 ─────────────────────────── */

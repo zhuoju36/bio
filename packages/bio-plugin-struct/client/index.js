@@ -121,7 +121,7 @@ export default {
     // profile 没有声明 viewport3d，避免能力标签悄悄消失。
     if (Array.isArray(api?.profile?.plugins) && !api.profile.plugins.includes('bio-plugin-viewport')) {
       const message =
-        '未装配三维视口薄插件（bio-plugin-viewport）：结构视口使用库直连回退，viewport3d 能力未声明。'
+        t('struct.auto.0841c7c506')
       console.warn(`[bio-plugin-struct] ${message}`)
       api.notify?.(message, 'warn')
     }
@@ -135,7 +135,7 @@ export default {
     api.shell?.ribbon?.setTabOrder?.('define', 12)
     api.shell?.ribbon?.setTabOrder?.('view', 15)
     // P357：定义页并入建模内容，专业内改名为「编辑」；平台默认标题不变。
-    api.shell?.ribbon?.setTabTitle?.('define', '编辑')
+    api.shell?.ribbon?.setTabTitle?.('define', t('struct.auto.d0f1ae0948'))
     const disposers = [
       api.registerPanel(viewportPanel),
       // 平衡校核不单独占右栏标签页：挂到工作台「结果」分区里。
@@ -513,12 +513,12 @@ export default {
     const loadDisplayCommands = createRibbonCommandRegistrar({
       api,
       commands: () => createLoadDisplayCommands({ store, report: toastResult, api }),
-      label: '「荷载 · 显示」',
+      label: t('struct.auto.b7465af4f0'),
     })
     const resultCommands = createRibbonCommandRegistrar({
       api,
       commands: () => createResultCommands({ store, report: toastResult, api }),
-      label: '「结果」',
+      label: t('struct.auto.6c0fb8f346'),
     })
     // 「结果 · 阶次 / 步」：统一「阶次 / 步」下拉（变形按钮在 `resultCommands`
     // 里）。选项按当前工况 `cases[name]` 的结果动态生成，数据依赖强，与静态视图
@@ -527,7 +527,7 @@ export default {
     const modeCommandRegistrar = createRibbonCommandRegistrar({
       api,
       commands: () => modeCommands.commands,
-      label: '「结果 · 阶次 / 步」',
+      label: t('struct.auto.22b0e9df80'),
     })
     // 「建模」页五条点画命令（框架 / 面 / 节点 / 连接）。标题现读视口绘制态：
     // 绘制中按钮的勾选槽显示 ✓；同 id 再次点击退出（见 model-commands.js）。
@@ -567,7 +567,7 @@ export default {
                 commandAvailable,
                 report: toastResult,
               }),
-            label: '「轴网」',
+            label: t('struct.auto.cf9e65b93d'),
           })
         : null
     /**
@@ -589,7 +589,7 @@ export default {
                 commandAvailable,
                 report: toastResult,
               }),
-            label: '「轴网 · 变换」',
+            label: t('struct.auto.c2c34decfb'),
           })
         : null
     /**
@@ -609,7 +609,7 @@ export default {
                 openManage: openReferenceManage,
                 report: toastResult,
               }),
-            label: '「参照」',
+            label: t('struct.auto.73ac2b9129'),
           })
         : null
     // 对象捕捉（2026-12-05 用户裁决）：不再占「建模」ribbon 页，改状态栏按钮 +
@@ -767,7 +767,7 @@ export default {
     )
 
     // 状态栏跟随数据
-    disposers.push(store.subscribe((state) => api.setStatus(state.status || '就绪')))
+    disposers.push(store.subscribe((state) => api.setStatus(state.status || t('struct.auto.4580f5ce58'))))
 
     // 工作区由本插件提供：应用不需要知道"门式刚架"是什么
     const requested = api.params.get('workspace')
@@ -781,7 +781,7 @@ export default {
 
     const offWorkspace = api.onWorkspaceChange((workspace) => {
       store.openWorkspace(workspace.id).catch((error) => {
-        api.notify(`打开工作区失败：${error.message}`, 'error')
+        api.notify(t('struct.auto.9bef1f02d8', { p0: error.message }), 'error')
       })
     })
     disposers.push(offWorkspace)
@@ -790,7 +790,7 @@ export default {
       .loadWorkspaces()
       .then((workspaces) => {
         if (workspaces.length === 0) {
-          api.notify('没有可用的工作区', 'error')
+          api.notify(t('struct.auto.d6df92b3e5'), 'error')
           return
         }
         api.setWorkspaces(workspaces)
@@ -808,7 +808,7 @@ export default {
           prefetched === null ? undefined : { geometry: prefetched },
         )
       })
-      .catch((error) => api.notify(`读取工作区失败：${error.message}`, 'error'))
+      .catch((error) => api.notify(t('struct.auto.fbaf942931', { p0: error.message }), 'error'))
 
     return () => {
       for (const dispose of disposers) dispose()

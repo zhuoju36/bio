@@ -31,6 +31,7 @@
  * 就是"变大/变小"的信息。
  */
 
+import { getLocale, t } from './i18n.js'
 import {
   DEFAULT_REFERENCE_FLOOR_HEIGHT,
   formatArea,
@@ -67,7 +68,8 @@ export const REPORT_FORMATS = Object.freeze([
 ])
 
 /** 导出文件里的免责声明（HTML 顶部与页脚、Markdown 末段都要有）。 */
-export const REPORT_DISCLAIMER = '计算摘要，不替代报建/审查。'
+export const REPORT_DISCLAIMER =
+  '计算摘要，不替代报建/审查。'
 
 /** 缺失值占位符：与面板一致用 em dash。 */
 const MISSING = '—'
@@ -86,11 +88,21 @@ export const REPORT_STATUS = Object.freeze({
 
 /** 达标状态中文（面板/报告共用）。 */
 export const REPORT_STATUS_TEXT = Object.freeze({
-  ok: '达标',
-  over: '超限',
-  unbound: '未绑定用地红线',
-  'not-set': '未设置限值',
-  incomplete: '基底不完整',
+  get ok() {
+    return t('metrics.compliant')
+  },
+  get over() {
+    return t('metrics.over-limit')
+  },
+  get unbound() {
+    return t('metrics.no-site-boundary-bound-2')
+  },
+  get 'not-set'() {
+    return t('metrics.no-limit-set')
+  },
+  get incomplete() {
+    return t('metrics.footprint-incomplete')
+  },
 })
 
 function isRecord(value) {
@@ -205,8 +217,8 @@ function requireView(input) {
   const view = normalizeMetricsInput(input)
   if (view === null) {
     throw new TypeError(
-      '指标报表输入必须是引擎结果（{ok:true, totals, site, byUseType}）或会话快照' +
-        '（{metrics:{totals, site, byUseType}}）；收到 ' +
+      t('metrics.metrics-report-input-must-be-an-engine-result') +
+        t('metrics.metrics-totals-site-byusetype-got') +
         JSON.stringify(input === null ? null : typeof input) +
         '。',
     )
@@ -239,7 +251,7 @@ function limitEntries(view) {
   }
 
   entries.push({
-    label: '容积率 FAR',
+    label: t('metrics.floor-area-ratio-far'),
     current: far,
     currentText: formatFar(far),
     limit: constraints.maxFar,
@@ -248,7 +260,7 @@ function limitEntries(view) {
     status: statusOf(view.site.farOverLimit, far, constraints.maxFar),
   })
   entries.push({
-    label: '建筑密度',
+    label: t('metrics.building-density'),
     current: density,
     currentText: formatPercent(density),
     limit: constraints.maxDensity,
@@ -257,7 +269,7 @@ function limitEntries(view) {
     status: statusOf(view.site.densityOverLimit, density, constraints.maxDensity),
   })
   entries.push({
-    label: '最高建筑高度',
+    label: t('metrics.tallest-building-height'),
     current: heightM,
     currentText: formatHeight(heightM),
     limit: constraints.maxHeightMm === null ? null : constraints.maxHeightMm / 1000,
@@ -283,25 +295,25 @@ export function describeCaliber(input) {
     floorAreaSource,
     floorAreaText:
       floorAreaSource === 'arch-mass'
-        ? 'arch-mass 逐层切片（getFloorAreas，方法 sliced）'
-        : 'AABB 估算回退（未切分楼层，方法 estimated）',
+        ? t('metrics.arch-mass-storey-slicing-getfloorareas-method')
+        : t('metrics.aabb-estimate-fallback-unsliced-storeys-method'),
     areaText: exact
       ? floorAreaSource === 'arch-mass'
-        ? '精确（arch-mass 逐层切片面积 + 正交并集）'
-        : '精确（逐层切分面积 + 正交并集）'
-      : '估算（AABB 包围盒 / 未切分楼层：height ÷ 参考层高 四舍五入取层数 × 基底面积）',
+        ? t('metrics.exact-arch-mass-storey-slice-areas-orthogonal')
+        : t('metrics.exact-storey-slice-areas-orthogonal-union')
+      : t('metrics.estimated-aabb-bounding-box-unsliced-storeys'),
     footprintText:
       footprintMethod === 'aabb-bbox'
-        ? 'AABB 包围盒估算（旋转/异形体块会被放大）'
-        : `基底并集 method: ${footprintMethod}`,
+        ? t('metrics.aabb-bounding-box-estimate-rotated-irregular')
+        : t('metrics.footprint-union-method-0', { 0: footprintMethod }),
     footprintMethod,
     netAreaText: netBound
-      ? '场地（site.context.v1 → siteBoundary.netArea）'
-      : '未绑定（没有 site.context.v1 的 siteBoundary.netArea）',
+      ? t('metrics.site-site-context-v1-siteboundary-netarea')
+      : t('metrics.not-bound-no-siteboundary-netarea-from-site'),
     netAreaSource: netBound ? 'site' : 'none',
     referenceFloorHeightText:
       view.referenceFloorHeight === null
-        ? `默认 ${DEFAULT_REFERENCE_FLOOR_HEIGHT} mm（引擎 DEFAULT_REFERENCE_FLOOR_HEIGHT）`
+        ? t('metrics.default-0-mm-engine-default-reference-floor', { 0: DEFAULT_REFERENCE_FLOOR_HEIGHT })
         : `${view.referenceFloorHeight} mm`,
   }
 }
@@ -367,7 +379,7 @@ export function comparisonRows(comparison) {
   const rows = [
     {
       key: 'far',
-      label: '容积率 FAR',
+      label: t('metrics.floor-area-ratio-far'),
       current: current?.far ?? null,
       previous: previous?.far ?? null,
       delta: comparison.farDelta ?? null,
@@ -376,7 +388,7 @@ export function comparisonRows(comparison) {
     },
     {
       key: 'density',
-      label: '建筑密度',
+      label: t('metrics.building-density'),
       current: current?.density ?? null,
       previous: previous?.density ?? null,
       delta: comparison.densityDelta ?? null,
@@ -385,7 +397,7 @@ export function comparisonRows(comparison) {
     },
     {
       key: 'grossArea',
-      label: '总建筑面积',
+      label: t('metrics.total-floor-area'),
       current: current?.grossArea ?? null,
       previous: previous?.grossArea ?? null,
       delta: comparison.grossAreaDelta ?? null,
@@ -394,7 +406,7 @@ export function comparisonRows(comparison) {
     },
     {
       key: 'countedArea',
-      label: '计容建筑面积',
+      label: t('metrics.counted-floor-area'),
       current: current?.countedArea ?? null,
       previous: previous?.countedArea ?? null,
       delta: comparison.countedAreaDelta ?? null,
@@ -403,7 +415,7 @@ export function comparisonRows(comparison) {
     },
     {
       key: 'maxHeightM',
-      label: '最高建筑高度',
+      label: t('metrics.tallest-building-height'),
       current: current?.maxHeightM ?? null,
       previous: previous?.maxHeightM ?? null,
       delta: comparison.maxHeightDelta ?? null,
@@ -413,7 +425,7 @@ export function comparisonRows(comparison) {
   ]
   rows.push({
     key: 'status',
-    label: '达标状态',
+    label: t('metrics.compliance-status'),
     current: current?.status ?? null,
     previous: previous?.status ?? null,
     delta: null,
@@ -488,9 +500,11 @@ function dateStamp(generatedAt) {
 export function buildReportFileName(options = {}) {
   const settings = isRecord(options) ? options : {}
   const format = formatOf(settings.format) ?? REPORT_FORMAT_MARKDOWN
-  const city = sanitizeFileNameSegment(nonEmptyString(settings.cityName) ?? '') || '未指定城市'
+  const city =
+    sanitizeFileNameSegment(nonEmptyString(settings.cityName) ?? '') ||
+    sanitizeFileNameSegment(t('metrics.unspecified-city'))
   const date = dateStamp(settings.generatedAt)
-  return `经济技术指标-${city}-${date}.${format.extension}`
+  return t('metrics.economic-technical-metrics-0-1-2', { 0: city, 1: date, 2: format.extension })
 }
 
 /** 格式描述对象；未知格式返回 null（调用方给可读原因）。 */
@@ -504,8 +518,8 @@ function metaOf(options) {
   const settings = isRecord(options) ? options : {}
   const meta = isRecord(settings.meta) ? settings.meta : {}
   return {
-    projectName: nonEmptyString(meta.projectName) ?? '未指定项目',
-    cityName: nonEmptyString(meta.cityName) ?? '未指定城市',
+    projectName: nonEmptyString(meta.projectName) ?? t('metrics.unspecified-project'),
+    cityName: nonEmptyString(meta.cityName) ?? t('metrics.unspecified-city'),
     generatedAt: nonEmptyString(meta.generatedAt) ?? new Date().toISOString(),
   }
 }
@@ -540,53 +554,53 @@ export function buildMetricsMarkdown(result, options = {}) {
   const comparison = isRecord(settings.comparison) ? settings.comparison : null
 
   const lines = []
-  lines.push('# 经济技术指标表')
+  lines.push(t('metrics.economic-and-technical-metrics'))
   lines.push('')
-  lines.push(`- 项目：${meta.projectName}`)
-  lines.push(`- 城市：${meta.cityName}`)
-  lines.push(`- 生成时间：${meta.generatedAt}`)
-  lines.push(`- 面积口径：${caliber.areaText}`)
-  lines.push(`- 基底口径：${caliber.footprintText}`)
-  lines.push(`- 净用地来源：${caliber.netAreaText}`)
-  lines.push(`- 参考层高：${caliber.referenceFloorHeightText}`)
-  lines.push('- 单位：输入 mm；面积 m²；高度 m；容积率与密度为比值（密度百分比 = 比值 × 100）')
+  lines.push(t('metrics.project-0', { 0: meta.projectName }))
+  lines.push(t('metrics.city-0', { 0: meta.cityName }))
+  lines.push(t('metrics.generated-0', { 0: meta.generatedAt }))
+  lines.push(t('metrics.area-basis-0-2', { 0: caliber.areaText }))
+  lines.push(t('metrics.footprint-basis-0', { 0: caliber.footprintText }))
+  lines.push(t('metrics.net-site-area-source-0-2', { 0: caliber.netAreaText }))
+  lines.push(t('metrics.reference-storey-height-0', { 0: caliber.referenceFloorHeightText }))
+  lines.push(t('metrics.units-input-mm-area-m-height-m-far-and-density-2'))
   lines.push('')
-  lines.push(`> ${REPORT_DISCLAIMER}`)
+  lines.push(`> ${t('metrics.calculation-summary-only-not-a-substitute-for')}`)
   lines.push('')
 
   /* 汇总 */
   const totals = view.totals
   const site = view.site
-  lines.push('## 汇总')
+  lines.push(t('metrics.summary-2'))
   lines.push('')
   lines.push(
     ...mdTable(
-      ['指标', '数值'],
+      [t('metrics.report.metric-header'), t('metrics.value')],
       [
-        ['总建筑面积', formatArea(totals.grossArea)],
-        ['计容建筑面积', formatArea(totals.countedArea)],
-        ['建筑基底面积', baseAreaText(view)],
-        ['建筑密度', formatPercent(site.density)],
-        ['容积率 FAR', formatFar(site.far)],
-        ['最高建筑高度', formatHeight(totals.maxHeightM)],
-        ['建筑数量', buildingCountText(totals.buildingCount)],
-        ['净用地面积', formatArea(site.netArea)],
+        [t('metrics.total-floor-area'), formatArea(totals.grossArea)],
+        [t('metrics.counted-floor-area'), formatArea(totals.countedArea)],
+        [t('metrics.building-footprint-area'), baseAreaText(view)],
+        [t('metrics.building-density'), formatPercent(site.density)],
+        [t('metrics.floor-area-ratio-far'), formatFar(site.far)],
+        [t('metrics.tallest-building-height'), formatHeight(totals.maxHeightM)],
+        [t('metrics.building-count'), buildingCountText(totals.buildingCount)],
+        [t('metrics.net-site-area'), formatArea(site.netArea)],
       ],
     ),
   )
   lines.push('')
 
   /* 分业态 */
-  lines.push('## 分业态')
+  lines.push(t('metrics.by-use-type-2'))
   lines.push('')
   if (view.byUseType.length === 0) {
-    lines.push('（无分业态数据）')
+    lines.push(t('metrics.no-use-type-data'))
   } else {
     lines.push(
       ...mdTable(
-        ['业态', '总建面', '计容', '占比'],
+        [t('metrics.use-type'), t('metrics.total-floor-area-2'), t('metrics.counted'), t('metrics.share')],
         view.byUseType.map((group) => [
-          typeof group.useType === 'string' ? group.useType : '未分类',
+          typeof group.useType === 'string' ? group.useType : t('metrics.uncategorized'),
           formatArea(group.grossArea),
           formatArea(group.countedArea),
           formatPercent(group.share),
@@ -597,11 +611,11 @@ export function buildMetricsMarkdown(result, options = {}) {
   lines.push('')
 
   /* 限值达成 */
-  lines.push('## 限值达成')
+  lines.push(t('metrics.limit-compliance'))
   lines.push('')
   lines.push(
     ...mdTable(
-      ['指标', '当前值', '限值', '结论'],
+      [t('metrics.report.metric-header'), t('metrics.current-value'), t('metrics.limit'), t('metrics.verdict')],
       limitEntries(view).map((entry) => [
         entry.label,
         entry.currentText,
@@ -614,16 +628,16 @@ export function buildMetricsMarkdown(result, options = {}) {
 
   /* 对比表（当前 vs 快照） */
   if (comparison !== null) {
-    lines.push('## 对比（当前 vs 快照）')
+    lines.push(t('metrics.comparison-current-vs-snapshot'))
     lines.push('')
     const base = isRecord(comparison.previous) ? comparison.previous : null
-    const baseLabel = base?.label ?? '快照'
+    const baseLabel = base?.label ?? t('metrics.report.snapshot-header')
     const baseTime = base?.takenAt ?? null
-    lines.push(`快照：${baseLabel}${baseTime === null ? '' : `（${baseTime}）`}`)
+    lines.push(t('metrics.snapshot-0-1', { 0: baseLabel, 1: baseTime === null ? '' : t('metrics.report.snapshot-time', { 0: baseTime }) }))
     lines.push('')
     lines.push(
       ...mdTable(
-        ['指标', '当前', '快照', '差值'],
+        [t('metrics.report.metric-header'), t('metrics.current'), t('metrics.report.snapshot-header'), t('metrics.difference')],
         comparisonRows(comparison).map((row) => [
           row.label,
           row.format(row.current),
@@ -637,13 +651,13 @@ export function buildMetricsMarkdown(result, options = {}) {
 
   /* 快照清单 */
   if (snapshots.length > 0) {
-    lines.push('## 快照清单')
+    lines.push(t('metrics.snapshot-list'))
     lines.push('')
-    lines.push('| # | 标签 | 时间 | 容积率 | 建筑密度 | 最高高度 | 总建面 | 计容 |')
+    lines.push(t('metrics.label-time-far-building-density-max-height'))
     lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |')
     snapshots.forEach((snapshot, index) => {
       const snapshotView = normalizeMetricsInput(snapshot)
-      const label = typeof snapshot.label === 'string' ? snapshot.label : '（未命名）'
+      const label = typeof snapshot.label === 'string' ? snapshot.label : t('metrics.unnamed')
       const time = typeof snapshot.takenAt === 'string' ? snapshot.takenAt : MISSING
       if (snapshotView === null) {
         lines.push(`| ${index + 1} | ${mdCell(label)} | ${mdCell(time)} | ${MISSING} | ${MISSING} | ${MISSING} | ${MISSING} | ${MISSING} |`)
@@ -663,17 +677,17 @@ export function buildMetricsMarkdown(result, options = {}) {
   }
 
   /* 口径说明 */
-  lines.push('## 口径说明')
+  lines.push(t('metrics.basis-notes'))
   lines.push('')
-  lines.push('- 超限判定：`当前值 > 限值` 才超限，`当前值 ≤ 限值` 算达标（正好等于限值不超）。')
-  lines.push('- 建筑密度 = 多单体地面正投影**并集** ÷ 净用地面积（裙房/塔楼重叠不重复计）。')
-  lines.push(`- 面积口径：${caliber.areaText}。`)
+  lines.push(t('metrics.over-limit-rule-only-current-limit-is-over'))
+  lines.push(t('metrics.building-density-union-of-ground-orthographic'))
+  lines.push(t('metrics.area-basis-0-3', { 0: caliber.areaText }))
   if (view.warnings.length > 0) {
-    lines.push('- 引擎提示：')
+    lines.push(t('metrics.engine-warnings'))
     for (const warning of view.warnings) lines.push(`  - ${warning}`)
   }
   lines.push('')
-  lines.push(`> ${REPORT_DISCLAIMER}`)
+  lines.push(`> ${t('metrics.calculation-summary-only-not-a-substitute-for')}`)
   lines.push('')
   return lines.join('\n')
 }
@@ -681,12 +695,12 @@ export function buildMetricsMarkdown(result, options = {}) {
 function baseAreaText(view) {
   const value = num(view.totals.baseArea)
   if (value === null) return MISSING
-  return view.baseAreaComplete ? formatArea(value) : `${formatArea(value)}（基底不完整）`
+  return view.baseAreaComplete ? formatArea(value) : t('metrics.0-footprint-incomplete', { 0: formatArea(value) })
 }
 
 function buildingCountText(value) {
   const count = num(value)
-  return count === null ? MISSING : `${count} 栋`
+  return count === null ? MISSING : t('metrics.0-buildings', { 0: count })
 }
 
 /* ─────────────────────────── CSV ─────────────────────────── */
@@ -722,58 +736,58 @@ export function buildMetricsCsv(result) {
   const maxHeightM = constraints.maxHeightMm === null ? null : constraints.maxHeightMm / 1000
 
   const rows = [
-    ['总建筑面积', fixedOrEmpty(num(totals.grossArea), 1), 'm2', '', ''],
-    ['计容建筑面积', fixedOrEmpty(num(totals.countedArea), 1), 'm2', '', ''],
+    [t('metrics.total-floor-area'), fixedOrEmpty(num(totals.grossArea), 1), 'm2', '', ''],
+    [t('metrics.counted-floor-area'), fixedOrEmpty(num(totals.countedArea), 1), 'm2', '', ''],
     [
-      '建筑基底面积',
+      t('metrics.building-footprint-area'),
       fixedOrEmpty(num(totals.baseArea), 1),
       'm2',
       '',
       view.baseAreaComplete ? '' : REPORT_STATUS.incomplete,
     ],
     [
-      '建筑密度',
+      t('metrics.building-density'),
       fixedOrEmpty(densityPercent, 1),
       '%',
       fixedOrEmpty(maxDensityPercent, 1),
       densityStatus(view, densityPercent, maxDensityPercent),
     ],
     [
-      '容积率',
+      t('metrics.far'),
       fixedOrEmpty(num(site.far), 2),
       '',
       fixedOrEmpty(constraints.maxFar, 2),
       farStatus(view),
     ],
     [
-      '最高建筑高度',
+      t('metrics.tallest-building-height'),
       fixedOrEmpty(num(totals.maxHeightM), 1),
       'm',
       fixedOrEmpty(maxHeightM, 1),
       heightStatus(view),
     ],
-    ['建筑数量', fixedOrEmpty(num(totals.buildingCount), 0), '栋', '', ''],
-    ['净用地面积', fixedOrEmpty(num(site.netArea), 1), 'm2', '', ''],
+    [t('metrics.building-count'), fixedOrEmpty(num(totals.buildingCount), 0), t('metrics.buildings'), '', ''],
+    [t('metrics.net-site-area'), fixedOrEmpty(num(site.netArea), 1), 'm2', '', ''],
   ]
 
   for (const group of view.byUseType) {
-    const useType = typeof group.useType === 'string' ? group.useType : '未分类'
+    const useType = typeof group.useType === 'string' ? group.useType : t('metrics.uncategorized')
     rows.push([
-      `分业态-${useType}-总建筑面积`,
+      t('metrics.by-use-type-0-total-floor-area', { 0: useType }),
       fixedOrEmpty(num(group.grossArea), 1),
       'm2',
       '',
       '',
     ])
     rows.push([
-      `分业态-${useType}-计容建筑面积`,
+      t('metrics.by-use-type-0-counted-floor-area', { 0: useType }),
       fixedOrEmpty(num(group.countedArea), 1),
       'm2',
       '',
       '',
     ])
     rows.push([
-      `分业态-${useType}-占比`,
+      t('metrics.by-use-type-0-share', { 0: useType }),
       fixedOrEmpty(num(group.share) === null ? null : group.share * 100, 1),
       '%',
       '',
@@ -952,57 +966,57 @@ export function buildMetricsHtml(result, options = {}) {
 
   const parts = []
   parts.push('<!doctype html>')
-  parts.push('<html lang="zh-CN">')
+  parts.push(`<html lang="${getLocale()}">`)
   parts.push('<head>')
   parts.push('<meta charset="utf-8">')
   parts.push('<meta name="viewport" content="width=device-width, initial-scale=1">')
-  parts.push(`<title>${escapeHtml(`经济技术指标表 · ${meta.projectName}`)}</title>`)
+  parts.push(`<title>${escapeHtml(t('metrics.economic-and-technical-metrics-0', { 0: meta.projectName }))}</title>`)
   parts.push(`<style>${REPORT_CSS}</style>`)
   parts.push('</head>')
   parts.push('<body class="bio-metrics-report">')
-  parts.push('<h1>经济技术指标表</h1>')
-  parts.push(`<p class="bio-metrics-report-disclaimer">${escapeHtml(REPORT_DISCLAIMER)}</p>`)
+  parts.push(t('metrics.h1-economic-and-technical-metrics-h1'))
+  parts.push(`<p class="bio-metrics-report-disclaimer">${escapeHtml(t('metrics.calculation-summary-only-not-a-substitute-for'))}</p>`)
   parts.push('<ul class="bio-metrics-report-meta">')
-  parts.push(`<li>项目：${escapeHtml(meta.projectName)}</li>`)
-  parts.push(`<li>城市：${escapeHtml(meta.cityName)}</li>`)
-  parts.push(`<li>生成时间：${escapeHtml(meta.generatedAt)}</li>`)
-  parts.push(`<li>面积口径：${escapeHtml(caliber.areaText)}</li>`)
-  parts.push(`<li>基底口径：${escapeHtml(caliber.footprintText)}</li>`)
-  parts.push(`<li>净用地来源：${escapeHtml(caliber.netAreaText)}</li>`)
-  parts.push(`<li>参考层高：${escapeHtml(caliber.referenceFloorHeightText)}</li>`)
+  parts.push(t('metrics.li-project-0-li', { 0: escapeHtml(meta.projectName) }))
+  parts.push(t('metrics.li-city-0-li', { 0: escapeHtml(meta.cityName) }))
+  parts.push(t('metrics.li-generated-0-li', { 0: escapeHtml(meta.generatedAt) }))
+  parts.push(t('metrics.li-area-basis-0-li', { 0: escapeHtml(caliber.areaText) }))
+  parts.push(t('metrics.li-footprint-basis-0-li', { 0: escapeHtml(caliber.footprintText) }))
+  parts.push(t('metrics.li-net-site-area-source-0-li', { 0: escapeHtml(caliber.netAreaText) }))
+  parts.push(t('metrics.li-reference-storey-height-0-li', { 0: escapeHtml(caliber.referenceFloorHeightText) }))
   parts.push(
-    `<li>单位：${escapeHtml('输入 mm；面积 m²；高度 m；容积率与密度为比值')}</li>`,
+    t('metrics.li-units-0-li', { 0: escapeHtml(t('metrics.report.units')) }),
   )
   parts.push('</ul>')
 
   /* 汇总 */
-  parts.push('<h2>汇总</h2>')
+  parts.push(t('metrics.h2-summary-h2'))
   parts.push(
     htmlTable(
-      ['指标', '数值'],
+      [t('metrics.report.metric-header'), t('metrics.value')],
       [
-        ['总建筑面积', formatArea(view.totals.grossArea)],
-        ['计容建筑面积', formatArea(view.totals.countedArea)],
-        ['建筑基底面积', baseAreaText(view)],
-        ['建筑密度', formatPercent(view.site.density)],
-        ['容积率 FAR', formatFar(view.site.far)],
-        ['最高建筑高度', formatHeight(view.totals.maxHeightM)],
-        ['建筑数量', buildingCountText(view.totals.buildingCount)],
-        ['净用地面积', formatArea(view.site.netArea)],
+        [t('metrics.total-floor-area'), formatArea(view.totals.grossArea)],
+        [t('metrics.counted-floor-area'), formatArea(view.totals.countedArea)],
+        [t('metrics.building-footprint-area'), baseAreaText(view)],
+        [t('metrics.building-density'), formatPercent(view.site.density)],
+        [t('metrics.floor-area-ratio-far'), formatFar(view.site.far)],
+        [t('metrics.tallest-building-height'), formatHeight(view.totals.maxHeightM)],
+        [t('metrics.building-count'), buildingCountText(view.totals.buildingCount)],
+        [t('metrics.net-site-area'), formatArea(view.site.netArea)],
       ],
     ),
   )
 
   /* 分业态 */
-  parts.push('<h2>分业态</h2>')
+  parts.push(t('metrics.h2-by-use-type-h2'))
   if (view.byUseType.length === 0) {
-    parts.push('<p class="bio-metrics-report-note">（无分业态数据）</p>')
+    parts.push(t('metrics.p-class-bio-metrics-report-note-no-use-type'))
   } else {
     parts.push(
       htmlTable(
-        ['业态', '总建面', '计容', '占比'],
+        [t('metrics.use-type'), t('metrics.total-floor-area-2'), t('metrics.counted'), t('metrics.share')],
         view.byUseType.map((group) => [
-          typeof group.useType === 'string' ? group.useType : '未分类',
+          typeof group.useType === 'string' ? group.useType : t('metrics.uncategorized'),
           formatArea(group.grossArea),
           formatArea(group.countedArea),
           formatPercent(group.share),
@@ -1013,10 +1027,10 @@ export function buildMetricsHtml(result, options = {}) {
 
   /* 限值达成 */
   const limitRows = limitEntries(view)
-  parts.push('<h2>限值达成</h2>')
+  parts.push(t('metrics.h2-limit-compliance-h2'))
   parts.push(
     htmlTable(
-      ['指标', '当前值', '限值', '结论'],
+      [t('metrics.report.metric-header'), t('metrics.current-value'), t('metrics.limit'), t('metrics.verdict')],
       limitRows.map((entry) => [
         entry.label,
         entry.currentText,
@@ -1034,15 +1048,15 @@ export function buildMetricsHtml(result, options = {}) {
   /* 对比表 */
   if (comparison !== null) {
     const base = isRecord(comparison.previous) ? comparison.previous : null
-    parts.push('<h2>对比（当前 vs 快照）</h2>')
+    parts.push(t('metrics.h2-comparison-current-vs-snapshot-h2'))
     parts.push(
-      `<p class="bio-metrics-report-note">快照：${escapeHtml(
-        `${base?.label ?? '快照'}${base?.takenAt === null || base?.takenAt === undefined ? '' : `（${base.takenAt}）`}`,
-      )}</p>`,
+      t('metrics.p-class-bio-metrics-report-note-snapshot-0-p', { 0: escapeHtml(
+        `${base?.label ?? t('metrics.report.snapshot-header')}${base?.takenAt === null || base?.takenAt === undefined ? '' : t('metrics.report.snapshot-time', { 0: base.takenAt })}`,
+      ) }),
     )
     parts.push(
       htmlTable(
-        ['指标', '当前', '快照', '差值'],
+        [t('metrics.report.metric-header'), t('metrics.current'), t('metrics.report.snapshot-header'), t('metrics.difference')],
         comparisonRows(comparison).map((row) => [
           row.label,
           row.format(row.current),
@@ -1055,10 +1069,10 @@ export function buildMetricsHtml(result, options = {}) {
 
   /* 快照清单 */
   if (snapshots.length > 0) {
-    parts.push('<h2>快照清单</h2>')
+    parts.push(t('metrics.h2-snapshot-list-h2'))
     const rows = snapshots.map((snapshot, index) => {
       const snapshotView = normalizeMetricsInput(snapshot)
-      const label = typeof snapshot.label === 'string' ? snapshot.label : '（未命名）'
+      const label = typeof snapshot.label === 'string' ? snapshot.label : t('metrics.unnamed')
       const time = typeof snapshot.takenAt === 'string' ? snapshot.takenAt : MISSING
       if (snapshotView === null) {
         return [String(index + 1), label, time, MISSING, MISSING, MISSING]
@@ -1073,16 +1087,16 @@ export function buildMetricsHtml(result, options = {}) {
       ]
     })
     parts.push(
-      htmlTable(['#', '标签', '时间', '容积率', '建筑密度', '最高高度'], rows),
+      htmlTable(['#', t('metrics.label'), t('metrics.time'), t('metrics.far'), t('metrics.building-density'), t('metrics.max-height')], rows),
     )
   }
 
   /* 口径说明 + 免责声明 */
-  parts.push('<h2>口径说明</h2>')
+  parts.push(t('metrics.h2-basis-notes-h2'))
   parts.push(
-    '<p class="bio-metrics-report-note">超限判定：<code>当前值 &gt; 限值</code> 才超限，' +
-      '<code>当前值 ≤ 限值</code> 算达标（正好等于限值不超）；建筑密度按多单体地面' +
-      '正投影并集计算。</p>',
+    t('metrics.p-class-bio-metrics-report-note-over-limit-rule') +
+      t('metrics.code-current-limit-code-is-compliant-equal-is') +
+      t('metrics.union-of-ground-orthographic-footprints-p'),
   )
   if (view.warnings.length > 0) {
     parts.push('<ul class="bio-metrics-report-note">')
@@ -1092,7 +1106,7 @@ export function buildMetricsHtml(result, options = {}) {
     parts.push('</ul>')
   }
   parts.push('<footer class="bio-metrics-report-footer">')
-  parts.push(`<p>${escapeHtml(REPORT_DISCLAIMER)}</p>`)
+  parts.push(`<p>${escapeHtml(t('metrics.calculation-summary-only-not-a-substitute-for'))}</p>`)
   parts.push('</footer>')
   parts.push('</body>')
   parts.push('</html>')
@@ -1123,8 +1137,8 @@ export function buildMetricsReport(result, options = {}) {
     return {
       ok: false,
       reason:
-        `不支持的导出格式 ${JSON.stringify(settings.format)}：` +
-        `可选 ${REPORT_FORMATS.map((entry) => entry.id).join(' / ')}。`,
+        t('metrics.unsupported-export-format-0', { 0: JSON.stringify(settings.format) }) +
+        t('metrics.available-0', { 0: REPORT_FORMATS.map((entry) => entry.id).join(' / ') }),
     }
   }
   const meta = metaOf(settings)

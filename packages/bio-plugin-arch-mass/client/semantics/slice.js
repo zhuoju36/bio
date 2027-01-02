@@ -48,6 +48,7 @@
  *   z=0 与 z=6000 钉住）。
  */
 
+import { t } from '../i18n.js'
 import { normalizeLevelTable } from './level-table.js'
 
 /** 端点合并 / 交点分类的默认绝对容差（mm）：1e-6 mm = 1 nm。 */
@@ -57,7 +58,7 @@ export const DEFAULT_TOLERANCE = 1e-6
 export const DEFAULT_SAMPLE_RATIO = 0.5
 
 /** 开链失败时固定使用的 reason（调用方 / 测试可直接匹配）。 */
-export const OPEN_CHAIN_REASON = '切片未形成闭合环'
+export const OPEN_CHAIN_REASON = t('archmass.the-slice-did-not-form-a-closed-loop')
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -90,21 +91,21 @@ export function readMeshData(mesh) {
 /** 校验并复制网格输入；失败返回可读 reason，不抛异常。 */
 function readMesh(mesh) {
   if (!isRecord(mesh)) {
-    return { ok: false, reason: 'mesh 必须是对象' }
+    return { ok: false, reason: t('archmass.mesh-must-be-an-object') }
   }
   const positions = mesh.positions
   if (!isArrayLike(positions)) {
-    return { ok: false, reason: 'mesh.positions 缺失或不可读' }
+    return { ok: false, reason: t('archmass.mesh-positions-is-missing-or-unreadable') }
   }
   if (positions.length % 3 !== 0) {
-    return { ok: false, reason: 'mesh.positions 长度必须是 3 的倍数' }
+    return { ok: false, reason: t('archmass.mesh-positions-length-must-be-a-multiple-of-3') }
   }
   const indices = mesh.indices
   if (!isArrayLike(indices)) {
-    return { ok: false, reason: 'mesh.indices 缺失或不可读' }
+    return { ok: false, reason: t('archmass.mesh-indices-is-missing-or-unreadable') }
   }
   if (indices.length % 3 !== 0) {
-    return { ok: false, reason: 'mesh.indices 长度必须是 3 的倍数' }
+    return { ok: false, reason: t('archmass.mesh-indices-length-must-be-a-multiple-of-3') }
   }
 
   const vertexCount = positions.length / 3
@@ -112,7 +113,7 @@ function readMesh(mesh) {
   for (let i = 0; i < positions.length; i += 1) {
     const value = Number(positions[i])
     if (!Number.isFinite(value)) {
-      return { ok: false, reason: `mesh.positions[${i}] 不是有限数` }
+      return { ok: false, reason: t('archmass.mesh-positions-0-is-not-a-finite-number', { 0: i }) }
     }
     copiedPositions[i] = value
   }
@@ -121,7 +122,7 @@ function readMesh(mesh) {
   for (let i = 0; i < indices.length; i += 1) {
     const value = Number(indices[i])
     if (!Number.isInteger(value) || value < 0 || value >= vertexCount) {
-      return { ok: false, reason: `mesh.indices[${i}] 不是合法顶点索引` }
+      return { ok: false, reason: t('archmass.mesh-indices-0-is-not-a-valid-vertex-index', { 0: i }) }
     }
     copiedIndices[i] = value
   }
@@ -374,7 +375,7 @@ function chooseStraightest(candidates, segments, registry, previousNode, node) {
  */
 export function sliceMeshAtZ(mesh, z, options) {
   if (!isFiniteNumber(z)) {
-    return { ok: false, reason: '切片标高 z 必须是有限数（mm）' }
+    return { ok: false, reason: t('archmass.slice-elevation-z-must-be-a-finite-number-mm') }
   }
   const read = readMesh(mesh)
   if (!read.ok) return { ok: false, reason: read.reason }
@@ -420,13 +421,13 @@ export function sliceMeshAtZ(mesh, z, options) {
   }
 
   if (coplanarTriangles > 0) {
-    warnings.push(`切片平面与 ${coplanarTriangles} 个三角面共面，已跳过（由相邻三角面在平面内的边闭合）`)
+    warnings.push(t('archmass.the-slice-plane-is-coplanar-with-0-triangles', { 0: coplanarTriangles }))
   }
   if (degenerateTriangles > 0) {
-    warnings.push(`跳过 ${degenerateTriangles} 个退化三角形（面积 ≈ 0）`)
+    warnings.push(t('archmass.skipped-0-degenerate-triangles-area-0', { 0: degenerateTriangles }))
   }
   if (duplicateSegments > 0) {
-    warnings.push(`合并 ${duplicateSegments} 条重复切片线段`)
+    warnings.push(t('archmass.merged-0-duplicate-slice-segments', { 0: duplicateSegments }))
   }
 
   if (segments.length === 0) {
@@ -496,7 +497,7 @@ export function sliceMeshAtZ(mesh, z, options) {
     if (closed) {
       path.pop() // 去掉与起点重复的末点
       if (path.length >= 3) loopPaths.push(path)
-      else warnings.push(`丢弃退化闭环（${path.length} 个顶点）`)
+      else warnings.push(t('archmass.dropped-a-degenerate-loop-0-vertices', { 0: path.length }))
     } else {
       openChainCount += 1
     }
@@ -547,7 +548,7 @@ export function sliceMeshAtZ(mesh, z, options) {
       (sum, value, index) => sum + (depths[index] % 2 === 0 ? Math.abs(value) : -Math.abs(value)),
       0,
     )
-    warnings.push('切片环方向与嵌套关系不一致，已按嵌套层级判定外环/洞')
+    warnings.push(t('archmass.slice-loop-orientation-and-nesting-disagreed'))
   }
   // 上面三条路径都应得到非负面积；只剩浮点尾差可能给出极小负数。
   if (area < 0) area = 0

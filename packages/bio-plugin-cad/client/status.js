@@ -16,16 +16,18 @@
  * 第二份开关状态——否则功能区的勾选态与状态栏很快会漂移。
  */
 
+import { t } from './i18n.js'
+
 /** 捕捉项：key 与 `snap.js` 的选项同名。 */
 export const SNAP_ITEMS = Object.freeze([
-  { key: 'endpoint', label: '端点', hint: '线段端点、顶点' },
-  { key: 'midpoint', label: '中点', hint: '线段与多段线中点' },
-  { key: 'intersection', label: '交点', hint: '两图元的交点' },
-  { key: 'center', label: '圆心', hint: '圆/弧的圆心' },
-  { key: 'quadrant', label: '象限点', hint: '圆/弧的 0/90/180/270°' },
-  { key: 'perpendicular', label: '垂足', hint: '从上一个点作垂线' },
-  { key: 'tangent', label: '切点', hint: '从上一个点作切线' },
-  { key: 'nearest', label: '最近点', hint: '图元上离光标最近的点（默认关）' },
+  { key: 'endpoint', labelKey: 'cad.snap.endpoint.label', hintKey: 'cad.snap.endpoint.hint' },
+  { key: 'midpoint', labelKey: 'cad.snap.midpoint.label', hintKey: 'cad.snap.midpoint.hint' },
+  { key: 'intersection', labelKey: 'cad.snap.intersection.label', hintKey: 'cad.snap.intersection.hint' },
+  { key: 'center', labelKey: 'cad.snap.center.label', hintKey: 'cad.snap.center.hint' },
+  { key: 'quadrant', labelKey: 'cad.snap.quadrant.label', hintKey: 'cad.snap.quadrant.hint' },
+  { key: 'perpendicular', labelKey: 'cad.snap.perpendicular.label', hintKey: 'cad.snap.perpendicular.hint' },
+  { key: 'tangent', labelKey: 'cad.snap.tangent.label', hintKey: 'cad.snap.tangent.hint' },
+  { key: 'nearest', labelKey: 'cad.snap.nearest.label', hintKey: 'cad.snap.nearest.hint' },
 ])
 
 /** 状态项与弹出层的样式（只使用 token）。 */
@@ -112,7 +114,7 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
   const toggleSnapOption = (key, value) => {
     const viewport = viewportOf()
     if (viewport === null || typeof viewport.setSnapOption !== 'function') {
-      notify('图纸视口尚未就绪：请先打开一张图纸再设置捕捉', 'error')
+      notify(t('cad.status.snap.not-ready'), 'error')
       return
     }
     viewport.setSnapOption(key, value)
@@ -120,7 +122,7 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
   const setSnapEnabled = (enabled) => {
     const viewport = viewportOf()
     if (viewport === null || typeof viewport.setSnapEnabled !== 'function') {
-      notify('图纸视口尚未就绪：请先打开一张图纸再设置捕捉', 'error')
+      notify(t('cad.status.snap.not-ready'), 'error')
       return
     }
     viewport.setSnapEnabled(enabled)
@@ -141,7 +143,7 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
     pop.dataset.role = 'cad-snap-popover'
     const title = owner.createElement('p')
     title.className = 'bio-cad-snap-title'
-    title.textContent = '对象捕捉（F3）'
+    title.textContent = t('cad.snap.title')
     pop.append(title)
 
     const row = (label, hint, checked, onChange, extraClass = '') => {
@@ -160,9 +162,9 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       pop.append(wrap)
     }
 
-    row('对象捕捉总开关', 'F3', enabled, (checked) => setSnapEnabled(checked), 'is-master')
+    row(t('cad.snap.master'), 'F3', enabled, (checked) => setSnapEnabled(checked), 'is-master')
     for (const item of SNAP_ITEMS) {
-      row(item.label, item.hint, options[item.key] === true, (checked) =>
+      row(t(item.labelKey), t(item.hintKey), options[item.key] === true, (checked) =>
         toggleSnapOption(item.key, checked),
       )
     }
@@ -203,28 +205,48 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       order: 5,
       text: () => {
         const load = stateOf(viewportOf)?.loadState
-        if (load === null || load === undefined) return '图纸 未打开'
+        if (load === null || load === undefined) return t('cad.status.load.unopened')
         const format = load.format === 'dwg' ? 'DWG' : 'DXF'
         if (load.truncated === true) {
-          return `图纸 ${format} 只读 · ${countText(load.emittedEntities)}/${countText(load.totalEntities)}`
+          return t('cad.status.load.truncated', {
+            format,
+            emitted: countText(load.emittedEntities),
+            total: countText(load.totalEntities),
+          })
         }
-        return `图纸 ${format}${load.readOnly === true ? ' 只读' : ''}`
+        return load.readOnly === true
+          ? t('cad.status.load.readonly', { format })
+          : t('cad.status.load.ready', { format })
       },
       title: () => {
         const load = stateOf(viewportOf)?.loadState
-        if (load === null || load === undefined) return '还没有打开图纸'
+        if (load === null || load === undefined) return t('cad.status.load.title.none')
         const lines = [
-          `格式：${load.format === 'dwg' ? 'DWG（只读，不写回）' : 'DXF'}`,
-          `实体：${countText(load.emittedEntities)} / ${countText(load.totalEntities)}`,
+          t('cad.status.load.title.format', {
+            format:
+              load.format === 'dwg'
+                ? t('cad.status.load.format.dwg')
+                : t('cad.status.load.format.dxf'),
+          }),
+          t('cad.status.load.title.entities', {
+            emitted: countText(load.emittedEntities),
+            total: countText(load.totalEntities),
+          }),
         ]
         if (typeof load.maxEntities === 'number') {
-          lines.push(`首屏上限：${countText(load.maxEntities)} 个实体`)
+          lines.push(
+            t('cad.status.load.title.max', { max: countText(load.maxEntities) }),
+          )
         }
         if (load.truncated === true) {
-          lines.push('当前为截断显示：可按图层重开，或在后台补全全量索引。')
+          lines.push(t('cad.status.load.title.truncated'))
         }
         if (Array.isArray(load.layersRequested) && load.layersRequested.length > 0) {
-          lines.push(`图层过滤：${load.layersRequested.join('、')}`)
+          lines.push(
+            t('cad.status.load.title.layers', {
+              layers: load.layersRequested.join(t('cad.list.separator')),
+            }),
+          )
         }
         return lines.join('\n')
       },
@@ -234,16 +256,23 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
         const load = stateOf(viewportOf)?.loadState
         if (load?.truncated === true) {
           notify(
-            `已截断显示 ${countText(load.emittedEntities)} / ${countText(load.totalEntities)} 个实体；` +
-              '可用「打开」填写图层只加载需要的部分。',
+            t('cad.status.load.click.truncated', {
+              emitted: countText(load.emittedEntities),
+              total: countText(load.totalEntities),
+            }),
             'warn',
           )
           return
         }
         if (load !== null && load !== undefined) {
           notify(
-            `${load.format === 'dwg' ? 'DWG（只读）' : 'DXF'}：` +
-              `${countText(load.emittedEntities)} 个实体`,
+            t('cad.status.load.click.info', {
+              format:
+                load.format === 'dwg'
+                  ? t('cad.status.load.format.dwg-readonly')
+                  : t('cad.status.load.format.dxf'),
+              count: countText(load.emittedEntities),
+            }),
             'info',
           )
         }
@@ -257,31 +286,34 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       order: 6,
       text: () => {
         const snapshot = stateOf(viewportOf)
-        if (snapshot?.drawingLoaded !== true) return '块 -'
+        if (snapshot?.drawingLoaded !== true) return t('cad.status.blocks.unopened')
         const count = snapshot.missingBlocks ?? 0
-        return count > 0 ? `块 ${countText(count)} 未加载` : '块 全部已加载'
+        return count > 0
+          ? t('cad.status.blocks.missing', { count: countText(count) })
+          : t('cad.status.blocks.all')
       },
       title: () => {
         const snapshot = stateOf(viewportOf)
         const rows = snapshot?.missingBlockRows ?? []
-        if (rows.length === 0) return '当前图纸的块定义都在文档里'
-        const names = rows.slice(0, 5).map((row) => row.name).join('、')
-        return (
-          `${rows.length} 个块未加载（${names}${rows.length > 5 ? '…' : ''}）。` +
-          '点击打开块管理器按需加载。'
-        )
+        if (rows.length === 0) return t('cad.status.blocks.title.all')
+        const names =
+          rows
+            .slice(0, 5)
+            .map((row) => row.name)
+            .join(t('cad.list.separator')) + (rows.length > 5 ? '…' : '')
+        return t('cad.status.blocks.title.missing', { count: rows.length, names })
       },
       tone: () => ((stateOf(viewportOf)?.missingBlocks ?? 0) > 0 ? 'warn' : undefined),
       onClick: () => {
         const snapshot = stateOf(viewportOf)
         const count = snapshot?.missingBlocks ?? 0
         if (count === 0) {
-          notify('没有未加载的块：当前图纸的块定义都在文档里', 'info')
+          notify(t('cad.status.blocks.click.none'), 'info')
           return
         }
         const opened = globalThis.window?.__draftCadUi?.openBlockManager?.('missing')
         if (opened === false) {
-          notify(`${count} 个块未加载；块管理器在当前宿主不可用`, 'warn')
+          notify(t('cad.status.blocks.click.unavailable', { count }), 'warn')
         }
       },
     },
@@ -291,9 +323,11 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       order: 10,
       text: () => {
         const snapshot = stateOf(viewportOf)
-        return snapshot?.snapEnabled === false ? '捕捉 关' : '捕捉 开'
+        return snapshot?.snapEnabled === false
+          ? t('cad.status.snap.off')
+          : t('cad.status.snap.on')
       },
-      title: () => '对象捕捉（F3）：点击选择端点/中点/交点/圆心/象限/垂足/切点/最近点',
+      title: () => t('cad.status.snap.title'),
       tone: () => (stateOf(viewportOf)?.snapEnabled === false ? 'muted' : undefined),
       onClick: () => openSnapPopover(),
     },
@@ -301,13 +335,16 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       id: 'bio-plugin-cad.ortho',
       commandId: 'cad.status.ortho',
       order: 20,
-      text: () => (stateOf(viewportOf)?.orthoEnabled === true ? '正交 开' : '正交 关'),
-      title: () => '正交模式（F8）：绘图/移动只走水平或垂直',
+      text: () =>
+        stateOf(viewportOf)?.orthoEnabled === true
+          ? t('cad.status.ortho.on')
+          : t('cad.status.ortho.off'),
+      title: () => t('cad.status.ortho.title'),
       tone: () => (stateOf(viewportOf)?.orthoEnabled === true ? 'ok' : undefined),
       onClick: () => {
         const viewport = viewportOf()
         if (viewport === null) {
-          notify('图纸视口尚未就绪：请先打开一张图纸再切换正交', 'error')
+          notify(t('cad.status.ortho.not-ready'), 'error')
           return
         }
         viewport.setOrtho?.(stateOf(viewportOf)?.orthoEnabled !== true)
@@ -317,13 +354,16 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       id: 'bio-plugin-cad.grid',
       commandId: 'cad.status.grid',
       order: 30,
-      text: () => (stateOf(viewportOf)?.gridEnabled === true ? '栅格 开' : '栅格 关'),
-      title: () => '栅格显示（F7）',
+      text: () =>
+        stateOf(viewportOf)?.gridEnabled === true
+          ? t('cad.status.grid.on')
+          : t('cad.status.grid.off'),
+      title: () => t('cad.status.grid.title'),
       tone: () => (stateOf(viewportOf)?.gridEnabled === true ? 'ok' : undefined),
       onClick: () => {
         const viewport = viewportOf()
         if (viewport === null) {
-          notify('图纸视口尚未就绪：请先打开一张图纸再切换栅格', 'error')
+          notify(t('cad.status.grid.not-ready'), 'error')
           return
         }
         viewport.setGrid?.(stateOf(viewportOf)?.gridEnabled !== true)
@@ -334,13 +374,15 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       commandId: 'cad.status.dynamic',
       order: 35,
       text: () =>
-        stateOf(viewportOf)?.dynamicInputEnabled === false ? '动态输入 关' : '动态输入 开',
-      title: () => '动态输入：光标旁显示相对参考点的长度/角度与正在输入的数值',
+        stateOf(viewportOf)?.dynamicInputEnabled === false
+          ? t('cad.status.dynamic.off')
+          : t('cad.status.dynamic.on'),
+      title: () => t('cad.status.dynamic.title'),
       tone: () => (stateOf(viewportOf)?.dynamicInputEnabled === false ? 'muted' : 'ok'),
       onClick: () => {
         const viewport = viewportOf()
         if (viewport === null || typeof viewport.setDynamicInput !== 'function') {
-          notify('图纸视口尚未就绪：请先打开一张图纸再切换动态输入', 'error')
+          notify(t('cad.status.dynamic.not-ready'), 'error')
           return
         }
         const enabled = stateOf(viewportOf)?.dynamicInputEnabled !== false
@@ -354,19 +396,21 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       order: 50,
       text: () => {
         const snapshot = stateOf(viewportOf)
-        if (snapshot?.drawingLoaded !== true) return '标注样式 -'
-        return `标注 ${snapshot?.dimStyleCurrent ?? 'Standard'}`
+        if (snapshot?.drawingLoaded !== true) return t('cad.status.dimstyle.unopened')
+        return t('cad.status.dimstyle.text', {
+          name: snapshot?.dimStyleCurrent ?? 'Standard',
+        })
       },
       title: () => {
         const snapshot = stateOf(viewportOf)
-        return (
-          `当前标注样式：${snapshot?.dimStyleCurrent ?? 'Standard'}（共 ${snapshot?.dimStyleCount ?? 0} 个）\n` +
-          '点击下拉切换（选中即生效）；「标注样式管理器」可新建/编辑参数。'
-        )
+        return t('cad.status.dimstyle.title', {
+          name: snapshot?.dimStyleCurrent ?? 'Standard',
+          count: snapshot?.dimStyleCount ?? 0,
+        })
       },
       onClick: () => {
         const opened = globalThis.window?.__draftCadUi?.openDimStyleCurrent?.()
-        if (opened === false) notify('标注样式下拉在当前宿主不可用', 'warn')
+        if (opened === false) notify(t('cad.status.dimstyle.unavailable'), 'warn')
       },
     },
     {
@@ -375,19 +419,21 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       order: 60,
       text: () => {
         const snapshot = stateOf(viewportOf)
-        if (snapshot?.drawingLoaded !== true) return '文字样式 -'
-        return `文字 ${snapshot?.textStyleCurrent ?? 'Standard'}`
+        if (snapshot?.drawingLoaded !== true) return t('cad.status.textstyle.unopened')
+        return t('cad.status.textstyle.text', {
+          name: snapshot?.textStyleCurrent ?? 'Standard',
+        })
       },
       title: () => {
         const snapshot = stateOf(viewportOf)
-        return (
-          `当前文字样式：${snapshot?.textStyleCurrent ?? 'Standard'}（共 ${snapshot?.textStyleCount ?? 0} 个）\n` +
-          '点击下拉切换（选中即生效）；「文字样式管理器」可改字体/高度/宽高比。'
-        )
+        return t('cad.status.textstyle.title', {
+          name: snapshot?.textStyleCurrent ?? 'Standard',
+          count: snapshot?.textStyleCount ?? 0,
+        })
       },
       onClick: () => {
         const opened = globalThis.window?.__draftCadUi?.openTextStyleCurrent?.()
-        if (opened === false) notify('文字样式下拉在当前宿主不可用', 'warn')
+        if (opened === false) notify(t('cad.status.textstyle.unavailable'), 'warn')
       },
     },
     {
@@ -397,15 +443,17 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       text: () => {
         const snapshot = stateOf(viewportOf)
         if (snapshot?.space === 'layout') {
-          return `布局：${snapshot.spaceName ?? '布局'}`
+          return t('cad.status.space.layout', {
+            name: snapshot.spaceName ?? t('cad.status.space.layout-fallback'),
+          })
         }
-        return '模型空间'
+        return t('cad.status.space.model')
       },
-      title: () => '点击在模型空间 / 布局空间之间切换（布局只在当前会话，不写 DXF）',
+      title: () => t('cad.status.space.title'),
       onClick: () => {
         const viewport = viewportOf()
         if (viewport === null) {
-          notify('图纸视口尚未就绪：请先打开一张图纸再切换空间', 'error')
+          notify(t('cad.status.space.not-ready'), 'error')
           return
         }
         viewport.toggleSpace?.()

@@ -25,6 +25,7 @@
 
 import { COMMAND_ALIASES, resolveCommandInput } from './command-line.js'
 import { COMMAND_INPUT_EVENT } from './dynamic-input.js'
+import { t } from './i18n.js'
 
 /** provider 的稳定 id（也是历史 context 的来源之一）。 */
 export const CAD_COMMAND_PROVIDER_ID = 'bio-plugin-cad'
@@ -167,7 +168,7 @@ export function buildCadCommandDefinitions() {
         ? 'cad2d.snap'
         : 'cad2d.command'
     const groupLabel =
-      group === 'cad2d.tool' ? '二维工具' : group === 'cad2d.snap' ? '二维捕捉' : '二维命令'
+      group === 'cad2d.tool' ? t("cad.provider.2d-tools") : group === 'cad2d.snap' ? t("cad.provider.2d-snap") : t("cad.provider.2d-commands")
     return {
       id: entry.commandId,
       title: titleOf(entry.aliases) ?? entry.commandId,
@@ -242,7 +243,7 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
 
   return {
     id: CAD_COMMAND_PROVIDER_ID,
-    label: '二维图纸',
+    label: t("cad.provider.2d-drawings"),
     historyContext: CAD_COMMAND_HISTORY_CONTEXT,
 
     commands: () => DEFINITIONS,
@@ -281,7 +282,7 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         }
       }
       if (target === null || typeof target.runCommandLine !== 'function') {
-        const message = '图纸视口尚未就绪：请先打开一张图纸再输入命令'
+        const message = t("cad.provider.the-drawing-viewport-is-not-ready-yet-please-ope")
         notify(message, 'error')
         return { ok: false, message }
       }
@@ -336,15 +337,15 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         // 由薄插件持有注册权；这里只声明稳定 id/key/排序。
         id: 'bio-plugin-command.command',
         key: 'command',
-        title: '命令',
+        title: t("cad.provider.command"),
         order: 90,
       },
-      ariaLabel: '命令输入',
-      label: '命令:',
+      ariaLabel: t("cad.provider.command-input"),
+      label: t("cad.provider.command-2"),
       // P346：公共键位由命令服务统一提供；2D 只补自己的差异（坐标输入）。
       hint:
         typeof keymapText === 'string' && keymapText !== ''
-          ? `${keymapText} · 坐标 x,y / @dx,dy`
+          ? t("cad.provider.p0-coordinates-x-y-dx-dy", { p0: String(keymapText) })
           : '',
       className: 'bio-cad-cmd',
       entryClassName: 'bio-cad-cmd-entry',
@@ -360,8 +361,8 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         input: 'cad-command-input',
       },
       chips: [
-        { label: '完成', action: 'finish' },
-        { label: '取消', action: 'cancel' },
+        { label: t("cad.session.finish"), action: 'finish' },
+        { label: t("cad.session.cancel"), action: 'cancel' },
       ],
       onBackspace() {
         return viewport()?.backspaceCommand?.() === true

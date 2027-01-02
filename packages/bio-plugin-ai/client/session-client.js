@@ -23,6 +23,8 @@
  * 旧会话不迁移，因此挂载面板时用 `clearLegacySessionPointers()` 清掉这些
  * 遗留键；保留常量是为了让清理逻辑与旧格式同源。
  */
+import { t } from './i18n.js'
+
 export const LEGACY_SESSION_STORAGE_PREFIX = 'bio.ai.session'
 
 /** 异常 → 一行可显示文本。 */
@@ -137,7 +139,7 @@ export function createSessionClient(options = {}) {
   /** 一次 JSON 请求；网络错误返回 `{ok:false, network:true, error}`。 */
   const request = async (path, init = {}) => {
     if (fetchImpl === null) {
-      return { ok: false, status: 0, network: true, error: '当前环境没有 fetch' }
+      return { ok: false, status: 0, network: true, error: t('ai.session.no-fetch') }
     }
     const { body, method = 'GET', signal } = init
     try {
@@ -152,7 +154,7 @@ export function createSessionClient(options = {}) {
         const error =
           payload !== null && typeof payload === 'object' && typeof payload.error === 'string'
             ? payload.error
-            : `会话接口返回 ${response.status}`
+            : t('ai.session.http-error', { status: response.status })
         return { ok: false, status: response.status, error, payload }
       }
       return { ok: true, status: response.status, payload }
@@ -193,13 +195,13 @@ export function createSessionClient(options = {}) {
     }
     const payload = result.payload
     if (payload === null || typeof payload !== 'object') {
-      onError('当前会话接口返回了无法识别的响应')
+      onError(t('ai.session.invalid-response'))
       return { status: 'error', session: null }
     }
     if (payload.session === null) return { status: 'missing', session: null }
     const session = adopt(payload, token)
     if (session === null) {
-      onError('当前会话接口返回了无法识别的响应')
+      onError(t('ai.session.invalid-response'))
       return { status: 'error', session: null }
     }
     return { status: 'ok', session }
@@ -412,14 +414,14 @@ export function createSessionClient(options = {}) {
 
     /** 计划审批：propose / approve / return / resume。 */
     async plan(action, payload = {}) {
-      if (currentId === null) return { ok: false, error: '还没有会话' }
+      if (currentId === null) return { ok: false, error: t('ai.session.none') }
       const token = epoch
       const id = currentId
       const result = await request(`/api/ai/session/${encodeURIComponent(id)}/plan`, {
         method: 'POST',
         body: { action, ...payload },
       })
-      if (isStale(token)) return { ok: false, status: 0, error: '会话已切换' }
+      if (isStale(token)) return { ok: false, status: 0, error: t('ai.session.switched') }
       if (!result.ok) {
         return {
           ok: false,

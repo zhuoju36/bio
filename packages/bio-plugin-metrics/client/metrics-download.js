@@ -20,6 +20,7 @@
  * 什么、文件名是什么"，不需要真的浏览器。
  */
 
+import { t } from './i18n.js'
 import { REPORT_FORMAT_CSV } from './metrics-report.js'
 
 /** UTF-8 BOM（Excel 识别中文 CSV 用）。 */
@@ -45,11 +46,11 @@ function messageOf(error) {
 export function downloadReport(report, options = {}) {
   const settings = options !== null && typeof options === 'object' ? options : {}
   if (report === null || typeof report !== 'object') {
-    return { ok: false, reason: '没有可下载的报表：请先传入 buildMetricsReport() 的结果。' }
+    return { ok: false, reason: t('metrics.no-report-to-download-pass-the-result-of') }
   }
   const fileName = typeof report.fileName === 'string' && report.fileName !== ''
     ? report.fileName
-    : '经济技术指标.md'
+    : t('metrics.economic-technical-metrics-md')
   const text = typeof report.text === 'string' ? report.text : ''
   const mime =
     typeof report.mime === 'string' && report.mime !== ''
@@ -71,12 +72,12 @@ export function downloadReport(report, options = {}) {
     return {
       ok: false,
       reason:
-        '当前宿主没有 DOM（document.createElement 不可用）：无法触发浏览器下载。' +
-        '指标表内容仍可用 metrics.export_report 取回文本。',
+        t('metrics.this-host-has-no-dom-document-createelement') +
+        t('metrics.the-metrics-table-text-is-still-available'),
     }
   }
   if (typeof BlobCtor !== 'function') {
-    return { ok: false, reason: '当前宿主没有 Blob 构造函数：无法生成下载文件。' }
+    return { ok: false, reason: t('metrics.this-host-has-no-blob-constructor-cannot-create') }
   }
   // `URL` 在浏览器里是**函数**（构造函数），只判 typeof === 'object' 会误判为不可用。
   if (
@@ -84,7 +85,7 @@ export function downloadReport(report, options = {}) {
     (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
     typeof urlApi.createObjectURL !== 'function'
   ) {
-    return { ok: false, reason: '当前宿主没有 URL.createObjectURL：无法触发下载。' }
+    return { ok: false, reason: t('metrics.this-host-has-no-url-createobjecturl-cannot') }
   }
 
   const payload = report.format === REPORT_FORMAT_CSV ? `${UTF8_BOM}${text}` : text
@@ -110,7 +111,7 @@ export function downloadReport(report, options = {}) {
     }
     return { ok: true, fileName }
   } catch (error) {
-    return { ok: false, reason: `触发下载失败：${messageOf(error)}` }
+    return { ok: false, reason: t('metrics.failed-to-trigger-the-download-0', { 0: messageOf(error) }) }
   } finally {
     // 立刻 revoke 在部分浏览器里会取消尚未开始的下载，所以延后。
     if (href !== null) {

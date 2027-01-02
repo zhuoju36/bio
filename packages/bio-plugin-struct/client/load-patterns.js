@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 荷载显示**按样式（pattern）展开**的纯逻辑（不 import three、不碰 DOM）。
  *
@@ -162,7 +163,7 @@ export function expandPatternLoads(document, selection) {
   if (document === null || typeof document !== 'object') {
     return {
       ...empty,
-      error: '尚未读取结构工作台文档，无法展开荷载。',
+      error: t('struct.auto.ba4610400b'),
       code: 'document-missing',
     }
   }
@@ -170,7 +171,7 @@ export function expandPatternLoads(document, selection) {
   if (patterns.length === 0) {
     return {
       ...empty,
-      error: '文档里没有荷载样式：荷载箭头暂不显示（先在「定义」页新建荷载样式）。',
+      error: t('struct.auto.5514b7a06a'),
       code: 'no-pattern',
     }
   }
@@ -179,9 +180,9 @@ export function expandPatternLoads(document, selection) {
   if (explicit !== null && !patterns.some((pattern) => pattern.id === explicit)) {
     return {
       ...empty,
-      error: `选中的荷载样式 #${explicit} 不在文档中（可用：${patterns
+      error: t('struct.auto.c6551f3679', { p0: explicit, p1: patterns
         .map((pattern) => (pattern.name === '' ? `#${pattern.id}` : pattern.name))
-        .join(' / ')}）。`,
+        .join(' / ') }),
       code: 'missing-pattern',
     }
   }

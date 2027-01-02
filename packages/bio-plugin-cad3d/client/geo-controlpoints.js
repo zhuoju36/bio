@@ -19,23 +19,24 @@
 
 import { findObject, isObjectLocked, isObjectVisible, planeBasis } from './geo-model.js'
 import { predictCreatedIds } from './geo-transform.js'
+import { t } from './i18n.js'
 
 /** 源链递归深度上限：合法文档无环，这里只兜底手改坏的文档。 */
 const MAX_SOURCE_DEPTH = 32
 
 /** 曲线/曲面 kind → 中文名（错误原文用，避免在 UI 层再维护一份）。 */
 const KIND_LABELS = Object.freeze({
-  point: '点',
-  'nurbs-curve': 'NURBS 曲线',
-  'trimmed-curve': '修剪曲线',
-  'offset-curve': '偏移曲线',
-  'planar-surface': '矩形面',
-  'extrude-surface': '拉伸面',
-  'revolve-surface': '旋转面',
-  'loft-surface': '放样面',
-  'sweep-surface': '扫掠面',
-  'patch-surface': 'patch 面',
-  mesh: '网格',
+  get point() { return t('cad3d.command.geo.point.title') },
+  get 'nurbs-curve'() { return t('cad3d.model.nurbs-curve') },
+  get 'trimmed-curve'() { return t('cad3d.dialog.trim-curve') },
+  get 'offset-curve'() { return t('cad3d.dialog.offset-curve') },
+  get 'planar-surface'() { return t('cad3d.command.geo.surface.title') },
+  get 'extrude-surface'() { return t('cad3d.dialog.extrude-surface') },
+  get 'revolve-surface'() { return t('cad3d.dialog.revolve-surface') },
+  get 'loft-surface'() { return t('cad3d.model.loft-surface') },
+  get 'sweep-surface'() { return t('cad3d.model.sweep-surface') },
+  get 'patch-surface'() { return t('cad3d.controlpoints.patch-surface') },
+  get mesh() { return t('cad3d.ribbon.tab.mesh') },
 })
 
 function isRecord(value) {
@@ -253,11 +254,11 @@ function directPointRefs(object) {
  */
 export function controlPointGroups(document, objectId) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return { groups: [], editable: false, reason: '几何文档尚未加载。' }
+    return { groups: [], editable: false, reason: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
   }
   const object = findObject(document, objectId)
   if (object === undefined) {
-    return { groups: [], editable: false, reason: `未找到几何对象 ${String(objectId)}。` }
+    return { groups: [], editable: false, reason: t('cad3d.controlpoints.geometry-object-p0-not-found', { p0: String(objectId) }) }
   }
   return groupsOfObject(document, object, 0)
 }
@@ -279,15 +280,15 @@ function coordinateCurveGroups(document, object) {
   )
   return {
     groups: [
-      makeVirtualGroup('极点', points, 'curve', {
+      makeVirtualGroup(t('cad3d.panel.poles'), points, 'curve', {
         closed: periodic,
         note:
-          '极点是曲线自带坐标：拖动极点直接改 controlPoints；增删极点必须走「节点插入/删除」并同步 knots/mults。',
+          t('cad3d.controlpoints.poles-are-built-in-curve-coordinates-dragging-a'),
       }),
     ],
     editable: false,
     reason:
-      'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
+      t('cad3d.controlpoints.nurbs-curves-cannot-add-remove-poles-directly'),
   }
 }
 
@@ -299,7 +300,7 @@ function groupsOfObject(document, object, depth) {
       return {
         groups: [],
         editable: false,
-        reason: '点对象本身就是控制点，没有额外的控制点组。',
+        reason: t('cad3d.controlpoints.a-point-object-is-itself-a-control-point-and'),
       }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -307,7 +308,7 @@ function groupsOfObject(document, object, depth) {
         return {
           groups: [],
           editable: false,
-          reason: `${kindLabel(object.kind)} 的源链太深或存在环，无法解析控制点。`,
+          reason: t('cad3d.controlpoints.the-source-chain-of-p0-is-too-deep-or-cyclic', { p0: kindLabel(object.kind) }),
         }
       }
       const source = findObject(document, object.source)
@@ -315,7 +316,7 @@ function groupsOfObject(document, object, depth) {
         return {
           groups: [],
           editable: false,
-          reason: `${kindLabel(object.kind)} 的源曲线 ${String(object.source)} 不存在，控制点无法解析。`,
+          reason: t('cad3d.controlpoints.the-source-curve-p1-of-p0-does-not-exist', { p0: kindLabel(object.kind), p1: String(object.source) }),
         }
       }
       const sourceInfo = groupsOfObject(document, source, depth + 1)
@@ -327,7 +328,7 @@ function groupsOfObject(document, object, depth) {
       }
       return {
         groups: sourceInfo.groups.map((group) => {
-          const label = `${group.label}（源 ${source.id}）`
+          const label = t('cad3d.controlpoints.p0-source-p1', { p0: group.label, p1: source.id })
           const note = group.note
           if (group.virtual === true) {
             return makeVirtualGroup(label, group.points, group.kind, {
@@ -345,24 +346,24 @@ function groupsOfObject(document, object, depth) {
           })
         }),
         editable: false,
-        reason: `${kindLabel(object.kind)} 只显示源链控制点（只读）；增删请直接编辑源曲线 ${source.id}。`,
+        reason: t('cad3d.controlpoints.p0-shows-only-the-source-chain-control-points', { p0: kindLabel(object.kind), p1: source.id }),
       }
     }
     case 'planar-surface':
       return {
         groups: [
-          makeGroup('原点 / U / V', [object.origin, object.u, object.v], 'boundary', {
-            note: '第 4 角 origin+u+v 是虚拟点，不参与控制点增删。',
+          makeGroup(t('cad3d.controlpoints.origin-u-v'), [object.origin, object.u, object.v], 'boundary', {
+            note: t('cad3d.controlpoints.the-fourth-corner-origin-u-v-is-virtual-and'),
           }),
         ],
         editable: false,
-        reason: '矩形面只有原点/U/V 三个点，第 4 角是虚拟点；增删控制点需要真 NURBS（阶段 B）。',
+        reason: t('cad3d.controlpoints.a-rectangle-surface-has-only-the-origin-u-v'),
       }
     case 'extrude-surface':
     case 'revolve-surface':
       return {
         groups: [
-          makeGroup('轮廓点', object.profile, 'profile', { closed: true }),
+          makeGroup(t('cad3d.controlpoints.profile-points'), object.profile, 'profile', { closed: true }),
         ],
         editable: true,
         reason: '',
@@ -371,7 +372,7 @@ function groupsOfObject(document, object, depth) {
       const sections = Array.isArray(object.sections) ? object.sections : []
       return {
         groups: sections.map((section, index) =>
-          makeGroup(`截面 ${index + 1}`, section, 'section', { closed: true }),
+          makeGroup(t('cad3d.controlpoints.profile-p0', { p0: index + 1 }), section, 'section', { closed: true }),
         ),
         editable: true,
         reason: '',
@@ -380,8 +381,8 @@ function groupsOfObject(document, object, depth) {
     case 'sweep-surface':
       return {
         groups: [
-          makeGroup('轮廓点', object.profile, 'profile', { closed: true }),
-          makeGroup('路径点', object.path, 'path'),
+          makeGroup(t('cad3d.controlpoints.profile-points'), object.profile, 'profile', { closed: true }),
+          makeGroup(t('cad3d.controlpoints.path-points'), object.path, 'path'),
         ],
         editable: true,
         reason: '',
@@ -390,7 +391,7 @@ function groupsOfObject(document, object, depth) {
       const boundaries = Array.isArray(object.boundaries) ? object.boundaries : []
       return {
         groups: boundaries.map((boundary, index) =>
-          makeGroup(`边界 ${index + 1}`, boundary, 'boundary'),
+          makeGroup(t('cad3d.controlpoints.boundary-p0', { p0: index + 1 }), boundary, 'boundary'),
         ),
         editable: true,
         reason: '',
@@ -401,13 +402,13 @@ function groupsOfObject(document, object, depth) {
         groups: [],
         editable: false,
         reason:
-          '网格顶点太多，本阶段不提供网格控制点；请用减面/重网格工具，真 NURBS 控制点留阶段 B。',
+          t('cad3d.controlpoints.the-mesh-has-too-many-vertices-mesh-control'),
       }
     default:
       return {
         groups: [],
         editable: false,
-        reason: `对象类型 ${String(object.kind)} 不支持控制点。`,
+        reason: t('cad3d.controlpoints.object-type-p0-does-not-support-control-points', { p0: String(object.kind) }),
       }
   }
 }
@@ -525,7 +526,7 @@ function focusVirtualSelection(document, selection) {
 
 export function controlPointFocus(document, selectedIds, controlPointSelection = null) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return { ok: false, reason: '几何文档尚未加载。' }
+    return { ok: false, reason: t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet') }
   }
   // v3 曲线的虚拟控制点没有对象 id，靠会话里的独立选中态定位；它优先于
   // 对象选择，因为“单击控制点”不改变曲线 id，只是把焦点移到某个控制点。
@@ -589,7 +590,7 @@ export function controlPointFocus(document, selectedIds, controlPointSelection =
     }
   }
   if (focus === null) {
-    return { ok: false, reason: '先选中曲线/曲面（或它的控制点）。' }
+    return { ok: false, reason: t('cad3d.controlpoints.select-a-curve-surface-or-its-control-points') }
   }
   const group = focus.groups[focus.groupIndex]
   if (group === undefined) {
@@ -598,7 +599,7 @@ export function controlPointFocus(document, selectedIds, controlPointSelection =
       reason:
         focus.reason !== undefined && focus.reason !== ''
           ? focus.reason
-          : `${kindLabel(focus.object.kind)} ${focus.object.id} 没有控制点组。`,
+          : t('cad3d.controlpoints.p0-p1-has-no-control-point-groups', { p0: kindLabel(focus.object.kind), p1: focus.object.id }),
     }
   }
   const point =
@@ -700,31 +701,31 @@ function insertAt(items, index, value) {
  */
 export function insertControlPointSpec(document, objectId, groupIndex, afterIndex) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return fail('几何文档尚未加载。')
+    return fail(t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet'))
   }
   const object = findObject(document, objectId)
-  if (object === undefined) return fail(`未找到几何对象 ${String(objectId)}。`)
+  if (object === undefined) return fail(t('cad3d.controlpoints.geometry-object-p0-not-found', { p0: String(objectId) }))
   const info = groupsOfObject(document, object, 0)
   if (info.groups.length === 0) {
-    return fail(info.reason || `${kindLabel(object.kind)} 没有控制点组。`)
+    return fail(info.reason || t('cad3d.controlpoints.p0-has-no-control-point-groups', { p0: kindLabel(object.kind) }))
   }
   if (info.editable !== true) {
-    return fail(info.reason || `${kindLabel(object.kind)} 不支持增删控制点。`)
+    return fail(info.reason || t('cad3d.controlpoints.p0-does-not-support-adding-removing-control', { p0: kindLabel(object.kind) }))
   }
   if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= info.groups.length) {
-    return fail(`控制点组序号 ${String(groupIndex)} 超出范围（共 ${info.groups.length} 组）。`)
+    return fail(t('cad3d.controlpoints.control-point-group-index-p0-is-out-of-range-p1', { p0: String(groupIndex), p1: info.groups.length }))
   }
   const group = info.groups[groupIndex]
-  if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
-  if (!Number.isInteger(afterIndex)) return fail('相邻控制点序号必须是整数。')
+  if (group.readOnly === true) return fail(t('cad3d.controlpoints.source-curve-control-points-are-read-only-edit'))
+  if (!Number.isInteger(afterIndex)) return fail(t('cad3d.controlpoints.the-adjacent-control-point-index-must-be-an'))
   const length = group.pointCount ?? group.pointIds.length
-  if (length < 2) return fail('控制点不足 2 个，无法插入。')
+  if (length < 2) return fail(t('cad3d.controlpoints.fewer-than-2-control-points-cannot-insert'))
   if (afterIndex < 0 || afterIndex >= length) {
-    return fail(`相邻控制点序号 ${afterIndex} 超出范围（0..${length - 1}）。`)
+    return fail(t('cad3d.controlpoints.adjacent-control-point-index-p0-is-out-of-range', { p0: afterIndex, p1: length - 1 }))
   }
   const closed = group.closed === true
   if (!closed && afterIndex >= length - 1) {
-    return fail('所选的相邻点是最后一个点，后面没有可插入的线段；请选择它前面的点。')
+    return fail(t('cad3d.controlpoints.the-selected-adjacent-point-is-the-last-point'))
   }
   const nextIndex = (afterIndex + 1) % length
 
@@ -739,10 +740,10 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
   if (object.kind === 'loft-surface') {
     const sections = Array.isArray(object.sections) ? object.sections : []
     if (sections.length !== info.groups.length) {
-      return fail('放样截面数据不完整，无法同步插入控制点。')
+      return fail(t('cad3d.controlpoints.loft-profile-data-is-incomplete-control-points'))
     }
     if (sections.some((section) => !Array.isArray(section) || section.length !== length)) {
-      return fail('放样各截面点数不一致，无法按同一序号插入（先修复放样截面）。')
+      return fail(t('cad3d.controlpoints.loft-profiles-have-different-point-counts'))
     }
   }
 
@@ -753,7 +754,7 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
     const b = resolvePointPosition(document, pointIds[nextIndex])
     if (a === undefined || b === undefined) {
       return fail(
-        `控制点 ${pointIds[afterIndex]} / ${pointIds[nextIndex]} 缺少点坐标，无法计算插入位置。`,
+        t('cad3d.controlpoints.control-points-p0-p1-have-no-point-coordinates', { p0: pointIds[afterIndex], p1: pointIds[nextIndex] }),
       )
     }
     createPoints.push(midpoint(a, b))
@@ -764,7 +765,7 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
     createPoints.map(() => 'point'),
   )
   if (expectedPointIds.length !== createPoints.length) {
-    return fail('无法按文档计数器预测新控制点 id，请刷新文档后重试。')
+    return fail(t('cad3d.controlpoints.cannot-predict-the-new-control-point-id-from'))
   }
 
   const insertIndex = afterIndex + 1
@@ -797,7 +798,7 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
       break
     }
     default:
-      return fail(`${kindLabel(object.kind)} 不支持插入控制点。`)
+      return fail(t('cad3d.controlpoints.p0-does-not-support-inserting-control-points', { p0: kindLabel(object.kind) }))
   }
 
   return {
@@ -868,26 +869,26 @@ export function referencedElsewhere(document, targetId, pointId) {
  */
 export function deleteControlPointSpec(document, objectId, groupIndex, pointIndex) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return fail('几何文档尚未加载。')
+    return fail(t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet'))
   }
   const object = findObject(document, objectId)
-  if (object === undefined) return fail(`未找到几何对象 ${String(objectId)}。`)
+  if (object === undefined) return fail(t('cad3d.controlpoints.geometry-object-p0-not-found', { p0: String(objectId) }))
   const info = groupsOfObject(document, object, 0)
   if (info.groups.length === 0) {
-    return fail(info.reason || `${kindLabel(object.kind)} 没有控制点组。`)
+    return fail(info.reason || t('cad3d.controlpoints.p0-has-no-control-point-groups', { p0: kindLabel(object.kind) }))
   }
   if (info.editable !== true) {
-    return fail(info.reason || `${kindLabel(object.kind)} 不支持增删控制点。`)
+    return fail(info.reason || t('cad3d.controlpoints.p0-does-not-support-adding-removing-control', { p0: kindLabel(object.kind) }))
   }
   if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= info.groups.length) {
-    return fail(`控制点组序号 ${String(groupIndex)} 超出范围（共 ${info.groups.length} 组）。`)
+    return fail(t('cad3d.controlpoints.control-point-group-index-p0-is-out-of-range-p1', { p0: String(groupIndex), p1: info.groups.length }))
   }
   const group = info.groups[groupIndex]
-  if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
+  if (group.readOnly === true) return fail(t('cad3d.controlpoints.source-curve-control-points-are-read-only-edit'))
   const pointCount = group.pointCount ?? group.pointIds.length
   if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= pointCount) {
     return fail(
-      `控制点序号 ${String(pointIndex)} 超出范围（0..${Math.max(pointCount - 1, 0)}）。`,
+      t('cad3d.controlpoints.control-point-index-p0-is-out-of-range-0-p1', { p0: String(pointIndex), p1: Math.max(pointCount - 1, 0) }),
     )
   }
 
@@ -900,21 +901,21 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
   if (object.kind === 'loft-surface') {
     const sections = Array.isArray(object.sections) ? object.sections : []
     if (sections.length !== info.groups.length) {
-      return fail('放样截面数据不完整，无法同步删除控制点。')
+      return fail(t('cad3d.controlpoints.loft-profile-data-is-incomplete-control-points-2'))
     }
     if (sections.some((section) => !Array.isArray(section))) {
-      return fail('放样截面数据不完整，无法同步删除控制点。')
+      return fail(t('cad3d.controlpoints.loft-profile-data-is-incomplete-control-points-2'))
     }
     if (sections.some((section) => section.length !== group.pointIds.length)) {
-      return fail('放样各截面点数不一致，无法按同一序号删除（先修复放样截面）。')
+      return fail(t('cad3d.controlpoints.loft-profiles-have-different-point-counts-2'))
     }
   }
   for (const affected of affectedGroups) {
     if (affected.group.pointIds.length - 1 < minimumPointCount(object, affected.group)) {
       const closed = affected.group.closed === true
       return fail(
-        `${affected.group.label} 删除后只剩 ${affected.group.pointIds.length - 1} 个控制点，` +
-          `低于最小值 ${minimumPointCount(object, affected.group)}（${closed ? '闭合轮廓至少 3 点' : '至少 2 点'}）。`,
+        t('cad3d.controlpoints.p0-would-have-only-p1-control-points-after', { p0: affected.group.label, p1: affected.group.pointIds.length - 1 }) +
+          t('cad3d.controlpoints.below-the-minimum-p0-p1', { p0: minimumPointCount(object, affected.group), p1: closed ? t('cad3d.controlpoints.closed-profiles-need-at-least-3-points') : t('cad3d.controlpoints.at-least-2-points') }),
       )
     }
   }
@@ -950,7 +951,7 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
       break
     }
     default:
-      return fail(`${kindLabel(object.kind)} 不支持删除控制点。`)
+      return fail(t('cad3d.controlpoints.p0-does-not-support-deleting-control-points', { p0: kindLabel(object.kind) }))
   }
 
   const deleteIds = uniqueRemoved.filter(
@@ -1000,22 +1001,22 @@ function minimumRadius(document) {
  */
 export function controlPointDragSpec(document, curveId, selection, position) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return fail('几何文档尚未加载。')
+    return fail(t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet'))
   }
   const object = findObject(document, curveId)
-  if (object === undefined) return fail(`未找到几何对象 ${String(curveId)}。`)
-  if (!isRecord(selection)) return fail('没有选中控制点。')
+  if (object === undefined) return fail(t('cad3d.controlpoints.geometry-object-p0-not-found', { p0: String(curveId) }))
+  if (!isRecord(selection)) return fail(t('cad3d.controlpoints.no-control-points-selected'))
   const info = groupsOfObject(document, object, 0)
   const groupIndex = Number.isInteger(selection.groupIndex) ? selection.groupIndex : -1
   const group = info.groups[groupIndex]
-  if (group === undefined) return fail(`控制点组序号 ${String(groupIndex)} 超出范围。`)
-  if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
-  if (group.virtual !== true) return fail('点引用控制点请拖动点对象，不在这里改曲线坐标。')
+  if (group === undefined) return fail(t('cad3d.controlpoints.control-point-group-index-p0-is-out-of-range', { p0: String(groupIndex) }))
+  if (group.readOnly === true) return fail(t('cad3d.controlpoints.source-curve-control-points-are-read-only-edit'))
+  if (group.virtual !== true) return fail(t('cad3d.controlpoints.referenced-control-points-drag-the-point-object'))
   const pointIndex = Number.isInteger(selection.pointIndex) ? selection.pointIndex : -1
   const point = group.points?.[pointIndex]
-  if (point === undefined) return fail(`控制点序号 ${String(pointIndex)} 超出范围。`)
+  if (point === undefined) return fail(t('cad3d.controlpoints.control-point-index-p0-is-out-of-range', { p0: String(pointIndex) }))
   const next = vec3(position)
-  if (next === undefined) return fail('拖动后的控制点坐标不合法。')
+  if (next === undefined) return fail(t('cad3d.controlpoints.the-dragged-control-point-coordinates-are'))
 
   const label = point.label ?? group.label
   const field = point.field
@@ -1025,7 +1026,7 @@ export function controlPointDragSpec(document, curveId, selection, position) {
     case 'controlPoints': {
       const source = Array.isArray(object[field]) ? object[field] : []
       if (!Number.isInteger(point.index) || point.index < 0 || point.index >= source.length) {
-        return fail(`${label} 序号超出曲线坐标数组范围。`)
+        return fail(t('cad3d.controlpoints.p0-index-is-outside-the-curve-coordinate-array', { p0: label }))
       }
       const coordinates = source.map((entry) => vec3(entry) ?? entry)
       coordinates[point.index] = next
@@ -1040,7 +1041,7 @@ export function controlPointDragSpec(document, curveId, selection, position) {
       }
     }
     default:
-      return fail(`${label} 不是可拖动的曲线控制点。`)
+      return fail(t('cad3d.controlpoints.p0-is-not-a-draggable-curve-control-point', { p0: label }))
   }
 }
 
@@ -1048,7 +1049,7 @@ export function controlPointDragSpec(document, curveId, selection, position) {
 
 /** 状态栏文案（唯一口径）：`控制点：开` / `控制点：关`。 */
 export function formatControlPointState(enabled) {
-  return enabled === true ? '控制点：开' : '控制点：关'
+  return enabled === true ? t('cad3d.controlpoints.control-points-on') : t('cad3d.controlpoints.control-points-off')
 }
 
 /** 对象选择 id 列表（兼容旧快照的 selectedId）。 */
@@ -1108,8 +1109,8 @@ export function controlPointPanelInfo(
   if (enabled !== true) {
     return {
       ...base,
-      detail: '控制点模式关闭：命令「打开控制点」显示选中对象的控制点。',
-      modeHint: '命令「打开控制点 / 关闭控制点」切换；插入/删除需先选中对象或控制点。',
+      detail: t('cad3d.controlpoints.control-point-mode-is-off-the-show-control'),
+      modeHint: t('cad3d.controlpoints.toggle-with-the-show-control-points-hide'),
     }
   }
   const focus = controlPointFocus(document, selectedIds, controlPointSelection)
@@ -1152,8 +1153,8 @@ export function controlPointPanelInfo(
   if (objectIds.length === 0) {
     return {
       ...base,
-      detail: '控制点模式已开启，但当前选择里没有可显示控制点的曲线/曲面（隐藏/锁定对象不显示）。',
-      modeHint: '点选一条曲线/曲面，或先选中它的控制点。',
+      detail: t('cad3d.controlpoints.control-point-mode-is-on-but-the-current'),
+      modeHint: t('cad3d.controlpoints.pick-a-curve-surface-or-select-its-control'),
       focus: focus.ok === true ? { objectId: focus.objectId, groupIndex: focus.groupIndex } : null,
     }
   }
@@ -1161,24 +1162,24 @@ export function controlPointPanelInfo(
   const pointCount = pointIdSet.size + virtualPointCount
   const reason = reasons.join('；')
   const text =
-    `控制点：开 · ${objectIds.length} 对象 / ${groupCount} 组 / ${pointCount} 点 · ` +
-    (editable ? '可增删' : '不可增删')
+    t('cad3d.controlpoints.control-points-on-p0-objects-p1-groups-p2-points', { p0: objectIds.length, p1: groupCount, p2: pointCount }) +
+    (editable ? t('cad3d.panel.editable') : t('cad3d.controlpoints.read-only'))
   const focusText =
     focus.ok === true && focus.groups.length > 0
-      ? `当前组：${focus.group.label}（第 ${focus.groupIndex + 1} / ${focus.groups.length} 组）`
+      ? t('cad3d.controlpoints.current-group-p0-p1-p2', { p0: focus.group.label, p1: focus.groupIndex + 1, p2: focus.groups.length })
       : ''
   const selected = controlPointSelectionInfo(focus, document)
   const multi = base.selectedCount > 1
   const selectedText = multi
-    ? `选中控制点 ${base.selectedCount} 个（${base.selectedCurveCount} 条曲线）`
+    ? t('cad3d.controlpoints.p0-control-points-selected-p1-curves', { p0: base.selectedCount, p1: base.selectedCurveCount })
     : selected === null
       ? ''
-      : `选中控制点 ${selected.ordinal}/${selected.total}`
+      : t('cad3d.controlpoints.p0-p1-control-points-selected', { p0: selected.ordinal, p1: selected.total })
   return {
     ...base,
     text,
     detail:
-      `${text}${reason === '' ? '' : `；不可增删原因：${reason}`}` +
+      `${text}${reason === '' ? '' : t('cad3d.controlpoints.read-only-reason-p0', { p0: reason })}` +
       `${focusText === '' ? '' : `；${focusText}`}` +
       `${selectedText === '' ? '' : `；${selectedText}`}`,
     objectIds,
@@ -1233,10 +1234,10 @@ function controlPointSelectionInfo(focus, document) {
 /** 状态栏文案：多选显示数量，单点显示 `控制点 i/N`，否则沿用开关状态。 */
 export function formatControlPointFocusText(panelInfo) {
   if (Number.isInteger(panelInfo?.selectedCount) && panelInfo.selectedCount > 1) {
-    return `控制点 ${panelInfo.selectedCount} 个`
+    return t('cad3d.controlpoints.p0-control-points', { p0: panelInfo.selectedCount })
   }
   if (panelInfo?.selected !== null && panelInfo?.selected !== undefined) {
-    return `控制点 ${panelInfo.selected.ordinal}/${panelInfo.selected.total}`
+    return t('cad3d.controlpoints.control-points-p0-p1', { p0: panelInfo.selected.ordinal, p1: panelInfo.selected.total })
   }
   return formatControlPointState(panelInfo?.enabled === true)
 }

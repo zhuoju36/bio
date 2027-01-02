@@ -19,19 +19,32 @@ import { isAiSolveTool } from '@building-in-one/bio-core'
 
 import { classifyImpact } from './agent.js'
 import { classifyToolAccess } from './document-policy.js'
+import { t } from './i18n.js'
 
-/** 角色显示名。 */
+/** 角色显示名（每次读取按当前 locale 求值，切换语言后界面随之更新）。 */
 export const ROLE_LABELS = {
-  planner: '规划者',
-  modeler: '建模者',
-  reviewer: '复核者',
+  get planner() {
+    return t('ai.role.planner')
+  },
+  get modeler() {
+    return t('ai.role.modeler')
+  },
+  get reviewer() {
+    return t('ai.role.reviewer')
+  },
 }
 
 /** 角色说明（给界面与事件日志）。 */
 export const ROLE_DESCRIPTIONS = {
-  planner: '只读工具；把复杂请求拆成可执行计划（不执行任何写入）。',
-  modeler: '全部工具；按计划任务执行，写入自动应用且必须可 undo（只改文档层）。',
-  reviewer: '只读工具；独立复核计划与结果，输出 verdict + findings。',
+  get planner() {
+    return t('ai.role.planner.description')
+  },
+  get modeler() {
+    return t('ai.role.modeler.description')
+  },
+  get reviewer() {
+    return t('ai.role.reviewer.description')
+  },
 }
 
 /** 角色是否只读。 */

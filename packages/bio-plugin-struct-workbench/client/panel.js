@@ -33,6 +33,7 @@
  * "哪块界面没画出来"是用户能报告的信息，"空白"不是。
  */
 
+import { t } from './i18n.js'
 import { renderDom } from './vdom.js'
 import { subscribeUnitSystem } from './units.js'
 
@@ -78,7 +79,7 @@ export function createPanel(options) {
   } = options
 
   if (typeof render !== 'function') {
-    throw new Error(`面板 ${String(id)} 缺少 render 函数：无法渲染任何内容。`)
+    throw new Error(t('workbench.auto.7cb7061768', { p0: String(id) }))
   }
   const declaredRegions = Array.isArray(regions) ? [...regions] : undefined
 
@@ -143,7 +144,7 @@ export function createPanel(options) {
             const note = ownerDocument.createElement('div')
             note.className = 'bio-panel-region-error'
             note.textContent =
-              `当前外壳不支持区域（context.region 缺失），面板声明的区域「${name}」不可用。`
+              t('workbench.auto.12370f2198', { p0: name })
             regionHost.append(note)
             console.warn(`[bio-workbench-client] 面板 ${id} 需要 region(${name})，但外壳没有提供`)
             break
@@ -153,7 +154,7 @@ export function createPanel(options) {
           } catch (error) {
             const note = ownerDocument.createElement('div')
             note.className = 'bio-panel-region-error'
-            note.textContent = `区域「${name}」挂载失败：${messageOf(error)}`
+            note.textContent = t('workbench.auto.f3cbd6bc0d', { p0: name, p1: messageOf(error) })
             regionHost.append(note)
             console.error(`[bio-workbench-client] 面板 ${id} 的区域 ${name} 挂载失败`, error)
           }
@@ -205,7 +206,7 @@ export function createPanel(options) {
           body.replaceChildren(renderDom(render(view), ownerDocument))
         } catch (error) {
           const message = messageOf(error)
-          body.replaceChildren(ownerDocument.createTextNode(`面板渲染失败：${message}`))
+          body.replaceChildren(ownerDocument.createTextNode(t('workbench.auto.4c524fe511', { p0: message })))
         } finally {
           painting = false
         }

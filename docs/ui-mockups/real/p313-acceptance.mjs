@@ -269,7 +269,7 @@ try {
     steelGroups.join(' / '),
   )
   expect((await commandCount('steel.preferences')) === 1, '钢结构首选项按钮存在')
-  expect((await commandCount('steel.export')) === 1, '钢结构导出按钮存在')
+  expect((await commandCount('steel.export')) === 0, '钢结构导出按钮已移除（导出报告并入结果对话框）')
 
   /* ─────────────── 2. 结果页：移除「原始」 ─────────────── */
   await selectTab('result')

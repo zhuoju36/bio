@@ -107,7 +107,7 @@ function notify(api, message, kind = 'info') {
 
 async function requestJson(fetchImpl, url, init) {
   if (typeof fetchImpl !== 'function') {
-    return { ok: false, error: '宿主没有 fetch；无法访问多高层接口。' }
+    return { ok: false, error: t('multistory.common.error.fetch-missing') }
   }
   let response
   try {
@@ -123,13 +123,20 @@ async function requestJson(fetchImpl, url, init) {
     const text = await response.text()
     body = text === '' ? null : JSON.parse(text)
   } catch (error) {
-    return { ok: false, error: `响应不是合法 JSON：${messageOf(error)}` }
+    return { ok: false, error: t('multistory.common.error.invalid-json', { reason: messageOf(error) }) }
   }
   if (response.ok === true || (response.ok === undefined && response.status >= 200 && response.status < 300)) {
     return { ok: true, body }
   }
   const issues = Array.isArray(body?.issues)
-    ? body.issues.map((issue) => `${issue.field ?? '请求'}：${issue.message ?? '失败'}`).join('\n')
+    ? body.issues
+        .map((issue) =>
+          t('multistory.common.error.issue', {
+            field: issue.field ?? t('multistory.common.error.issue-field-default'),
+            message: issue.message ?? t('multistory.common.error.issue-message-default'),
+          }),
+        )
+        .join('\n')
     : body?.error?.message ?? `HTTP ${String(response.status)}`
   return { ok: false, error: String(issues) }
 }
@@ -137,7 +144,12 @@ async function requestJson(fetchImpl, url, init) {
 function issuesText(body, fallback) {
   if (Array.isArray(body?.issues) && body.issues.length > 0) {
     return body.issues
-      .map((issue) => `${issue.field ?? '请求'}：${issue.message ?? '失败'}`)
+      .map((issue) =>
+        t('multistory.common.error.issue', {
+          field: issue.field ?? t('multistory.common.error.issue-field-default'),
+          message: issue.message ?? t('multistory.common.error.issue-message-default'),
+        }),
+      )
       .join('\n')
   }
   return body?.error?.message ?? fallback
@@ -367,7 +379,7 @@ export function openAssignStoreysDialog(api, options = {}) {
       body: JSON.stringify({
         action: 'set',
         assignments: built.assignments,
-        historyLabel: '指定楼层',
+        historyLabel: t('multistory.history.assign'),
       }),
     })
     submitting = false
@@ -509,7 +521,7 @@ export function openProposeStoreysDialog(api, options = {}) {
   const towerInput = el(doc, 'input', {
     type: 'text',
     class: 'bio-multistory-input is-medium',
-    placeholder: 'T1 / 主楼',
+    placeholder: t('multistory.propose.tower-placeholder'),
     'data-role': 'tower',
   })
   const prefixInput = el(doc, 'input', {
@@ -560,7 +572,7 @@ export function openProposeStoreysDialog(api, options = {}) {
     ...(p.tower === '' ? {} : { tower: p.tower }),
     ...(p.namePrefix === '' ? {} : { namePrefix: p.namePrefix }),
     ...(dryRun ? { dryRun: true } : {}),
-    historyLabel: '自动划层',
+    historyLabel: t('multistory.history.propose'),
   })
 
   const rebuildPreview = () => {
@@ -601,7 +613,7 @@ export function openProposeStoreysDialog(api, options = {}) {
     if (busy) return
     const p = params()
     if (!Number.isFinite(p.tolerance) || p.tolerance < 0) {
-      showError(handle, errorNode, t('multistory.propose.tolerance') + ' 必须 >= 0')
+      showError(handle, errorNode, t('multistory.propose.tolerance-invalid'))
       return
     }
     busy = true
@@ -620,7 +632,7 @@ export function openProposeStoreysDialog(api, options = {}) {
     const outcome = result.body ?? {}
     if (outcome.ok !== true) {
       statusNode.textContent = ''
-      showError(handle, errorNode, issuesText(outcome, '预览失败'))
+      showError(handle, errorNode, issuesText(outcome, t('multistory.propose.preview-failed')))
       return
     }
     preview = Array.isArray(outcome.preview) ? outcome.preview : []
@@ -637,7 +649,7 @@ export function openProposeStoreysDialog(api, options = {}) {
       return
     }
     if (!Number.isFinite(p.tolerance) || p.tolerance < 0) {
-      showError(handle, errorNode, t('multistory.propose.tolerance') + ' 必须 >= 0')
+      showError(handle, errorNode, t('multistory.propose.tolerance-invalid'))
       return
     }
     busy = true
@@ -656,7 +668,7 @@ export function openProposeStoreysDialog(api, options = {}) {
     const outcome = result.body ?? {}
     if (outcome.ok !== true) {
       statusNode.textContent = ''
-      showError(handle, errorNode, issuesText(outcome, '自动划层失败'))
+      showError(handle, errorNode, issuesText(outcome, t('multistory.propose.apply-failed')))
       return
     }
     notify(api, t('multistory.propose.applied', { count: String(outcome.created ?? 0) }), 'info')
@@ -807,7 +819,7 @@ export function openStoreyTableDialog(api, options = {}) {
       body: JSON.stringify({
         action: 'set',
         assignments: [{ groupId: row.groupId, clear: true }],
-        historyLabel: '取消楼层指定',
+        historyLabel: t('multistory.history.clear'),
       }),
     })
     if (!result.ok) {
@@ -816,7 +828,7 @@ export function openStoreyTableDialog(api, options = {}) {
     }
     const outcome = result.body ?? {}
     if (outcome.ok !== true) {
-      showError(handle, errorNode, issuesText(outcome, '取消指定失败'))
+      showError(handle, errorNode, issuesText(outcome, t('multistory.table.clear-failed')))
       return
     }
     rows = sortStoreyEntries(Array.isArray(outcome.storeys) ? outcome.storeys : [])

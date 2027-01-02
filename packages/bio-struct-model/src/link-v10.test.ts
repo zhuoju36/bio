@@ -166,12 +166,19 @@ test('Link 属性库：add / update / remove 可撤销，name 唯一，引用保
     new RegExp(`仍被 1 根 Link 构件引用.*构件 ${linkId}`),
   )
 
-  // 解除引用后可删，并撤销恢复。
-  store.updateMemberV8(
-    linkId,
-    { linkPropertyId: null, stiffness: [0, 0, 1e6, 0, 0, 0] } as never,
-    'patch',
+  // 不允许把唯一属性引用清成内联六刚度。
+  assert.throws(
+    () =>
+      store.updateMemberV8(
+        linkId,
+        { linkPropertyId: null, stiffness: [0, 0, 1e6, 0, 0, 0] } as never,
+        'patch',
+      ),
+    /stiffness/,
   )
+
+  // 改引用到另一条属性后才可删，并撤销恢复。
+  store.updateMemberV8(linkId, { linkPropertyId: 'linkprop-2' }, 'patch')
   store.removeLinkProperty('linkprop-1')
   assert.equal(store.getLinkProperty('linkprop-1'), undefined)
   store.undo()
@@ -328,18 +335,39 @@ test('Link 派生：不存在的属性 fail-closed；非线性 Link + 线性工�
   assert.match(warnings[0]!.message, /"模态"/)
 })
 
-test('Link 派生：旧 stiffness 简写且无扩展字段仍只产 k1..k6（旧 addLink 路径）', () => {
+test('Link：当前 v10 不再接受内联六刚度，存储与派生都 fail-closed', () => {
   const store = StructModelStore.from(baseDocument())
-  const linkId = addLinkMember(
-    store,
-    [
-      [1, 0, 4],
-      [2, 0, 4],
-    ],
-    { stiffness: [0, 0, 1e6, 0, 0, 0] },
+  assert.throws(
+    () =>
+      addLinkMember(
+        store,
+        [
+          [1, 0, 4],
+          [2, 0, 4],
+        ],
+        { stiffness: [0, 0, 1e6, 0, 0, 0] },
+      ),
+    /stiffness/,
   )
-  const props = linkProps(store, linkId)
-  assert.deepEqual(Object.keys(props).sort(), ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'])
+
+  // 绕过 store、直接给派生一个手写内联 Link：也必须拒绝，不能回退到旧 addLink 路径。
+  const doc = store.documentV8()
+  const inline = {
+    ...doc,
+    members: [
+      ...doc.members,
+      {
+        id: 99,
+        kind: 'link',
+        joints: doc.joints.slice(0, 2).map((joint) => joint.id),
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    ],
+  } as unknown as ProjectDocumentV8
+  assert.throws(
+    () => deriveAnalysisModelV8(inline, DEFAULT_RULES, { skipValidation: true }),
+    /link-property-required/,
+  )
 })
 
 test('v10 版本门：v9 文档经 migrate 无损迁移后可打开，v8 仍拒绝', () => {

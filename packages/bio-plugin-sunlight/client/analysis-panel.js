@@ -115,13 +115,13 @@ export const SUNLIGHT_REPORT_MIME = Object.freeze({
  * @param {{filename:string, text:string, mime:string}} file
  */
 export function downloadTextFile(doc, file) {
-  if (typeof Blob !== 'function') throw new Error('当前宿主没有 Blob，无法导出报告。')
+  if (typeof Blob !== 'function') throw new Error(t('sunlight.export.error.no-blob'))
   if (
     typeof URL === 'undefined' ||
     URL === null ||
     typeof URL.createObjectURL !== 'function'
   ) {
-    throw new Error('当前宿主不支持 URL.createObjectURL，无法导出报告。')
+    throw new Error(t('sunlight.export.error.no-object-url'))
   }
   const blob = new Blob([file.text], { type: file.mime })
   const url = URL.createObjectURL(blob)
@@ -157,7 +157,7 @@ function minutesText(value) {
 function thresholdLabel(thresholdMinutes) {
   if (typeof thresholdMinutes !== 'number' || !Number.isFinite(thresholdMinutes)) return '—'
   const hours = (thresholdMinutes / 60).toFixed(1)
-  return `${hours} h（${Math.round(thresholdMinutes)} 分钟）`
+  return t('sunlight.threshold.label', { hours, minutes: Math.round(thresholdMinutes) })
 }
 
 /**
@@ -272,7 +272,7 @@ export function createSunlightAnalysisPanel(options) {
       for (const preset of SOLAR_DAY_PRESETS) {
         const option = doc.createElement('option')
         option.value = preset.id
-        option.textContent = preset.name
+        option.textContent = t(`sunlight.day.${preset.id}`)
         dateSelect.append(option)
       }
       const customDateOption = doc.createElement('option')
@@ -804,9 +804,9 @@ export function createSunlightAnalysisPanel(options) {
 
       function readWindow() {
         const start = parseClockText(startInput.value)
-        if (start === null) throw new RangeError('开始时刻必须是 HH:MM。')
+        if (start === null) throw new RangeError(t('sunlight.error.start-format'))
         const end = parseClockText(endInput.value)
-        if (end === null) throw new RangeError('结束时刻必须是 HH:MM。')
+        if (end === null) throw new RangeError(t('sunlight.error.end-format'))
         windowTimeCount(start, end, stepMinutes)
         return { startMinutes: start, endMinutes: end, stepMinutes }
       }

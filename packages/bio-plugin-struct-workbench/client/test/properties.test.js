@@ -177,7 +177,7 @@ function sampleDocumentWithLink() {
   })
 }
 
-test('属性：选中连接显示编号/名称/两端坐标与 6 个刚度（0 = 不连接）', () => {
+test('属性：选中连接显示编号/名称/两端坐标与连接属性（未设置时明确提示，不显示六刚度）', () => {
   const properties = buildProperties({
     document: sampleDocumentWithLink(),
     selection: { kind: 'link', id: 12 },
@@ -187,11 +187,14 @@ test('属性：选中连接显示编号/名称/两端坐标与 6 个刚度（0 =
   assert.deepEqual(valueOf(properties, t('workbench.link.name')), '端部弹簧')
   assert.equal(valueOf(properties, t('workbench.link.endpoint1')), '(6.000, 0.000, 4.000)')
   assert.equal(valueOf(properties, t('workbench.link.endpoint2')), '(6.000, 0.000, 3.999)')
-  // 6 个刚度行：平动 UX/UY/UZ、转动 RX/RY/RZ；0 明确写"不连接"。
-  assert.equal(valueOf(properties, '平动 UX'), t('workbench.link.not-connected'))
-  assert.equal(valueOf(properties, '平动 UZ'), '1e6 N/m')
-  assert.equal(valueOf(properties, '转动 RX'), t('workbench.link.not-connected'))
-  assert.equal(valueOf(properties, '转动 RZ'), t('workbench.link.not-connected'))
+  // 旧文档即使还带着 stiffness，面板也只显示"未设置"，不再回退六刚度。
+  assert.equal(valueOf(properties, t('workbench.link.property')), t('workbench.link.property-unset'))
+  assert.equal(
+    properties.rows.some(
+      (row) => row.label.startsWith('平动 ') || row.label.startsWith('转动 '),
+    ),
+    false,
+  )
 })
 
 test('属性：连接选中不存在时明确说"不在当前文档中"', () => {
@@ -265,13 +268,13 @@ test('属性：warnings 读不到 / 属于别的 Link 时都不显示告警', ()
   }
 })
 
-test('属性：连接只读——没有「编辑刚度…」按钮，只有「去『指定』修改」', () => {
+test('属性：连接只读——属性面板没有编辑按钮，也不再留旧的刚度编辑入口', () => {
   const view = { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } }
   const root = renderDom(renderProperties(view), createStubDocument())
   assert.equal(
     collectElements(root, (element) => element.className === 'bio-link-edit').length,
     0,
-    '连接刚度编辑已迁到「指定」页，属性面板不得再留按钮',
+    '连接在视口连接编辑对话框中修改，属性面板不得再留编辑按钮',
   )
   assert.equal(editControls(root).length, 0, '面板里不得有任何输入控件或保存按钮')
   assert.equal(
@@ -281,7 +284,7 @@ test('属性：连接只读——没有「编辑刚度…」按钮，只有「�
   )
 })
 
-test('属性：v10 Link 显示 β / 显式局部轴 / 落地 / Link 属性（优先于旧六刚度）', () => {
+test('属性：v10 Link 显示 β / 显式局部轴 / 落地 / Link 属性，不再显示旧六刚度', () => {
   const document = sampleDocumentWithLink()
   const link = document.members.find((member) => member?.kind === 'link' && member.id === 12)
   assert.ok(link)
@@ -312,11 +315,14 @@ test('属性：v10 Link 显示 β / 显式局部轴 / 落地 / Link 属性（优
   assert.match(valueOf(properties, '方向 U3'), /ke=1e6 N\/m/)
   assert.match(valueOf(properties, '方向 U3'), /ce=10 N·s\/m/)
   assert.match(valueOf(properties, '方向 R1'), /固结/)
-  // linkPropertyId 生效：不再把旧 stiffness 六行当权威显示，只明确标注被忽略。
+  // linkPropertyId 生效：不再显示旧 stiffness 六行，也不显示"旧简写已忽略"。
   assert.equal(properties.rows.some((row) => row.label === '平动 UX'), false)
   assert.equal(
-    valueOf(properties, t('workbench.link.property-legacy-ignored')),
-    t('workbench.link.property-legacy-ignored-value'),
+    properties.rows.some(
+      (row) => row.label.startsWith('平动 ') || row.label.startsWith('转动 '),
+    ),
+    false,
+    '不再显示旧六刚度简写，也不再显示"旧简写已忽略"',
   )
 
   // 悬空属性引用：明确说明不在文档中，不回退到旧刚度。

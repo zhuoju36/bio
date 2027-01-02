@@ -23,7 +23,6 @@ import { resolveContextSource } from './context.js'
 import { resolveDocumentSource } from './document.js'
 import { createAssistantPanel } from './panel.js'
 import { createPermissionManager } from './permission-client.js'
-import { createAiPermissionSection } from './permission-section.js'
 import { createSelectionReader } from './selection-source.js'
 import { createLegacyToolsView, createMergedTools } from './tools.js'
 
@@ -86,20 +85,6 @@ export default {
     const unsubscribeWorkspace = subscribeWorkspaceChange(() => {
       void permission.refresh()
     })
-    // 设置页的「AI 项目权限」分区；旧宿主没有这个能力时不画假界面。
-    let disposePermissionSection = null
-    if (typeof api?.registerSettingsSection === 'function') {
-      try {
-        const dispose = api.registerSettingsSection(
-          createAiPermissionSection({ permission, getWorkspace: readActiveWorkspace }),
-        )
-        if (typeof dispose === 'function') disposePermissionSection = dispose
-      } catch {
-        // 宿主设置分区注册失败不应阻断 AI 面板本身；权限仍可经由 API 读取。
-        disposePermissionSection = null
-      }
-    }
-
     /**
      * P235：宿主有 `registerDockTab` 时，AI 面板整体搬进底部共享 dock 的
      * 「AI」标签（会话/提案/计划/输入都还在同一个面板里）。旧宿主继续走
@@ -194,13 +179,6 @@ export default {
         permission.dispose()
       } catch {
         // 同上
-      }
-      if (disposePermissionSection !== null) {
-        try {
-          disposePermissionSection()
-        } catch {
-          // 同上
-        }
       }
       mergedTools.dispose()
       disposePanel()

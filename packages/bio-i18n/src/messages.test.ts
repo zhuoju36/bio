@@ -71,6 +71,7 @@ const EXPECTED_KEYS = ([
   'settings.group.interface',
   'settings.group.model',
   'settings.group.plugins',
+  'settings.group.pluginManagement',
   'settings.group.project',
   // 主题系统（T0–T3）：设置分区 + 命令入口
   'settings.theme',

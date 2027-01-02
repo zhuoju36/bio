@@ -47,22 +47,22 @@ export const AXES_IMPORT_KIND_ORDER = [
 
 /** 类型显示名（统计 / 预览用；键与服务端 kind 一致）。 */
 export const AXES_IMPORT_KIND_LABELS = Object.freeze({
-  line: '直线',
-  circle: '圆',
-  arc: '圆弧',
-  polyline: '多段线',
-  polyline3d: '三维多段线',
-  ellipse: '椭圆',
-  spline: '样条',
-  point: '点',
-  text: '文字',
-  mtext: '多行文字',
-  face3d: '三维面',
-  hatch: '填充',
-  insert: '块参照',
-  dimension: '标注',
-  viewport: '视口',
-  other: '其它',
+  get line() { return t('struct.auto.4f1248203f') },
+  get circle() { return t('struct.auto.8f8baaa8ef') },
+  get arc() { return t('struct.auto.35c99f0a07') },
+  get polyline() { return t('struct.auto.5a63f3fcbf') },
+  get polyline3d() { return t('struct.auto.c4480bd20c') },
+  get ellipse() { return t('struct.auto.c63eb9a7b8') },
+  get spline() { return t('struct.auto.de18dba6e5') },
+  get point() { return t('struct.auto.82148de92d') },
+  get text() { return t('struct.auto.bd0b2b4744') },
+  get mtext() { return t('struct.auto.ddc21649b8') },
+  get face3d() { return t('struct.auto.ca7d25a710') },
+  get hatch() { return t('struct.auto.4c2f68b4bd') },
+  get insert() { return t('struct.auto.24b897f6db') },
+  get dimension() { return t('struct.auto.c988284c29') },
+  get viewport() { return t('struct.auto.0011de89ea') },
+  get other() { return t('struct.auto.5a1c8cacb0') },
 })
 
 /** 可以按类型统计的列（与服务端 `AXES_IMPORT_LAYER_KINDS` 一致）。 */
@@ -329,7 +329,7 @@ export function serverMessageOf(body, text, status) {
     ? body.hints.filter((hint) => typeof hint === 'string' && hint.trim() !== '')
     : []
   const withHints = (message) =>
-    hints.length === 0 ? message : `${message}\n提示：${hints.join('；')}`
+    hints.length === 0 ? message : t('struct.auto.321263550e', { p0: message, p1: hints.join('；') })
   if (typeof body?.error?.message === 'string' && body.error.message.trim() !== '') {
     return withHints(
       issues.length > 0 ? `${body.error.message}（${issues.join('；')}）` : body.error.message,
@@ -366,17 +366,17 @@ async function readJsonResponse(response) {
 export function sourceErrorHint(code) {
   switch (code) {
     case 'local-files-unavailable':
-      return '提示：当前服务端没有开放本机路径，请改用「上传文件」。'
+      return t('struct.auto.4d7aebd548')
     case 'file-path-outside-roots':
-      return '提示：路径必须落在服务端允许根之内（见服务端返回的允许根）。'
+      return t('struct.auto.70352d20f1')
     case 'file-not-found':
-      return '提示：请检查路径是否存在、是否有读权限。'
+      return t('struct.auto.dfcf180583')
     case 'file-not-regular':
-      return '提示：只能选择普通文件，不能选目录。'
+      return t('struct.auto.9cd9ffe0fb')
     case 'file-too-large':
-      return '提示：文件超过服务端上限，请拆分图纸。'
+      return t('struct.auto.5b347154f0')
     case 'file-source-invalid':
-      return '提示：来源形状不对，请重新选择文件。'
+      return t('struct.auto.ec8d2dc4aa')
     default:
       return ''
   }
@@ -436,7 +436,7 @@ export function axesImportSourceOf(source) {
  */
 export async function requestAxesImportScan({ name, bytes, source, fetchImpl }) {
   const impl = fetchImpl ?? globalThis.fetch
-  if (typeof impl !== 'function') return { ok: false, message: '当前环境没有 fetch' }
+  if (typeof impl !== 'function') return { ok: false, message: t('struct.auto.981d1556a3') }
   let response
   try {
     if (source !== undefined && source !== null) {
@@ -472,7 +472,7 @@ export async function requestAxesImportScan({ name, bytes, source, fetchImpl }) 
  */
 export async function requestAxesImportApply({ name, bytes, source, options, fetchImpl }) {
   const impl = fetchImpl ?? globalThis.fetch
-  if (typeof impl !== 'function') return { ok: false, message: '当前环境没有 fetch' }
+  if (typeof impl !== 'function') return { ok: false, message: t('struct.auto.981d1556a3') }
   let response
   try {
     if (source !== undefined && source !== null) {
@@ -856,7 +856,7 @@ export function openAxesImportDialog(api, options = {}) {
   })
 
   // ── 页脚：取消 / 导入 ────────────────────────────────────────────
-  cancelButton = element(doc, 'button', undefined, t('dialog.cancel') ?? '取消')
+  cancelButton = element(doc, 'button', undefined, t('dialog.cancel') ?? t('struct.auto.d1374e017e'))
   cancelButton.type = 'button'
   cancelButton.dataset.action = 'cancel'
   cancelButton.addEventListener('click', () => handle.close())

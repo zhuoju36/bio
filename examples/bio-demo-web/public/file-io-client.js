@@ -25,6 +25,49 @@
  * `toSourcePayload()` 转成 base64。
  */
 
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
+
+/** 文件 IO 纯逻辑层的词条：错误、上限提示与单位都要随语言切换。 */
+export const FILE_IO_MESSAGES = {
+  'zh-CN': {
+    'fileio.unknown-error': '未知错误',
+    'fileio.unknown-size': '未知大小',
+    'fileio.bytes': '{value} 字节',
+    'fileio.limit': '单个文件上限 {limit}',
+    'fileio.hint.no-local':
+      '本机路径不可用：服务端未开放本机文件（Web 部署默认关闭）。请改用「上传文件」（{limit}）。',
+    'fileio.roots.none': '（服务器未配置可读取的本机目录）',
+    'fileio.roots.separator': '、',
+    'fileio.hint.local': '允许的本机目录：{roots}。{limit}；越界路径会被服务端拒绝。',
+    'fileio.no-fetch': '当前环境没有 fetch，无法读取文件 IO 能力。',
+    'fileio.load-failed': '读取文件 IO 能力失败：{message}',
+    'fileio.http-failed': '读取文件 IO 能力失败（HTTP {status}）：{detail}',
+    'fileio.response-unreadable': '响应不可读',
+    'fileio.download-needs-bytes': '下载需要字节：请传入 Uint8Array / ArrayBuffer。',
+    'fileio.no-download': '当前环境没有下载实现。',
+  },
+  'en-US': {
+    'fileio.unknown-error': 'Unknown error',
+    'fileio.unknown-size': 'Unknown size',
+    'fileio.bytes': '{value} bytes',
+    'fileio.limit': 'Max file size {limit}',
+    'fileio.hint.no-local':
+      'Local paths are unavailable: the server has not enabled local files (off by default in web deployments). Use "Upload file" instead ({limit}).',
+    'fileio.roots.none': '(no readable local directories configured on the server)',
+    'fileio.roots.separator': ', ',
+    'fileio.hint.local':
+      'Allowed local directories: {roots}. {limit}; paths outside them are rejected by the server.',
+    'fileio.no-fetch': 'This environment has no fetch; file IO capabilities cannot be read.',
+    'fileio.load-failed': 'Failed to read file IO capabilities: {message}',
+    'fileio.http-failed': 'Failed to read file IO capabilities (HTTP {status}): {detail}',
+    'fileio.response-unreadable': 'response unreadable',
+    'fileio.download-needs-bytes': 'Download needs bytes: pass a Uint8Array or ArrayBuffer.',
+    'fileio.no-download': 'This environment has no download implementation.',
+  },
+}
+
+registerCatalog('demo-file-io', FILE_IO_MESSAGES)
+
 /** 能力端点。 */
 export const FILE_IO_ENDPOINT = '/api/file-io'
 
@@ -39,18 +82,18 @@ function messageOf(error) {
   try {
     return String(error)
   } catch {
-    return '未知错误'
+    return t('fileio.unknown-error')
   }
 }
 
 /** 人类可读大小（与服务端提示同一量级；只用于文案）。 */
 export function formatBytes(bytes) {
   const value = Number(bytes)
-  if (!Number.isFinite(value) || value < 0) return '未知大小'
+  if (!Number.isFinite(value) || value < 0) return t('fileio.unknown-size')
   if (value >= 1024 * 1024 * 1024) return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`
   if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(0)} MB`
   if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`
-  return `${Math.round(value)} 字节`
+  return t('fileio.bytes', { value: Math.round(value) })
 }
 
 /**
@@ -98,15 +141,15 @@ export function requiresPathPrompt(capabilities, allowPath) {
  */
 export function formatCapabilitiesHint(capabilities) {
   const caps = normalizeCapabilities(capabilities)
-  const limit = `单个文件上限 ${formatBytes(caps.maxUploadBytes)}`
+  const limit = t('fileio.limit', { limit: formatBytes(caps.maxUploadBytes) })
   if (!caps.localFiles) {
-    return `本机路径不可用：服务端未开放本机文件（Web 部署默认关闭）。请改用「上传文件」（${limit}）。`
+    return t('fileio.hint.no-local', { limit })
   }
   const roots =
     caps.roots.length === 0
-      ? '（服务器未配置可读取的本机目录）'
-      : caps.roots.join('、')
-  return `允许的本机目录：${roots}。${limit}；越界路径会被服务端拒绝。`
+      ? t('fileio.roots.none')
+      : caps.roots.join(t('fileio.roots.separator'))
+  return t('fileio.hint.local', { roots, limit })
 }
 
 /** 展示用的文件名（路径来源没有 `name` 时取路径最后一段）。 */
@@ -195,13 +238,13 @@ export function createCapabilitiesCache(options = {}) {
     if (refresh !== true && cached !== null) return cached
     if (inflight !== null) return inflight
     const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch
-    if (typeof fetchImpl !== 'function') throw new Error('当前环境没有 fetch，无法读取文件 IO 能力。')
+    if (typeof fetchImpl !== 'function') throw new Error(t('fileio.no-fetch'))
     inflight = (async () => {
       let response
       try {
         response = await fetchImpl(endpoint, { headers: { accept: 'application/json' } })
       } catch (error) {
-        throw new Error(`读取文件 IO 能力失败：${messageOf(error)}`)
+        throw new Error(t('fileio.load-failed', { message: messageOf(error) }))
       }
       let text = ''
       try {
@@ -221,7 +264,13 @@ export function createCapabilitiesCache(options = {}) {
             ? body.error.message
             : text.trim()
         throw new Error(
-          `读取文件 IO 能力失败（HTTP ${response.status}）：${typeof detail === 'string' && detail !== '' ? detail : '响应不可读'}`,
+          t('fileio.http-failed', {
+            status: response.status,
+            detail:
+              typeof detail === 'string' && detail !== ''
+                ? detail
+                : t('fileio.response-unreadable'),
+          }),
         )
       }
       cached = normalizeCapabilities(body.capabilities)
@@ -323,8 +372,8 @@ export function createFileSaver(options = {}) {
 
   function downloadNow(name, bytes, mime) {
     const resolved = bytesOf(bytes)
-    if (resolved === undefined) throw new Error('下载需要字节：请传入 Uint8Array / ArrayBuffer。')
-    if (typeof opts.download !== 'function') throw new Error('当前环境没有下载实现。')
+    if (resolved === undefined) throw new Error(t('fileio.download-needs-bytes'))
+    if (typeof opts.download !== 'function') throw new Error(t('fileio.no-download'))
     opts.download({ name, bytes: resolved, mime: typeof mime === 'string' ? mime : '' })
   }
 

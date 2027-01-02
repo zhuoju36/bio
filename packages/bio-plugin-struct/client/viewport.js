@@ -251,7 +251,6 @@ import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import { createLockNotice } from './lock-notice.js'
 import {
-  LINK_AXES,
   LINK_DELETE_EVENT,
   LINK_EDIT_EVENT,
   createLinkPayload,
@@ -263,9 +262,9 @@ import {
   linkAxesFromLink,
   linkBetaFromInput,
   linkBetaInputText,
+  linkPropertySelectModel,
+  linkPropertySelection,
   linkSpringPolyline,
-  stiffnessFromInputs,
-  stiffnessFromLink,
   updateLinkPayload,
 } from './link.js'
 import {
@@ -1976,7 +1975,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 连接（Link）对话框里待保存的草稿：
      * `{ mode:'create'|'edit', id?, positions, startRef, endRef }`。
      *
-     * HTTP 失败时**保留**它（草稿里的刚度在输入框里），只有成功 / 取消才清空。
+     * HTTP 失败时**保留**它（草稿里的字段值还在对话框里），只有成功 / 取消才清空。
      */
     let pendingLink = null
     /** 连接对话框的 DOM（打开时才建，标签用当前语言的 `t()`）。 */
@@ -2615,7 +2614,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               issue: {
                 code: 'missing-section',
                 shape: null,
-                detail: '文档未载入截面定义',
+                detail: t('struct.auto.af7aad4751'),
               },
             }
           : buildSectionProfile(resolved.section)
@@ -4169,7 +4168,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             const issue = solid.issue
             if (issue !== null && issue.code !== 'missing-section') {
               if (issue.code === 'unsupported-shape') {
-                const label = typeof issue.shape === 'string' ? issue.shape : '未知'
+                const label = typeof issue.shape === 'string' ? issue.shape : t('struct.auto.73b371f993')
                 solidStats.unsupported.set(label, (solidStats.unsupported.get(label) ?? 0) + 1)
               } else {
                 solidStats.invalidProfiles += 1
@@ -4352,29 +4351,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 报"按默认 300×500 显示"会让用户以为线框的粗细代表截面，反而误导。
       if (displayPath(store.displayMode) === 'solid' && fallbackSections > 0) {
         notes.model.push(
-          `${fallbackSections} 根构件没有可用的截面尺寸（文档未载入），按默认 300×500 显示`,
+          t('struct.auto.f66dce4883', { p0: fallbackSections }),
         )
       }
       if (displayPath(store.displayMode) === 'solid' && solidStats.unsupported.size > 0) {
         const names = [...solidStats.unsupported.keys()].join(' / ')
         const total = [...solidStats.unsupported.values()].reduce((sum, count) => sum + count, 0)
-        notes.model.push(`${total} 根构件的截面形状（${names}）暂无三维轮廓，按外接矩形显示`)
+        notes.model.push(t('struct.auto.6cbedc0966', { p0: total, p1: names }))
       }
       if (displayPath(store.displayMode) === 'solid' && solidStats.invalidProfiles > 0) {
         notes.model.push(
-          `${solidStats.invalidProfiles} 根构件的截面参数不完整或非法，按外接矩形显示`,
+          t('struct.auto.6e9e41ce86', { p0: solidStats.invalidProfiles }),
         )
       }
       if (displayPath(store.displayMode) === 'solid' && solidStats.taperMembers.size > 0) {
         notes.model.push(
-          `${solidStats.taperMembers.size} 根变截面构件按派生分段常截面显示（每段取段中点截面；连续渐变未细分）`,
+          t('struct.auto.2b24133483', { p0: solidStats.taperMembers.size }),
         )
       }
       if (displayPath(store.displayMode) === 'solid' && fallbackThickness > 0) {
         notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
       if (invalidMembers > 0) {
-        notes.model.push(`${invalidMembers} 个构件几何无效，已跳过绘制`)
+        notes.model.push(t('struct.auto.07c964681c', { p0: invalidMembers }))
       }
     }
 
@@ -4719,9 +4718,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (!anyCategory) return
       if (store.document === null) {
         if (store.documentError !== null) {
-          notes.loads.push(`荷载不可用：${store.documentError}`)
+          notes.loads.push(t('struct.auto.5d3b812b95', { p0: store.documentError }))
         } else {
-          notes.loads.push('荷载不可用：尚未读取结构工作台文档（/api/struct/state）')
+          notes.loads.push(t('struct.auto.98fc67d8db'))
         }
         loadStats.notes = [...notes.loads]
         return
@@ -4781,7 +4780,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         if (load.kind === 'temperature') {
           if (!temperatureNoteAdded) {
-            notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+            notes.loads.push(t('struct.auto.f8b7f935fe'))
             temperatureNoteAdded = true
           }
           continue
@@ -4801,7 +4800,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (load.kind === 'nodal') {
           const point = L.resolveNodalPoint(load, store.document)
           if (point === null) {
-            notes.loads.push(`结点荷载找不到锚点（节点 #${String(load.joint)}）`)
+            notes.loads.push(t('struct.auto.93c669f9c1', { p0: String(load.joint) }))
             continue
           }
           const { force, magnitude } = L.nodalLoadForceVector(load)
@@ -4867,13 +4866,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (load.kind === 'line') {
           const member = memberById.get(load.member)
           if (member === undefined) {
-            notes.loads.push(`线荷载找不到构件 #${String(load.member)}`)
+            notes.loads.push(t('struct.auto.0f0f5fba7c', { p0: String(load.member) }))
             continue
           }
           const basis = G.memberBasis(member.from, member.to, member.bDir, member.hDir)
           const directionVector = L.memberDirectionVector(load.direction, basis)
           if (directionVector === null) {
-            notes.loads.push(`线荷载方向 ${String(load.direction)} 无法在三维里表达，已跳过`)
+            notes.loads.push(t('struct.auto.6e94869e32', { p0: String(load.direction) }))
             continue
           }
           // gravity 在竖杆 / 斜杆上的轴向分量由派生层按**等效端节点力**施加
@@ -4882,8 +4881,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 分布荷载。水平杆的轴向分量为 0，不提示。
           if (load.direction === 'gravity' && G.dot(directionVector, basis.axis) !== 0) {
             notes.loads.push(
-              `构件 #${String(load.member)} 的 gravity 线荷载轴向分量按**等效端节点力**施加` +
-                '（总荷载与节点平衡一致；杆件轴向内力分布是近似值）',
+              t('struct.auto.6e5c72fd97', { p0: String(load.member) }) +
+                t('struct.auto.30073e1b8b'),
             )
           }
           const q = Number.isFinite(load.q) ? load.q : 0
@@ -4925,22 +4924,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (load.kind === 'surface') {
           const member = memberById.get(load.member)
           if (member === undefined) {
-            notes.loads.push(`面荷载找不到面构件 #${String(load.member)}`)
+            notes.loads.push(t('struct.auto.11425e2ab5', { p0: String(load.member) }))
             continue
           }
           const corners = cornersOf(member)
           if (corners === null || corners.length !== 4) {
-            notes.loads.push(`面荷载所在构件 #${String(load.member)} 没有四角点，已跳过`)
+            notes.loads.push(t('struct.auto.7ca3f4958f', { p0: String(load.member) }))
             continue
           }
           const axes = G.plateAxes(corners)
           if (axes === null) {
-            notes.loads.push(`面荷载所在构件 #${String(load.member)} 的角点退化，已跳过`)
+            notes.loads.push(t('struct.auto.6ac32b3965', { p0: String(load.member) }))
             continue
           }
           const directionVector = L.plateDirectionVector(load.direction, axes)
           if (directionVector === null) {
-            notes.loads.push(`面荷载方向 ${String(load.direction)} 无法在三维里表达，已跳过`)
+            notes.loads.push(t('struct.auto.3cc2e90256', { p0: String(load.direction) }))
             continue
           }
           const q = Number.isFinite(load.q) ? load.q : 0
@@ -5016,10 +5015,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (gravityArrow !== null) groups.loads.add(gravityArrow)
           }
           if (selfWeight.entries.some((item) => !item.densityKnown)) {
-            notes.loads.push('自重箭头按体积相对长度（材料未给密度，不能读成牛顿值）')
+            notes.loads.push(t('struct.auto.a3b6a0e7c3'))
           }
         } else if (selfWeight.error === null) {
-          notes.loads.push('当前工况没有自重系数（selfWeightMultiplier），未绘制自重箭头')
+          notes.loads.push(t('struct.auto.a19a81ddf8'))
         }
       }
       // 荷载色标数据（P313）：只有真的画出箭头才给，避免空图上一根假色条。
@@ -5608,18 +5607,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         Number.isInteger(store.modeOrder) && store.modeOrder >= 1 ? store.modeOrder : 1
       const modeKind = source.kind === 'buckling' ? 'buckling' : 'modal'
       const data = source.data ?? null
-      const label = modeKind === 'buckling' ? '屈曲模态' : '振型'
+      const label = modeKind === 'buckling' ? t('struct.auto.9cbf4d7e27') : t('struct.auto.0e8274f619')
 
       const unavailable = modeSourceAvailability(data, modeKind)
       if (unavailable !== null) {
         // 界面不再显示结果视图提示（用户要求）；控制台留一条可诊断原因。
-        warnOnce(`${label}：暂无${label}数据——${unavailable}`)
+        warnOnce(t('struct.auto.6cb976e8a7', { p0: label, p1: label, p2: unavailable }))
         return
       }
       const shape = modeShape(data, order)
       if (shape.error !== undefined) {
         // 阶次越界（下拉里出现、数据里没有这一阶）也归入「暂无数据」。
-        warnOnce(`${label}：暂无第 ${order} 阶数据——${shape.error}`)
+        warnOnce(t('struct.auto.e37d7dd9a7', { p0: label, p1: order, p2: shape.error }))
         return
       }
 
@@ -5637,7 +5636,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         dofs,
         nodes.length,
         targetAmplitude,
-        { label: `第 ${order} 阶${label}` },
+        { label: t('struct.auto.c192034d77', { p0: order, p1: label }) },
       )
       if (normalized.error !== null) {
         warnOnce(normalized.error)
@@ -5657,7 +5656,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         contour,
       )
       if (contourValues === undefined) {
-        warnOnce(`${label}不可用：第 ${order} 阶取着色值失败（自由度、长度或着色模式不合法）`)
+        warnOnce(t('struct.auto.2f2a87a4c1', { p0: label, p1: order }))
         return
       }
 
@@ -5864,7 +5863,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const rebuildInternalForces = (caseResult, view) => {
       notes.force = []
       if (!L.isForceView(view)) {
-        warnOnce(`内力图不可用：未知结果视图 ${String(view)}。`)
+        warnOnce(t('struct.auto.efff63771d', { p0: String(view) }))
         return
       }
       const spec = L.RESULT_FORCE_VIEWS[view]
@@ -5977,7 +5976,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             // 只有"有跨间荷载"时才是图本身不可信；无荷载的缺端力沿用旧行为
             // （静默跳过，不把它算成闭包失败）。
             if (distributed !== null) {
-              const message = sampled.error ?? '内力采样失败'
+              const message = sampled.error ?? t('struct.auto.e17ef85867')
               const key = /不自洽/.test(message) ? 'closure' : `error:${message.replace(/#\d+/g, '#…')}`
               noteDiagramWarning(key, message)
             }
@@ -6042,13 +6041,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 不逐根刷屏，也不因为一根坏构件把整张图清空。
       const closure = diagramWarnings.get('closure')
       if (closure !== undefined) {
-        const message = `${closure.count} 根构件的内力图因端力/分布荷载不闭合已跳过`
+        const message = t('struct.auto.bd3132f68d', { p0: closure.count })
         notes.force.push(message)
         warnOnce(message)
       }
       for (const [key, item] of diagramWarnings) {
         if (key === 'closure') continue
-        const message = item.count > 1 ? `${item.message}（${item.count} 处）` : item.message
+        const message = item.count > 1 ? t('struct.auto.219edd7957', { p0: item.message, p1: item.count }) : item.message
         notes.force.push(message)
         warnOnce(item.message)
       }
@@ -6687,7 +6686,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const renderNotes = () => {
       const lines = []
-      if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
+      if (store.documentError !== null && store.showLoads) lines.push(t('struct.auto.df87170bc9', { p0: store.documentError }))
       if (frameStressMessage !== null) lines.push(frameStressMessage)
       // ADR-0075：组合包络的变形 / 内力图使用 governing 支，必须显式标注
       // "逐分量取最不利"，不能读成单一时刻的真实受力状态。
@@ -7988,9 +7987,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       dialog.addEventListener('pointercancel', endDrag)
     }
 
-    const makeField = (labelText, control) => {
+    const makeField = (labelText, control, style = FIELD_STYLE) => {
       const row = document.createElement('div')
-      row.style.cssText = FIELD_STYLE
+      row.style.cssText = style
       const label = document.createElement('span')
       label.textContent = labelText
       label.style.cssText = 'color:var(--bio-muted);'
@@ -8051,7 +8050,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 两点绘制造一维构件：框架（frame）或索（cable，P4-A）。
     for (const [value, label] of [
       ['frame', t('struct.viewport.member.kind-frame')],
-      ['cable', t('struct.viewport.member.kind-cable') ?? '索'],
+      ['cable', t('struct.viewport.member.kind-cable') ?? t('struct.auto.6ca8d16a4b')],
     ]) {
       const option = document.createElement('option')
       option.value = value
@@ -8311,27 +8310,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    // ── 连接（Link）刚度对话框 ─────────────────────────────
+    // ── 连接（Link）编辑对话框 ─────────────────────────────
     //
     // 与构件对话框不同，这个对话框**每次打开时重建 DOM**：字段标签要
     // 用打开那一刻的语言（用户可能刚在设置里切成英文），而对话框是低频操作，
     // 重建的代价远小于维护一套"语言变化时重贴标签"的同步逻辑。
     //
-    // 输入框用 `type=number`（`step=any` 允许 1e6 / 0.5 这类工程值）；空串按 0，
-    // 与"默认不连接"的语义一致。校验在 `stiffnessFromInputs` 与
-    // `createLinkPayload / updateLinkPayload`，这里只负责把错误行显示出来。
-    const LINK_AXIS_INPUT_CLASS = 'bio-link-k-'
+    // v10：连接只能引用连接属性库中的定义（`linkPropertyId`）。六刚度内联
+    // 简写已从客户端界面与提交契约中移除；连接属性下拉必选、不自动选第一条。
+    // 校验在 `linkPropertySelection` 与 `createLinkPayload / updateLinkPayload`，
+    // 这里只负责把错误行显示出来。
     /** 当前打开的连接对话框元素（关闭时整棵移除）。 */
     let linkDialogParts = null
-
-    const fillLinkStiffness = (values) => {
-      if (linkDialogParts === null) return
-      for (const [index, spec] of LINK_AXES.entries()) {
-        const input = linkDialogParts.inputs[spec.axis]
-        const value = values[index]
-        input.value = typeof value === 'string' ? value : String(value ?? 0)
-      }
-    }
 
     /**
      * 连接端点 → 吸附引用（编辑模式没有原始 ref，只能按坐标反查）。
@@ -8368,6 +8358,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return undefined
     }
 
+    /**
+     * 把连接属性下拉模型写进 select：占位项禁用、缺失引用显式列出，
+     * 并且**绝不自动选中第一条属性**。
+     */
+    const applyLinkPropertyOptions = (select, properties, selectedId) => {
+      const model = linkPropertySelectModel(properties, selectedId)
+      if (typeof select.replaceChildren === 'function') {
+        select.replaceChildren()
+      } else {
+        select.textContent = ''
+      }
+      for (const option of model.options) {
+        const node = document.createElement('option')
+        node.value = option.value
+        node.textContent = option.label
+        if (option.disabled === true) node.disabled = true
+        select.append(node)
+      }
+      select.value = model.value
+      return model
+    }
+
     const buildLinkDialog = () => {
       const dialog = document.createElement('div')
       dialog.className = 'bio-vdraw-dialog bio-link-dialog'
@@ -8390,50 +8402,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       nameInput.className = 'bio-link-name'
       nameInput.style.cssText = INPUT_STYLE
       nameInput.placeholder = ''
-
-      const makeStiffnessGroup = (kind) => {
-        const group = document.createElement('div')
-        group.className = `bio-link-group bio-link-group-${kind}`
-        group.style.cssText = 'margin-top:8px;'
-        const heading = document.createElement('div')
-        heading.style.cssText = 'color:var(--bio-muted);margin-bottom:4px;'
-        heading.textContent =
-          kind === 'translation'
-            ? t('struct.link.field.translation')
-            : t('struct.link.field.rotation')
-        group.append(heading)
-        const row = document.createElement('div')
-        row.style.cssText = 'display:flex;gap:10px;'
-        const inputs = {}
-        for (const spec of LINK_AXES.filter((candidate) => candidate.kind === kind)) {
-          const cell = document.createElement('label')
-          cell.style.cssText = 'display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-width:0;'
-          const axis = document.createElement('span')
-          axis.style.cssText = 'color:var(--bio-muted);font-size:11px;'
-          axis.textContent = spec.axis
-          const input = document.createElement('input')
-          input.type = 'number'
-          input.step = 'any'
-          input.min = '0'
-          input.value = '0'
-          input.className = `${LINK_AXIS_INPUT_CLASS}${spec.axis.toLowerCase()}`
-          input.dataset.axis = spec.axis
-          input.style.cssText = `${INPUT_STYLE}width:100%;box-sizing:border-box;`
-          const unit = document.createElement('span')
-          unit.className = 'bio-link-unit'
-          unit.style.cssText = 'color:var(--bio-muted);font-size:10.5px;'
-          // 单位符号不是单词：不翻译、不进词条（N/m / N·m/rad）。
-          unit.textContent = spec.unit
-          cell.append(axis, input, unit)
-          row.append(cell)
-          inputs[spec.axis] = input
-        }
-        group.append(row)
-        return { group, inputs }
-      }
-
-      const translation = makeStiffnessGroup('translation')
-      const rotation = makeStiffnessGroup('rotation')
 
       const joint1Input = document.createElement('input')
       joint1Input.type = 'number'
@@ -8461,10 +8429,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const propertyNote = document.createElement('div')
       propertyNote.className = 'bio-link-property-note'
-      applyStyle(
-        propertyNote,
-        'display:none;color:var(--bio-muted);font-size:11px;margin-top:4px;',
-      )
+      applyStyle(propertyNote, 'color:var(--bio-muted);font-size:11px;margin-top:4px;')
       propertyNote.textContent = t('struct.link.note.property')
 
       const groundWrap = document.createElement('label')
@@ -8505,17 +8470,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         axesGroup.append(axisRow)
       }
 
-      const stiffnessInputs = [
-        ...Object.values(translation.inputs),
-        ...Object.values(rotation.inputs),
-      ]
-      const syncPropertyMode = () => {
-        const hasProperty = propertySelect.value !== ''
-        for (const input of stiffnessInputs) input.disabled = hasProperty
-        setDisplay(propertyNote, hasProperty ? 'block' : 'none')
-      }
-      propertySelect.addEventListener('change', syncPropertyMode)
-
       const updateEndpointLine = (index, idText) => {
         const line = index === 1 ? endpoint1 : endpoint2
         const id = Number(idText)
@@ -8540,11 +8494,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       joint2Input.addEventListener('input', () => {
         if (!groundCheckbox.checked) updateEndpointLine(2, joint2Input.value)
       })
-
-      const zeroNote = document.createElement('div')
-      zeroNote.className = 'bio-link-note-zero'
-      zeroNote.style.cssText = 'color:var(--bio-muted);font-size:11px;margin-top:8px;'
-      zeroNote.textContent = t('struct.link.note.zero')
 
       const selfNote = document.createElement('div')
       selfNote.className = 'bio-link-self-note'
@@ -8580,9 +8529,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         propertyNote,
         makeField(t('struct.link.field.ground'), groundWrap),
         axesGroup,
-        translation.group,
-        rotation.group,
-        zeroNote,
         selfNote,
         error,
         footer.row,
@@ -8600,9 +8546,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         propertyNote,
         groundCheckbox,
         axesInputs,
-        syncPropertyMode,
         syncGroundMode,
-        inputs: { ...translation.inputs, ...rotation.inputs },
         selfNote,
         error,
         footer,
@@ -8613,7 +8557,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 打开连接对话框（新建 / 编辑共用）。
      *
      * `draft.mode === 'edit'` 时端点坐标只读（编辑对话框不改几何），名称与
-     * 6 个刚度预填文档里的值；`create` 时端点来自两次点选，刚度默认全 0。
+     * 已引用的连接属性预填文档里的值；`create` 时端点来自两次点选，连接属性
+     * 必须由用户明确选择。
      */
     const openLinkDialog = (draft) => {
       if (linkDialog === null) {
@@ -8645,160 +8590,94 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       linkDialogParts.groundCheckbox.checked = draft.linkGround === true
-      // Link 属性下拉：来自当前文档的 `linkProperties`；引用缺失也显式列出。
+      // 连接属性下拉：来自当前文档的 `linkProperties`；占位项禁用，
+      // 已引用的属性缺失时显式列出并选中"已缺失"项。
       const properties = Array.isArray(store.document?.linkProperties)
         ? store.document.linkProperties
         : []
-      const propertyOptions = [{ value: '', label: t('struct.link.field.property-none') }]
-      for (const property of properties) {
-        if (typeof property?.id !== 'string' || property.id === '') continue
-        propertyOptions.push({
-          value: property.id,
-          label: `${String(property.name ?? property.id)}（${String(property.type ?? '')}）`,
-        })
-      }
-      const wantedProperty =
-        typeof draft.linkPropertyId === 'string' ? draft.linkPropertyId : ''
-      if (
-        wantedProperty !== '' &&
-        !propertyOptions.some((option) => option.value === wantedProperty)
-      ) {
-        propertyOptions.push({
-          value: wantedProperty,
-          label: t('struct.link.field.property-missing', { id: wantedProperty }),
-        })
-      }
-      if (typeof linkDialogParts.propertySelect.replaceChildren === 'function') {
-        linkDialogParts.propertySelect.replaceChildren()
-      } else {
-        linkDialogParts.propertySelect.textContent = ''
-      }
-      for (const option of propertyOptions) {
-        const node = document.createElement('option')
-        node.value = option.value
-        node.textContent = option.label
-        linkDialogParts.propertySelect.append(node)
-      }
-      linkDialogParts.propertySelect.value = wantedProperty
-      fillLinkStiffness(
-        draft.mode === 'edit' ? stiffnessFromLink({ stiffness: draft.stiffness }) : ['0', '0', '0', '0', '0', '0'],
-      )
-      linkDialogParts.syncPropertyMode()
+      applyLinkPropertyOptions(linkDialogParts.propertySelect, properties, draft.linkPropertyId)
       linkDialogParts.syncGroundMode()
       linkDialogParts.selfNote.style.display = isSelfConnection(draft.positions) ? 'block' : 'none'
       linkDialogParts.error.style.display = 'none'
       linkDialogParts.error.textContent = ''
       showDrawDialog(linkDialog)
-      // 焦点放在第一个刚度输入：用户来这个对话框就是为了填它（不是名字）。
-      linkDialogParts.inputs.UX.focus?.()
-      linkDialogParts.inputs.UX.select?.()
+      // 焦点放在连接属性下拉：编辑连接首先要确认它引用的属性。
+      linkDialogParts.propertySelect.focus?.()
     }
 
     /* ───────────── 连接属性浮窗（连续绘制用） ───────────── */
 
     /**
-     * 构建连续绘制连接的属性浮窗：名称 + 6 个刚度。
+     * 构建连续绘制连接的属性浮窗：名称 + 连接属性下拉。
      *
      * 与编辑弹窗（`buildLinkDialog`）分开：编辑仍保留"确定 / 取消"模态，
-     * 创建则一直在右上角，两点落点后直接按当前值创建并留在 link 模式。
+     * 创建则一直在右上角，两点落点后按选中的连接属性创建并留在 link 模式。
      */
     const buildLinkCreatePanel = () => {
       const dialog = document.createElement('div')
       dialog.className = 'bio-vdraw-dialog bio-link-dialog'
+      dialog.setAttribute('role', 'dialog')
+      dialog.setAttribute('aria-label', t('struct.link.dialog.properties'))
       applyStyle(
         dialog,
-        PROPERTY_PANEL_STYLE + 'min-width:360px;max-width:min(440px,calc(100% - 32px));',
+        // 连续绘制时只是一个轻量属性栏：只够放下两行字段，尽量少挡画布。
+        PROPERTY_PANEL_STYLE +
+          'box-sizing:border-box;min-width:0;width:232px;max-width:min(232px,calc(100% - 16px));padding:8px 10px;',
       )
       const title = document.createElement('div')
       title.className = 'bio-link-title'
       title.textContent = t('struct.link.dialog.properties')
       applyStyle(
         title,
-        'font-weight:600;font-size:13px;margin-bottom:8px;cursor:move;user-select:none;',
+        'font-weight:600;font-size:12px;line-height:1.35;margin:0;cursor:move;user-select:none;',
       )
       const hint = document.createElement('div')
       hint.className = 'bio-link-panel-hint'
       hint.textContent = t('struct.link.panel.hint')
-      applyStyle(hint, 'color:var(--bio-muted);font-size:11px;margin:0 0 8px;')
+      applyStyle(hint, 'color:var(--bio-muted);font-size:10px;line-height:1.35;margin:0 0 4px;')
       const nameInput = document.createElement('input')
       nameInput.type = 'text'
       nameInput.className = 'bio-link-name'
-      applyStyle(nameInput, INPUT_STYLE)
+      const compactInputStyle =
+        'width:132px;height:22px;padding:0 5px;box-sizing:border-box;border:1px solid var(--bio-line);' +
+        'border-radius:var(--bio-radius-md);background:var(--bio-field);color:var(--bio-text);' +
+        'font:11px ui-sans-serif,system-ui,sans-serif;'
+      applyStyle(nameInput, compactInputStyle)
       nameInput.placeholder = ''
-
-      const makeStiffnessGroup = (kind) => {
-        const group = document.createElement('div')
-        group.className = `bio-link-group bio-link-group-${kind}`
-        applyStyle(group, 'margin-top:8px;')
-        const heading = document.createElement('div')
-        applyStyle(heading, 'color:var(--bio-muted);margin-bottom:4px;')
-        heading.textContent =
-          kind === 'translation'
-            ? t('struct.link.field.translation')
-            : t('struct.link.field.rotation')
-        group.append(heading)
-        const row = document.createElement('div')
-        applyStyle(row, 'display:flex;gap:10px;')
-        const inputs = {}
-        for (const spec of LINK_AXES.filter((candidate) => candidate.kind === kind)) {
-          const cell = document.createElement('label')
-          applyStyle(cell, 'display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-width:0;')
-          const axis = document.createElement('span')
-          axis.textContent = spec.axis
-          applyStyle(axis, 'color:var(--bio-muted);font-size:11px;')
-          const input = document.createElement('input')
-          input.type = 'number'
-          input.step = 'any'
-          input.min = '0'
-          input.value = '0'
-          input.className = `${LINK_AXIS_INPUT_CLASS}${spec.axis.toLowerCase()}`
-          input.dataset.axis = spec.axis
-          applyStyle(input, `${INPUT_STYLE}width:100%;box-sizing:border-box;`)
-          const unit = document.createElement('span')
-          unit.className = 'bio-link-unit'
-          unit.textContent = spec.unit
-          applyStyle(unit, 'color:var(--bio-text-dim);font-size:10.5px;')
-          cell.append(axis, input, unit)
-          row.append(cell)
-          inputs[spec.axis] = input
-        }
-        group.append(row)
-        return { group, inputs }
-      }
-
-      const translation = makeStiffnessGroup('translation')
-      const rotation = makeStiffnessGroup('rotation')
-      const zeroNote = document.createElement('div')
-      zeroNote.className = 'bio-link-note-zero'
-      zeroNote.textContent = t('struct.link.note.zero')
-      applyStyle(zeroNote, 'color:var(--bio-text-dim);font-size:11px;margin-top:8px;')
+      const propertySelect = document.createElement('select')
+      propertySelect.className = 'bio-link-property'
+      applyStyle(propertySelect, compactInputStyle)
       const error = makeErrorBox()
       error.className = 'bio-link-error'
+      applyStyle(
+        error,
+        'display:none;margin:3px 0 0;padding:3px 6px;border-radius:var(--bio-radius-md);' +
+          'background:color-mix(in srgb,var(--bio-error) 16%,transparent);border:1px solid var(--bio-error);' +
+          'color:var(--bio-error-text);font:10px/1.4 ui-sans-serif,system-ui,sans-serif;white-space:pre-wrap;' +
+          'max-height:80px;overflow:auto;',
+      )
       const footer = makeCloseFooter(() => {
         pendingLinkCreate = null
         cancelDraw()
       })
-      dialog.append(
-        title,
-        hint,
-        makeField(t('struct.link.dialog.name'), nameInput),
-        translation.group,
-        rotation.group,
-        zeroNote,
-        error,
-        footer.row,
+      applyStyle(
+        footer.close,
+        DIALOG_BUTTON_STYLE.replace('height:26px;padding:0 12px;', 'height:22px;padding:0 8px;').replace(
+          'font:12px',
+          'font:11px',
+        ),
       )
-      const controls = [
-        nameInput,
-        ...Object.values(translation.inputs),
-        ...Object.values(rotation.inputs),
-      ]
-      for (const control of controls) {
-        control.addEventListener('input', () => {
-          setDisplay(error, 'none')
-          error.textContent = ''
-        })
-      }
+      const header = document.createElement('div')
+      header.className = 'bio-link-header'
+      applyStyle(header, 'display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:1px;')
+      header.append(title, footer.close)
+      dialog.append(
+        header,
+        hint,
+        makeField(t('struct.link.dialog.name'), nameInput, 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:3px 0;'),
+        makeField(t('struct.link.field.property'), propertySelect, 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:3px 0;'),
+        error,
+      )
       dialog.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return
         event.preventDefault()
@@ -8810,13 +8689,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return {
         dialog,
         nameInput,
-        inputs: { ...translation.inputs, ...rotation.inputs },
+        propertySelect,
         error,
-        footer,
       }
     }
 
-    /** 进入连接绘制时打开属性浮窗；名称和刚度保留，便于连续创建。 */
+    /**
+     * 进入连接绘制时打开属性浮窗。
+     *
+     * 名称清空、连接属性回到必选占位项（不自动选第一条）；没有连接属性时
+     * 立即在浮窗里提示先创建，提交时还会再拦一次。
+     */
     const openLinkCreatePanel = () => {
       if (linkCreatePanel === null) {
         linkCreateParts = buildLinkCreatePanel()
@@ -8824,20 +8707,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wrapper.append(linkCreatePanel)
       }
       pendingLinkCreate = null
+      const propertySelect = linkCreateParts.propertySelect
+      const properties = Array.isArray(store.document?.linkProperties)
+        ? store.document.linkProperties
+        : []
+      applyLinkPropertyOptions(propertySelect, properties, '')
       linkCreateParts.nameInput.value = ''
-      for (const spec of LINK_AXES) {
-        linkCreateParts.inputs[spec.axis].value = '0'
-      }
       linkCreateParts.error.textContent = ''
       setDisplay(linkCreateParts.error, 'none')
+      const selection = linkPropertySelection(properties, '')
+      if (!selection.ok) {
+        // 库为空 / 尚未选择时把错误直接摆在浮窗里，别等用户点完端点才说建不了。
+        linkCreateParts.error.textContent = selection.issues
+          .map((issue) => issue.message)
+          .join('\n')
+        setDisplay(linkCreateParts.error, 'block')
+      }
       setDisplay(linkCreatePanel, 'block')
     }
 
     /**
-     * 连续创建连接：两点落点后直接按当前浮窗刚度创建，成功留在 link 模式。
+     * 连续创建连接：两点落点后按浮窗里选中的连接属性创建，成功留在 link 模式。
      *
      * 与旧流程相同，先把两端坐标落成 joint，再创建 link；失败时在浮窗内
      * 报错并回到待取端点态，避免像旧模态那样卡在 confirming。
+     * 没有连接属性 / 未选择属性时在校验阶段就阻止，连端点 joint 都不会写。
      */
     const submitLinkCreate = async () => {
       if (reportLocked('link')) {
@@ -8865,13 +8759,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             : failDraw(continueDrawMode(drawState), stateError),
         )
       }
-      const parsed = stiffnessFromInputs(
-        LINK_AXES.map((spec) => parts.inputs[spec.axis].value),
-      )
-      if (!parsed.ok) {
-        finishAttempt(parsed.issues.map((issue) => issue.message).join('\n'))
+      const properties = Array.isArray(store.document?.linkProperties)
+        ? store.document.linkProperties
+        : []
+      const selection = linkPropertySelection(properties, parts.propertySelect?.value)
+      if (!selection.ok) {
+        finishAttempt(selection.issues.map((issue) => issue.message).join('\n'))
         return
       }
+      const propertyId = selection.linkPropertyId
       drawSaving = true
       try {
         const created = await postDraw('/api/struct/joints', {
@@ -8893,11 +8789,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         let payload
         try {
-          payload = createLinkPayload({
+          const linkOptions = {
             name: parts.nameInput.value,
             jointIds,
-            stiffness: parsed.stiffness,
-          })
+            linkPropertyId: propertyId,
+          }
+          payload = createLinkPayload(linkOptions)
         } catch (error) {
           finishAttempt(error instanceof Error ? error.message : String(error))
           return
@@ -8968,7 +8865,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         startRef: resolveLinkPointRef(positions[0]),
         endRef: ground ? undefined : resolveLinkPointRef(positions[1]),
         name: typeof member.name === 'string' ? member.name : '',
-        stiffness: member.stiffness,
         joints,
         beta: member.beta,
         linkAxes: member.linkAxes,
@@ -8981,24 +8877,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 保存连接（create / update）。
      *
-     * 失败**保留对话框与已填刚度**（任务要求）：服务端原因写进 `.bio-link-error`，
-     * 不关窗、不清输入。成功才退出绘制态（仅新建）并选中新 Link。
+     * 失败**保留对话框与已填字段**：服务端原因写进 `.bio-link-error`，不关窗、
+     * 不清输入。成功才退出绘制态（仅新建）并选中新 Link。
+     * 提交体只带 `linkPropertyId`（及名称 / 端点 / β / 局部轴 / 落地），
+     * 不再携带六刚度简写。
      */
     const submitLink = async () => {
       if (reportLocked('link')) return
       if (drawSaving || pendingLink === null || linkDialogParts === null) return
       const draft = pendingLink
-      const propertyId = String(linkDialogParts.propertySelect.value ?? '')
-      const usesProperty = propertyId !== ''
       const issues = []
-      let stiffness
-      if (!usesProperty) {
-        const parsed = stiffnessFromInputs(
-          LINK_AXES.map((spec) => linkDialogParts.inputs[spec.axis].value),
-        )
-        if (!parsed.ok) issues.push(...parsed.issues)
-        else stiffness = parsed.stiffness
+      const properties = Array.isArray(store.document?.linkProperties)
+        ? store.document.linkProperties
+        : []
+      const selection = linkPropertySelection(properties, linkDialogParts.propertySelect.value)
+      if (!selection.ok) {
+        issues.push(...selection.issues)
       }
+      const propertyId = selection.ok ? selection.linkPropertyId : ''
       const betaParsed = linkBetaFromInput(linkDialogParts.betaInput.value)
       if (!betaParsed.ok) issues.push(...betaParsed.issues)
       const axesParsed = linkAxesFromInputs({
@@ -9028,17 +8924,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let body
       try {
         if (draft.mode === 'edit') {
-          const options = { name: linkDialogParts.nameInput.value }
-          if (usesProperty) {
-            options.linkPropertyId = propertyId
-            // 切到属性引用：清掉旧 stiffness 简写（规范写盘只保留 linkPropertyId）。
-            if (Array.isArray(draft.stiffness)) options.stiffness = null
-          } else {
-            options.stiffness = stiffness
-            // 原来是属性引用、现在切回六刚度简写：显式清掉属性引用。
-            if (typeof draft.linkPropertyId === 'string' && draft.linkPropertyId !== '') {
-              options.linkPropertyId = null
-            }
+          const options = {
+            name: linkDialogParts.nameInput.value,
+            linkPropertyId: propertyId,
           }
           if (draft.beta !== undefined || betaParsed.beta !== 0) options.beta = betaParsed.beta
           if (axesParsed.linkAxes !== undefined) options.linkAxes = axesParsed.linkAxes
@@ -9092,11 +8980,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           body = createLinkPayload({
             name: linkDialogParts.nameInput.value,
             jointIds,
-            stiffness,
             beta: betaParsed.beta,
             linkAxes: axesParsed.linkAxes,
             linkGround: ground,
-            linkPropertyId: usesProperty ? propertyId : undefined,
+            linkPropertyId: propertyId,
           })
         }
         const result = await postDraw('/api/struct/links', body)
@@ -9110,7 +8997,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingLink = null
         // 文档快照要更新：连接本身不改变 `/api/state` 的几何，但"悬空端点"
-        // 与属性面板的刚度都读 `store.document`。
+        // 与属性面板的连接属性都读 `store.document`。
         await store.refreshDocument()
         if (draft.mode === 'create') {
           applyDrawState(exitDrawMode())
@@ -10496,32 +10383,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 不复用点画的 `drawPrompt`：轴线命令的步骤词是"圆心/半径/角度"，
      * 与构件/面/连接的词条不同；硬塞进去会让两套命令的状态文案互相漂移。
      */
-    const AXIS_PROMPT_HINT = '左键落点 · 坐标 x,y / @dx,dy / 距离<角度 · Enter 完成 · Esc 取消'
+    const AXIS_PROMPT_HINT = t('struct.auto.71501c5026')
 
     /** 下一步的提示文案（纯状态 → 文案，渲染在 `updateAxisPrompt`）。 */
     const axisPromptSpec = (state) => {
       if (state === null || typeof state !== 'object' || state.mode === null) return null
       if (state.stage === 'committing') {
-        return { message: '正在创建轴线…', hint: '等待服务端返回', options: [], busy: true }
+        return { message: t('struct.auto.140939af19'), hint: t('struct.auto.74757269b7'), options: [], busy: true }
       }
       const step = axisDrawStep(state)
       const points = Array.isArray(state.points) ? state.points : []
       const cursor = Array.isArray(state.cursor) ? state.cursor : null
       if (state.mode === AXIS_DRAW_MODES.line) {
         if (points.length === 0) {
-          return { message: 'AX 轴线：指定起点', hint: AXIS_PROMPT_HINT, options: [] }
+          return { message: t('struct.auto.7c59610e95'), hint: AXIS_PROMPT_HINT, options: [] }
         }
         const length =
           cursor === null ? Number.NaN : distance3(points[0], cursor)
         return {
-          message: 'AX 轴线：指定终点',
+          message: t('struct.auto.f484b34483'),
           hint:
             Number.isFinite(length) && length > DRAW_NODE_TOLERANCE
               ? `${formatLength(length)} · ${AXIS_PROMPT_HINT}`
               : AXIS_PROMPT_HINT,
           options: [
             {
-              label: '放弃',
+              label: t('struct.auto.e4fb40b855'),
               onSelect: () => {
                 axisDrawUndoPoint()
               },
@@ -10531,20 +10418,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (state.mode === AXIS_DRAW_MODES.polyline) {
         if (points.length === 0) {
-          return { message: 'AXP 多段轴线：指定起点', hint: AXIS_PROMPT_HINT, options: [] }
+          return { message: t('struct.auto.cae96a1eb2'), hint: AXIS_PROMPT_HINT, options: [] }
         }
         return {
-          message: `AXP 多段轴线：已收 ${points.length} 点，继续指定下一点（Enter 完成）`,
+          message: t('struct.auto.8db938b4e7', { p0: points.length }),
           hint: AXIS_PROMPT_HINT,
           options: [
             {
-              label: '闭合',
+              label: t('struct.auto.4dbce602db'),
               onSelect: () => {
                 axisDrawClose()
               },
             },
             {
-              label: '放弃上一点',
+              label: t('struct.auto.3338854d50'),
               onSelect: () => {
                 axisDrawUndoPoint()
               },
@@ -10556,36 +10443,43 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const label = (
         threePoint
           ? {
-              start: '指定起点',
-              second: '指定弧上一点',
-              end: '指定终点（三点确定外接圆）',
+              start: t('struct.auto.7bcf27df5a'),
+              second: t('struct.auto.1a0d270974'),
+              end: t('struct.auto.aee320b46e'),
             }
           : {
-              center: '指定圆心',
-              radius: '指定半径（点圆周上一点）',
-              'start-angle': '指定起始角（点方向位置）',
-              'end-angle': '指定终止角（点方向位置）',
+              center: t('struct.auto.588f96f406'),
+              radius: t('struct.auto.7a71c79968'),
+              'start-angle': t('struct.auto.b14b5c0e34'),
+              'end-angle': t('struct.auto.4afde48e38'),
             }
-      )[step?.key] ?? '指定下一点'
+      )[step?.key] ?? t('struct.auto.3ab0d4c47b')
       const options = []
       // 三点弧是四步圆弧之外的另一种**输入方式**：只在落第一个点之前提供，
       // 已收点后切换会悄悄丢掉用户已经点的位置。
       if (!threePoint && points.length === 0) {
         options.push({
-          label: '三点弧',
+          label: t('struct.auto.b1c18be031'),
           onSelect: () => {
             axisDrawSetVariant('three-point')
           },
         })
       }
       options.push({
-        label: '放弃',
+        label: t('struct.auto.e4fb40b855'),
         onSelect: () => {
           axisDrawUndoPoint()
         },
       })
       return {
-        message: `AXA ${threePoint ? '三点弧' : '圆弧'}轴线：${label}`,
+        message: t('struct.axisDraw.prompt.arc', {
+          kind: t(
+            threePoint
+              ? 'struct.axisDraw.kind.three-point'
+              : 'struct.axisDraw.kind.arc',
+          ),
+          label,
+        }),
         hint: AXIS_PROMPT_HINT,
         options,
       }
@@ -10601,7 +10495,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const spec = axisPromptSpec(axisDrawState)
         if (spec !== null && spec.busy !== true) {
           prompt.command(spec.message, {
-            hint: `错误：${axisDrawState.error}`,
+            hint: t('struct.auto.4a8fb0b1b2', { p0: axisDrawState.error }),
             options: spec.options,
             cancel: () => axisDrawCancel(),
           })
@@ -10805,7 +10699,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ...(variant === undefined ? {} : { variant }),
       })
       if (state.mode === null) {
-        return { started: false, message: state.error ?? '未知的轴线绘制类型' }
+        return { started: false, message: state.error ?? t('struct.auto.61a566718d') }
       }
       axisDrawCallbacks =
         callbacks !== null && typeof callbacks === 'object' ? callbacks : null
@@ -10820,7 +10714,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const spec = axisPromptSpec(state)
       return {
         started: true,
-        message: spec !== null ? spec.message : '轴线命令已开始',
+        message: spec !== null ? spec.message : t('struct.auto.f5ce0d6a0f'),
         mode: state.mode,
         commandId: resolved,
       }
@@ -10831,13 +10725,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (reportLocked('draw')) return false
       if (axisDrawSaving) return
       axisDrawSaving = true
-      prompt.busy('正在创建轴线…', { cancel: () => axisDrawCancel() })
+      prompt.busy(t('struct.auto.140939af19'), { cancel: () => axisDrawCancel() })
       let result = null
       try {
         result =
           axisDrawCallbacks !== null && typeof axisDrawCallbacks.onCommit === 'function'
             ? await axisDrawCallbacks.onCommit(curve)
-            : { ok: false, message: '没有写入入口（命令 provider 未接线）' }
+            : { ok: false, message: t('struct.auto.ee31714520') }
       } catch (error) {
         result = {
           ok: false,
@@ -10856,7 +10750,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           axisDrawState,
           result !== null && typeof result.message === 'string'
             ? result.message
-            : '创建轴线失败',
+            : t('struct.auto.79b86eb4e1'),
         ),
       )
       return false
@@ -10869,10 +10763,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const axisDrawAddPoint = (point) => {
       if (axisDrawState.mode === null) {
-        return { ok: false, message: '当前不在轴线绘制命令中' }
+        return { ok: false, message: t('struct.auto.15a1ebf017') }
       }
       if (axisDrawState.stage === 'committing' || axisDrawSaving) {
-        return { ok: false, message: '正在创建轴线，请稍候' }
+        return { ok: false, message: t('struct.auto.8dcc985508') }
       }
       const result = addAxisPoint(axisDrawState, point)
       applyAxisState(result.state)
@@ -10887,8 +10781,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** Enter / `完成`：按当前点数结束（多段线 / 失败重试）。 */
     const axisDrawFinish = () => {
-      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
-      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      if (axisDrawState.mode === null) return { ok: false, message: t('struct.auto.15a1ebf017') }
+      if (axisDrawSaving) return { ok: false, message: t('struct.auto.8dcc985508') }
       const result = finishAxisDraw(axisDrawState)
       applyAxisState(result.state)
       if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
@@ -10900,8 +10794,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** `闭合`：多段线收尾（不足三点拒绝）。 */
     const axisDrawClose = () => {
-      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
-      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      if (axisDrawState.mode === null) return { ok: false, message: t('struct.auto.15a1ebf017') }
+      if (axisDrawSaving) return { ok: false, message: t('struct.auto.8dcc985508') }
       const result = closeAxisPolyline(axisDrawState)
       applyAxisState(result.state)
       if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
@@ -10913,8 +10807,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** `放弃` / Backspace：撤回上一个点（失败时保留点序）。 */
     const axisDrawUndoPoint = () => {
-      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
-      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      if (axisDrawState.mode === null) return { ok: false, message: t('struct.auto.15a1ebf017') }
+      if (axisDrawSaving) return { ok: false, message: t('struct.auto.8dcc985508') }
       const result = undoAxisPoint(axisDrawState)
       applyAxisState(result.state)
       if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
@@ -10966,11 +10860,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 鼠标左键落点（画布内 CSS 坐标；验收钩子也走这里）。 */
     const axisDrawHandleClick = (x, y) => {
       if (axisDrawState.mode === null) {
-        return { ok: false, message: '当前不在轴线绘制命令中' }
+        return { ok: false, message: t('struct.auto.15a1ebf017') }
       }
       const point = axisPointAtCanvas(x, y)
       if (point === undefined) {
-        return { ok: false, message: '视线与工作平面平行，无法落点' }
+        return { ok: false, message: t('struct.auto.0ebff2fd61') }
       }
       return axisDrawAddPoint(point)
     }
@@ -10984,22 +10878,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const axisDrawSetVariant = (variant) => {
       if (axisDrawState.mode !== AXIS_DRAW_MODES.arc) {
-        return { ok: false, message: '当前不是圆弧轴线命令' }
+        return { ok: false, message: t('struct.auto.02f5704c86') }
       }
       if (
         variant !== AXIS_ARC_VARIANTS.threePoint &&
         variant !== AXIS_ARC_VARIANTS.centerRadius
       ) {
-        return { ok: false, message: `未知的圆弧输入方式：${String(variant ?? '')}` }
+        return { ok: false, message: t('struct.auto.52e1e7b3bc', { p0: String(variant ?? '') }) }
       }
       if (axisDrawState.variant === variant) {
-        return { ok: true, message: '输入方式未变' }
+        return { ok: true, message: t('struct.auto.7e8c9aa7ba') }
       }
       const points = Array.isArray(axisDrawState.points) ? axisDrawState.points : []
       if (points.length > 0) {
         return {
           ok: false,
-          message: '已经落点，不能再切换圆弧输入方式；请按 Esc 取消后重新输入 AXA',
+          message: t('struct.auto.b7fb8d610a'),
         }
       }
       const next = beginAxisDraw({ kind: axisCommandId ?? 'AXA', variant })
@@ -11008,8 +10902,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ok: true,
         message:
           variant === AXIS_ARC_VARIANTS.threePoint
-            ? '已切换为三点弧：依次指定起点、弧上一点、终点'
-            : '已切换为圆心/半径/起止角四步',
+            ? t('struct.auto.cf9bf94173')
+            : t('struct.auto.d76471026e'),
       }
     }
 
@@ -11128,7 +11022,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (point === undefined) {
         applyAxisState({
           ...axisDrawState,
-          error: '视线与工作平面平行，无法落点（请换一个视角或工作平面）',
+          error: t('struct.auto.2c9faa2913'),
         })
         return
       }

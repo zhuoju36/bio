@@ -41,6 +41,7 @@
  * 热路径上也不会产生垃圾。
  */
 
+import { t } from './i18n.js'
 import {
   createSnapSettings,
   isSnapKind,
@@ -292,7 +293,7 @@ export function isAxisSnapVisible(axis, options = {}) {
 
 /** 轴线候选的显示文字：`轴线 <名称或 #id> · <类型>`。 */
 function axisCandidateLabel(name, kindText) {
-  return `轴线 ${name} · ${kindText}`
+  return t('struct.auto.3b7a989c5b', { p0: name, p1: kindText })
 }
 
 /** 文档轴线 id → 轴线对象（同名 id 以第一条为准；坏 id 跳过）。 */
@@ -474,7 +475,7 @@ function collectCurveCandidates(curve, context, depth = 0) {
   const center =
     curve.kind === 'arc' || curve.kind === 'ellipse' ? normalizePoint(curve.center) : null
   if (center !== null && wants('center')) {
-    const label = axisCandidateLabel(name, '圆心')
+    const label = axisCandidateLabel(name, t('struct.auto.75656e25a0'))
     const index = counts.center
     const accepted = pushCandidate(
       {
@@ -512,7 +513,7 @@ function collectCurveCandidates(curve, context, depth = 0) {
           add(center, scale(yAxis, -minor)),
         ]
         for (let index = 0; index < quadrants.length; index += 1) {
-          const label = axisCandidateLabel(name, '象限')
+          const label = axisCandidateLabel(name, t('struct.auto.4e4d74f700'))
           const accepted = pushCandidate(
             {
               kind: 'quadrant',
@@ -610,7 +611,7 @@ export function axisSnapCandidates({
   const pushAxisFeatureCandidates = (axis) => {
     const { id, name, points, closed } = axis
     if (wants('endpoint')) {
-      const label = axisCandidateLabel(name, '端点')
+      const label = axisCandidateLabel(name, t('struct.auto.681829a781'))
       const pushEndpoint = (point, index, part) =>
         pushCandidate(
           {
@@ -645,7 +646,7 @@ export function axisSnapCandidates({
               kind: 'midpoint',
               point: midpoint,
               id: `axis:${id}:midpoint:0`,
-              label: axisCandidateLabel(name, '中点'),
+              label: axisCandidateLabel(name, t('struct.auto.427317adc4')),
               fullLabel: true,
               ref: { kind: 'axis', axisId: id, part: 'midpoint' },
             },
@@ -741,7 +742,7 @@ export function axisSnapCandidates({
                 kind: 'intersection',
                 point,
                 id: `axis:${first.id}:intersection:${index}`,
-                label: axisCandidateLabel(first.name, '交点(≈)'),
+                label: axisCandidateLabel(first.name, t('struct.auto.2ffb88fa93')),
                 fullLabel: true,
                 approximate: true,
                 ref: {
@@ -786,7 +787,7 @@ export function axisSnapCandidates({
 /* ───────────────────── M2：参照（只读底图）捕捉候选 ───────────────────── */
 
 function referenceSnapLabel(name, part) {
-  return `参照 ${name} · ${part}`
+  return t('struct.auto.56e16d769b', { p0: name, p1: part })
 }
 
 /** 参照几何的线段清单（只读显示数据；不参与拾取，只用于捕捉候选）。 */
@@ -897,7 +898,7 @@ export function referenceSnapCandidates({
             kind: 'endpoint',
             point,
             id: `reference:${segment.referenceId}:endpoint:${endpointIndex}`,
-            label: referenceSnapLabel(segment.referenceName, '端点'),
+            label: referenceSnapLabel(segment.referenceName, t('struct.auto.681829a781')),
             fullLabel: true,
             ref: {
               kind: 'reference',
@@ -928,7 +929,7 @@ export function referenceSnapCandidates({
           kind: 'midpoint',
           point: midpointOf(segment.from, segment.to),
           id: `reference:${segment.referenceId}:midpoint:${midpointIndex}`,
-          label: referenceSnapLabel(segment.referenceName, '中点'),
+          label: referenceSnapLabel(segment.referenceName, t('struct.auto.427317adc4')),
           fullLabel: true,
           ref: {
             kind: 'reference',
@@ -998,7 +999,7 @@ export function referenceSnapCandidates({
             kind: 'intersection',
             point,
             id: `reference:${first.referenceId}:intersection:${intersectionIndex}`,
-            label: referenceSnapLabel(first.referenceName, '交点(≈)'),
+            label: referenceSnapLabel(first.referenceName, t('struct.auto.2ffb88fa93')),
             fullLabel: true,
             approximate: true,
             ref: {

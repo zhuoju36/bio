@@ -10,7 +10,7 @@
  *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
  *  ③ M2/M3：打开 `concrete-frame` 夹具 → 求解 → 运行验算；站/组合/判据/
  *     GB 50010 公式（6.2.10、6.2.17、6.2.21、6.2.3/6.2.4、6.3.4、6.3.12）与 D/C；
- *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出 CSV/MD/HTML
+ *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出报告
  *     （P333 起打开不取数、点「查询」才加载，无 D/C 云图页签）；
  *  ⑤ M5：AI 工具（11 条，无运行验算）、只读/写盘确认、手册已登记；
  *     解耦（基础包无 concrete-design import；禁用插件后基础结构照常、/api/concrete 503）。
@@ -206,7 +206,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 构件设计页签 8 条命令（P334 移除「范围与限制」；新增选择组合验算）', commandIds.join(','))
+  expect(commandIds.length === 7, 'M0 构件设计页签 7 条命令（P334 移除「范围与限制」；新增选择组合验算；导出并入结果对话框）', commandIds.join(','))
   for (const id of [
     'concrete.preferences',
     'concrete.groups',
@@ -215,7 +215,6 @@ try {
     'concrete.run-combinations',
     'concrete.results',
     'concrete.cloud',
-    'concrete.export',
   ]) {
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
@@ -487,9 +486,11 @@ try {
   expect(concreteCloudStore.providerId === 'concrete.dc', 'P331 三维云图选中 concrete.dc provider', String(concreteCloudStore.providerId))
   expect((await page.locator('.bio-concrete-dialog').count()) === 0, 'P331 三维云图不再弹结果对话框')
 
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.export"]').click()
-  await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '导出对话框')
-  expect((await page.locator('.bio-concrete-dialog').innerText()).includes('Markdown'), 'M4 导出支持 Markdown')
+  // 导出报告已并入结果对话框，作为与控制项/结果表并列的页签。
+  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框')
+  await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '导出报告' }).click()
+  expect((await page.locator('.bio-concrete-dialog').innerText()).includes('Markdown'), 'M4 导出报告页签支持 Markdown')
   const downloadPromise = page.waitForEvent('download', { timeout: 15000 })
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '导出 CSV' }).click()
   const download = await downloadPromise

@@ -2431,6 +2431,12 @@ test('设置：导航按语义分组、当前项有强调条与 aria-current，f
     const noop = (): (() => void) => () => {}
     shell.registerSettingsSection({ id: 'test.model', title: '测试模型', group: 'model', render: noop })
     shell.registerSettingsSection({ id: 'test.plugin', title: '测试插件', group: 'plugins', render: noop })
+    shell.registerSettingsSection({
+      id: 'test.plugin-market',
+      title: '测试插件市场',
+      group: 'plugin-management',
+      render: noop,
+    })
     shell.registerSettingsSection({ id: 'test.project', title: '测试项目', group: 'project', render: noop })
     shell.openSettings()
 
@@ -2441,10 +2447,27 @@ test('设置：导航按语义分组、当前项有强调条与 aria-current，f
     )
 
     // 平台自带的「界面语言」让「界面」组必然存在；顺序固定为
-    // 界面 → 模型与单位 → 插件 → 项目（与分组数组一致）。
+    // 界面 → 模型与单位 → 插件管理 → 插件设置 → 项目（与分组数组一致）。
     assert.deepEqual(
       byClass(root, 'bio-settings-nav-title').map((element) => element.textContent),
-      ['界面', '模型与单位', '插件', '项目'],
+      ['界面', '模型与单位', '插件管理', '插件设置', '项目'],
+    )
+    const navGroups = byClass(root, 'bio-settings-nav-group')
+    const pluginGroup = navGroups.find((group) => group.firstChild?.textContent === '插件设置')
+    const pluginManagementGroup = navGroups.find(
+      (group) => group.firstChild?.textContent === '插件管理',
+    )
+    assert.ok(pluginGroup !== undefined, '应有「插件设置」组')
+    assert.ok(pluginManagementGroup !== undefined, '应有独立的「插件管理」组')
+    assert.deepEqual(
+      byClass(pluginGroup, 'bio-settings-nav-item').map((item) => item.dataset['section']),
+      ['test.plugin'],
+      '插件配置应留在「插件设置」组',
+    )
+    assert.deepEqual(
+      byClass(pluginManagementGroup, 'bio-settings-nav-item').map((item) => item.dataset['section']),
+      ['test.plugin-market'],
+      '插件管理入口应单独归入「插件管理」组',
     )
     const items = byClass(root, 'bio-settings-nav-item')
     const project = items.find((element) => element.dataset['section'] === 'test.project')

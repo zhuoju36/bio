@@ -9276,16 +9276,13 @@ async function handleRequest(
         }
       }
 
-      // 材料 / 工程量统计（ADR-0086 / ADR-0105）的 CSV 导出复用统一文件 I/O：
+      // 工程量统计（ADR-0105）的 CSV 导出复用统一文件 I/O：
       // `?format=csv` 正常返回 CSV 字节；带 `sink=path&path=` 时由下面的
       // `respondExportWithSink` 写盘并回 JSON（路径安全 / 原子写 / 覆盖口径都在
       // 既有实现里，插件不另造）。
-      let takeoffSink:
-        | { readonly sink: FileSink | undefined; readonly prefix: 'material-takeoff' | 'quantity-takeoff' }
-        | undefined
+      let takeoffSink: { readonly sink: FileSink | undefined; readonly prefix: 'quantity-takeoff' } | undefined
       if (
-        (url.pathname === '/api/struct/material-takeoff' ||
-          url.pathname === '/api/struct/quantity-takeoff') &&
+        url.pathname === '/api/struct/quantity-takeoff' &&
         request.method === 'GET' &&
         url.searchParams.get('format') === 'csv'
       ) {
@@ -9297,10 +9294,7 @@ async function handleRequest(
         }
         takeoffSink = {
           sink: sinkQuery.sink,
-          prefix:
-            url.pathname === '/api/struct/quantity-takeoff'
-              ? 'quantity-takeoff'
-              : 'material-takeoff',
+          prefix: 'quantity-takeoff',
         }
       }
       let routeResult

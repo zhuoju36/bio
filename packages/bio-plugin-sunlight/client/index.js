@@ -194,7 +194,7 @@ const plugin = {
       // 只提示一次：面板顶部有常驻说明，重复 toast 会变成噪声。
       notify(t('sunlight.viewport-missing'), 'warn')
     } else {
-      notify('api.viewport 没有 registerSceneProvider；日照阴影与累计日照云图不会出现在视口里。', 'warn')
+      notify(t('sunlight.notice.no-scene-provider'), 'warn')
     }
 
     /**

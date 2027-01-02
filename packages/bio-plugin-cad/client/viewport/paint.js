@@ -18,6 +18,7 @@ import { layoutTextEntity, resolveTextHeight } from '../text-layout.js'
 import { modelToPaper } from '../layouts.js'
 import { arcPolyline } from '../geometry.js'
 import { TOOLS } from '../tools.js'
+import { t } from '../i18n.js'
 
 const LAYER_COLORS = {
   轴网: '#5f6b78',
@@ -451,7 +452,7 @@ function drawLayoutSpace(context, deps) {
   if (hover !== undefined && hover.worldX !== undefined && layout.viewports.length === 0) {
     context.fillStyle = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
     context.font = '13px system-ui, sans-serif'
-    context.fillText('这个布局还没有视口：点功能区「新建视口」', pageLeft + 16, pageTop + 24)
+    context.fillText(t("cad.paint.there-is-no-viewport-for-this-layout-yet-click-n"), pageLeft + 16, pageTop + 24)
   }
   context.restore()
 }
@@ -482,7 +483,7 @@ export function drawScene(deps) {
   if (!drawing) {
     context.fillStyle = '#7d8b9a'
     context.font = '13px system-ui, sans-serif'
-    context.fillText('正在读取图纸…', 16, h / 2)
+    context.fillText(t("cad.paint.loading-drawing"), 16, h / 2)
     return
   }
 
@@ -608,35 +609,35 @@ export function drawScene(deps) {
   const inLayout = space !== undefined && space !== 'model'
   hud.textContent =
     inLayout && layout !== null && layout !== undefined
-      ? `${drawing.title} · 布局「${layout.name}」 · ${layout.viewports.length} 个视口`
+      ? t("cad.paint.p0-layout-p1-p2-viewports", { p0: String(drawing.title), p1: String(layout.name), p2: String(layout.viewports.length) })
       : `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
         (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
 
   const toolLabel = TOOLS[tool]?.label ?? tool
   const snapLabel = !snapEnabled
-    ? '关（F3）'
+    ? t("cad.paint.off-f3")
     : [
-        snapOptions.endpoint ? '端点' : null,
-        snapOptions.midpoint ? '中点' : null,
-        snapOptions.center ? '圆心' : null,
-        snapOptions.quadrant ? '象限' : null,
-        snapOptions.intersection ? '交点' : null,
-        snapOptions.perpendicular ? '垂足' : null,
-        snapOptions.tangent ? '切点' : null,
-        snapOptions.nearest ? '最近' : null,
+        snapOptions.endpoint ? t("cad.commands.endpoint") : null,
+        snapOptions.midpoint ? t("cad.commands.midpoint") : null,
+        snapOptions.center ? t("cad.commands.center") : null,
+        snapOptions.quadrant ? t("cad.paint.quadrant") : null,
+        snapOptions.intersection ? t("cad.commands.intersection") : null,
+        snapOptions.perpendicular ? t("cad.commands.perpendicular") : null,
+        snapOptions.tangent ? t("cad.commands.tangent") : null,
+        snapOptions.nearest ? t("cad.paint.recent") : null,
       ]
         .filter(Boolean)
-        .join('+') || '关'
+        .join('+') || t("cad.tooltable.off")
   const layoutLabel =
     inLayout && layout !== null && layout !== undefined
-      ? `布局 ${layout.name}${selectedViewportId === null || selectedViewportId === undefined ? '' : ` · 视口 #${selectedViewportId}`}`
-      : '模型空间'
-  const unsavedMark = dirty === true ? '● 未保存 · ' : ''
+      ? t("cad.paint.layout-p0p1", { p0: String(layout.name), p1: String(selectedViewportId === null || selectedViewportId === undefined ? '' : t("cad.paint.viewport-p0", { p0: String(selectedViewportId) })) })
+      : t("cad.commands.model-space")
+  const unsavedMark = dirty === true ? t("cad.paint.unsaved") : ''
   const baseStatus =
-    `工具 ${toolLabel} · ${layoutLabel} · 捕捉 ${snapLabel}` +
-    ` · 图元 ${editor.visibleEntities().length}/${editor.entities.length}` +
-    ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
+    t("cad.paint.tools-p0-p1-capture-p2", { p0: String(toolLabel), p1: String(layoutLabel), p2: String(snapLabel) }) +
+    t("cad.paint.graph-entity-p0-p1", { p0: String(editor.visibleEntities().length), p1: String(editor.entities.length) }) +
+    t("cad.paint.selected-p0-undoable-p1", { p0: String(editor.selection.size), p1: String(editor.stack.size) }) +
     // 点击-点击框选的第二步：在画布状态栏也给出提示（命令坞另有 prompt）
-    (boxSelectPending === true ? ' · 指定对角点' : '')
+    (boxSelectPending === true ? t("cad.paint.specify-opposite-corner") : '')
   status.textContent = unsavedMark + (statusOverride ?? baseStatus)
 }

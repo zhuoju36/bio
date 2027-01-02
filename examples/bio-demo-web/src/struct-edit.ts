@@ -40,7 +40,7 @@
  * `issues` 是**全部**问题（不是第一条）：点画对话框按字段把红框打在对应输入上，
  * 一次列全才能改一次就成功。每条形如
  * `{ code, message, field, severity }`，`field` 指到请求体路径
- * （`member.points[1]`、`member.sectionId`、`support.preset`、`link.stiffness[3]`…）。
+ * （`member.points[1]`、`member.sectionId`、`support.preset`、`link.linkPropertyId`…）。
  *
  * ## 为什么全部走 `edit()`
  *
@@ -52,7 +52,7 @@
  *
  * `edit()` 回调里抛错时，前面的写入已经进了命令栈——"改一半再报错"会让撤销粒度
  * 与用户预期对不上。所以字段级校验（种类、端点、截面/材料引用、长度、Link 的
- * 坐标/刚度）全部在 `edit()` 之前完成，一次列全。`edit()` 之后再做一次
+ * 属性引用 / 局部轴）全部在 `edit()` 之前完成，一次列全。`edit()` 之后再做一次
  * `validateProjectDocument`，把"改完的文档还有哪些问题"随成功响应带出去
  * （编辑本身不回滚，撤销是一条命令）。
  *
@@ -5050,8 +5050,6 @@ export interface MemberV7Info {
   readonly name?: string
   /** Link 专用：引用的 Link 属性 id（v10）。 */
   readonly linkPropertyId?: string
-  /** Link 专用：兼容简写刚度（仅在没有 linkPropertyId 时生效）。 */
-  readonly stiffness?: readonly number[]
   /** Link 专用：绕局部 1 轴的转角（弧度）。 */
   readonly beta?: number
   /** Link 专用：显式局部轴（零长 / 落地 Link）。 */
@@ -5165,7 +5163,6 @@ function memberV7Info(member: DocumentMemberV8): MemberV7Info {
       ? {}
       : {
           ...(member.linkPropertyId === undefined ? {} : { linkPropertyId: member.linkPropertyId }),
-          ...(member.stiffness === undefined ? {} : { stiffness: [...member.stiffness] }),
           ...(member.beta === undefined ? {} : { beta: member.beta }),
           ...(member.linkAxes === undefined
             ? {}
@@ -7223,16 +7220,16 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
 /* ══════════════════ 连接（Link）：v7 里是 members 的 kind:'link' ══════════════════
  *
  * 旧 `POST /api/struct/links { link:{ positions } }` 的坐标入口已删除；v7 的
- * 连接与构件同构：两端是 **joint id**（`link.joints`），刚度仍按全局 6 个
- * 对角分量存。请求体只有坐标（positions）时显式 4xx，不做"坐标 → joint"再
- * 换算（那会让端点身份变成按坐标合并出来的新身份）。
+ * 连接与构件同构：两端是 **joint id**（`link.joints`），v10 起刚度必须通过
+ * `linkPropertyId` 引用 `linkProperties`，不再接受内联的 6 个对角分量。
+ * 请求体只有坐标（positions）时显式 4xx，不做"坐标 → joint"再换算（那会让
+ * 端点身份变成按坐标合并出来的新身份）。
  * ═════════════════════════════════════════════════════════════════════════════ */
 
 /** Link 允许的字段（创建用；旧的 positions 单独识别并 4xx）。 */
 const LINK_DEFINITION_FIELDS = [
   'kind',
   'joints',
-  'stiffness',
   'linkPropertyId',
   'beta',
   'linkAxes',
@@ -7243,84 +7240,12 @@ const LINK_DEFINITION_FIELDS = [
 /** Link 补丁允许的字段（`kind` 不可改；其余新字段与创建共用语义）。 */
 const LINK_PATCH_FIELDS = [
   'joints',
-  'stiffness',
   'linkPropertyId',
   'beta',
   'linkAxes',
   'linkGround',
   'name',
 ] as const
-
-/** 6 个非负有限刚度；逐分量列问题，全 0 单独拒绝。 */
-function parseLinkStiffness(
-  raw: unknown,
-  field: string,
-): { readonly ok: true; readonly stiffness: SixDof } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!Array.isArray(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-stiffness-invalid',
-          `${field} 必须是 6 个非负有限数 [kX,kY,kZ,kθX,kθY,kθZ]（平动 N/m、转动 N·m/rad），` +
-            `实际 ${describeValue(raw)}。`,
-          field,
-        ),
-      ],
-    }
-  }
-  const issues: StructEditIssue[] = []
-  const values: number[] = []
-  for (const [index, candidate] of raw.entries()) {
-    const label = `k${String(index + 1)}`
-    if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
-      issues.push(
-        issue(
-          'link-stiffness-nonfinite',
-          `${field}[${index}]（${label}）不是有限数值（实际 ${describeValue(candidate)}）；` +
-            'NaN / Infinity 会让刚度矩阵无法组装。',
-          `${field}[${index}]`,
-        ),
-      )
-      continue
-    }
-    if (candidate < 0) {
-      issues.push(
-        issue(
-          'link-stiffness-negative',
-          `${label} 不能为负（${field}[${index}]=${candidate}）：负刚度会让结构自激失稳。`,
-          `${field}[${index}]`,
-        ),
-      )
-      continue
-    }
-    values.push(candidate)
-  }
-  if (raw.length !== 6) {
-    issues.push(
-      issue(
-        'link-stiffness-invalid',
-        `${field} 必须有 6 个分量（实际 ${raw.length} 个）；量级顺序 [kX,kY,kZ,kθX,kθY,kθZ]。`,
-        field,
-      ),
-    )
-  }
-  if (issues.length > 0) return { ok: false, issues }
-  if (values.every((value) => value === 0)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-stiffness-all-zero',
-          '六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 对刚度矩阵没有任何贡献；' +
-            '请至少给一个非零刚度，或不要新建这条连接。',
-          field,
-        ),
-      ],
-    }
-  }
-  return { ok: true, stiffness: values as unknown as SixDof }
-}
 
 /**
  * 连接的两端 joint id：通常 2 个、存在；`linkGround === true` 时允许 1 个
@@ -7583,6 +7508,21 @@ function linkLegacyGeometryIssue(raw: Record<string, unknown>): StructEditIssue 
   )
 }
 
+/**
+ * v10 的 Link 不再接受内联六刚度：请求里出现 `stiffness`（包括显式 null）
+ * 一律报错，不静默清理。它属于旧 v9 / 早期 v10 的输入形态，只由迁移入口
+ * （`migrateDocumentToCurrent`）转换成 linear 属性，写接口不做兼容。
+ */
+function linkStiffnessUnsupportedIssue(raw: Record<string, unknown>, field: string): StructEditIssue | undefined {
+  if (!Object.hasOwn(raw, 'stiffness')) return undefined
+  return issue(
+    'link-stiffness-not-supported',
+    `${field} 不再支持：v10 的 Link 必须通过 linkPropertyId 引用 linkProperties 中的连接属性；` +
+      '内联六刚度 stiffness（包括显式 null）已移除，请删除该字段并把六分量写入 Link 属性。',
+    field,
+  )
+}
+
 /** 连接成功响应（带派生 warning：悬空端点必须当场告诉用户）。 */
 function linkSuccess(
   service: StructEditService,
@@ -7611,11 +7551,12 @@ function linkSuccess(
 }
 
 /**
- * `POST /api/struct/links`：**只收 v7 请求体**（`{ link:{ joints, stiffness, name? } }`）。
+ * `POST /api/struct/links`：**只收 v7/v10 请求体**（`{ link:{ joints, linkPropertyId, name? } }`）。
  *
  * 端点名为了兼容旧调用方（AI 工具 / 脚本）保留；`action:'create'|'update'` 走
  * v7 连接写入口，`action:'remove'` 删除 `kind:'link'` 构件。旧 `positions` 坐标体
- * 显式 4xx（`legacy-v6-edit-removed`）。
+ * 显式 4xx（`legacy-v6-edit-removed`）。v10 的 Link 必须引用 Link 属性，
+ * 请求里的 `stiffness` 也显式 4xx（`link-stiffness-not-supported`）。
  */
 export function linksRequest(service: StructEditService, payload: unknown): StructEditResult {
   if (!isRecord(payload)) {
@@ -7653,7 +7594,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         issue(
           'link-invalid',
           '新建连接需要 link 对象：{"action":"create","link":' +
-            '{"kind":"link","joints":[1,2],"stiffness":[0,0,1e6,0,0,0]}}。' +
+            '{"kind":"link","joints":[1,2],"linkPropertyId":"linkprop-1"}}。' +
             `实际 ${describeValue(rawLink)}。`,
           'link',
         ),
@@ -7661,6 +7602,8 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     }
     const legacy = linkLegacyGeometryIssue(rawLink)
     if (legacy !== undefined) return fail([legacy])
+    const unsupportedStiffness = linkStiffnessUnsupportedIssue(rawLink, 'link.stiffness')
+    if (unsupportedStiffness !== undefined) return fail([unsupportedStiffness])
     const unknown = Object.keys(rawLink).filter(
       (key) => !(LINK_DEFINITION_FIELDS as readonly string[]).includes(key),
     )
@@ -7708,40 +7651,29 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
       linkGround.kind === 'value' ? linkGround.value : undefined,
     )
     if (!joints.ok) return fail(joints.issues)
-    const hasStiffness = rawLink['stiffness'] !== undefined
-    if (!hasStiffness && linkPropertyId.kind !== 'value') {
+    if (linkPropertyId.kind !== 'value') {
       return fail([
         issue(
-          'link-stiffness-required',
-          'Link 至少需要 linkPropertyId（引用 linkProperties 里的属性）或 stiffness' +
-            '（6 个兼容对角刚度，N/m、N·m/rad）之一；两者都没有时这条连接没有任何刚度定义。',
-          'link',
+          'link-property-required',
+          'Link 必须提供 linkPropertyId（引用 linkProperties 里的 Link 属性）：' +
+            'v10 不再接受内联六刚度 stiffness。请先用 struct.list_link_properties 查可用属性，' +
+            '并把六分量写入一条 Link 属性。',
+          'link.linkPropertyId',
         ),
       ])
     }
-    let stiffness: SixDof | undefined
-    if (hasStiffness) {
-      const parsed = parseLinkStiffness(rawLink['stiffness'], 'link.stiffness')
-      if (!parsed.ok) return fail(parsed.issues)
-      stiffness = parsed.stiffness
-    }
-    if (linkPropertyId.kind === 'value') {
-      const referenceIssue = linkPropertyReferenceIssue(
-        document,
-        linkPropertyId.value,
-        'link.linkPropertyId',
-      )
-      if (referenceIssue !== undefined) return fail([referenceIssue])
-    }
+    const referenceIssue = linkPropertyReferenceIssue(
+      document,
+      linkPropertyId.value,
+      'link.linkPropertyId',
+    )
+    if (referenceIssue !== undefined) return fail([referenceIssue])
     const name = rawLink['name']
     if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
       return fail([issue('link-name-invalid', `连接名称必须是非空字符串（实际 ${describeValue(name)}）。`, 'link.name')])
     }
     const definition: Record<string, unknown> = { kind: 'link', joints: joints.joints }
-    // 并存时两个字段都写入：契约以 linkPropertyId 为准并让 v10 校验器
-    // 产出 `member-link-property-stiffness-ignored` warning（不升硬错误）。
-    if (stiffness !== undefined) definition['stiffness'] = stiffness
-    if (linkPropertyId.kind === 'value') definition['linkPropertyId'] = linkPropertyId.value
+    definition['linkPropertyId'] = linkPropertyId.value
     if (beta.kind === 'value') definition['beta'] = beta.value
     if (linkAxes.kind === 'value') definition['linkAxes'] = linkAxes.value
     if (linkGround.kind === 'value') definition['linkGround'] = linkGround.value
@@ -7772,11 +7704,13 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     }
     const legacy = linkLegacyGeometryIssue(rawPatch)
     if (legacy !== undefined) return fail([legacy])
+    const unsupportedStiffness = linkStiffnessUnsupportedIssue(rawPatch, 'patch.stiffness')
+    if (unsupportedStiffness !== undefined) return fail([unsupportedStiffness])
     if (Object.keys(rawPatch).length === 0) {
       return fail([
         issue(
           'link-patch-empty',
-          '连接补丁没有给出任何要修改的字段；请至少给 joints / stiffness / linkPropertyId / ' +
+          '连接补丁没有给出任何要修改的字段；请至少给 joints / linkPropertyId / ' +
             'beta / linkAxes / linkGround / name 之一（可选字段用 null 清除）。',
           'patch',
         ),
@@ -7850,18 +7784,6 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         ),
       ])
     }
-    let effectiveStiffness: SixDof | undefined = existing.stiffness
-    if (rawPatch['stiffness'] !== undefined) {
-      if (rawPatch['stiffness'] === null) {
-        patch['stiffness'] = null
-        effectiveStiffness = undefined
-      } else {
-        const parsed = parseLinkStiffness(rawPatch['stiffness'], 'patch.stiffness')
-        if (!parsed.ok) return fail(parsed.issues)
-        patch['stiffness'] = parsed.stiffness
-        effectiveStiffness = parsed.stiffness
-      }
-    }
     if (linkPropertyId.kind === 'value') patch['linkPropertyId'] = linkPropertyId.value
     else if (linkPropertyId.kind === 'clear') patch['linkPropertyId'] = null
     if (beta.kind === 'value') patch['beta'] = beta.value
@@ -7883,13 +7805,13 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         'patch.linkPropertyId',
       )
       if (referenceIssue !== undefined) return fail([referenceIssue])
-    } else if (effectiveStiffness === undefined) {
+    } else {
       return fail([
         issue(
-          'link-stiffness-required',
-          '清除 linkPropertyId 后这条 Link 既没有 Link 属性也没有 stiffness（6 个兼容对角刚度）：' +
-            '请同时给出 stiffness，或改引用到另一条 Link 属性。',
-          Object.hasOwn(rawPatch, 'linkPropertyId') ? 'patch.linkPropertyId' : 'patch.stiffness',
+          'link-property-required',
+          '这条 Link 缺少 linkPropertyId：v10 的 Link 必须引用 linkProperties 中的连接属性，' +
+            '不能清除或省略它（也不再用内联 stiffness 兜底）。请给出新的 linkPropertyId。',
+          'patch.linkPropertyId',
         ),
       ])
     }

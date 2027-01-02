@@ -50,8 +50,6 @@ export const REQUIRED_TOPICS = [
   'modeling-workflow',
   'geometry-move',
   'members-sections-materials',
-  // 结构材料统计（ADR-0086）：默认内置插件，按材料汇总/构件明细只读派生体积与质量。
-  'material-takeoff',
   // 结构工程量统计（ADR-0105）：默认内置插件，按组派生内外表面积、体积、重量与质量。
   'quantity-takeoff',
   'loads-cases-combinations',
@@ -187,8 +185,6 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-bim/client/tools.js'),
       // 多高层结构（ADR-0085）：可选 Addon 的服务端工具表（只读 name/impact/description）。
       import('../packages/bio-plugin-struct-multistory/src/tools.ts'),
-      // 结构材料统计（ADR-0086）：默认内置插件服务端工具表。
-      import('../packages/bio-plugin-struct-material-takeoff/src/tools.ts'),
       // 结构工程量统计（ADR-0105）：默认内置插件服务端工具表。
       import('../packages/bio-plugin-struct-quantity-takeoff/src/tools.ts'),
     ])
@@ -221,7 +217,6 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     structSelectionModule,
     bimToolsModule,
     multistoryToolsModule,
-    materialTakeoffToolsModule,
     quantityTakeoffToolsModule,
   ] = modules
   const noAnalysis = () => undefined
@@ -324,8 +319,6 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 多高层结构（ADR-0085）：可选官方 Addon。工具只在插件装载时登记；手册生成
     // 不启动 profile，因此直接取工具工厂（不执行 handler）。
     ...tagExecution(multistoryToolsModule.multistoryTools({ analysis: noAnalysis }), 'server'),
-    // 材料统计（ADR-0086）：默认内置；工具只在插件装载时登记，这里只取工厂定义。
-    ...tagExecution(materialTakeoffToolsModule.materialTakeoffTools({ analysis: noAnalysis }), 'server'),
     // 工程量统计（ADR-0105）：默认内置；同上只取工厂定义。
     ...tagExecution(quantityTakeoffToolsModule.quantityTakeoffTools({ analysis: noAnalysis }), 'server'),
   ]
@@ -559,7 +552,6 @@ const STRUCT_SKILL_TOPIC_GROUPS = {
       'supports-links-rigidlinks',
       'groups-stages',
       'import-export',
-      'material-takeoff',
       'quantity-takeoff',
     ],
   },
@@ -889,7 +881,6 @@ function renderStructTopicsIndex({ topics, structTools, optionalAddonTools = [] 
     'multistory',
     'groups-stages',
     'import-export',
-    'material-takeoff',
     'quantity-takeoff',
     'errors-troubleshooting',
     'steel-design',

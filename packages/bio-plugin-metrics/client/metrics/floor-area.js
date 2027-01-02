@@ -35,6 +35,7 @@
  * - `floors` 与 `footprint` 都没有 → 拒绝（连层数或基底都无从谈起）。
  */
 
+import { t } from '../i18n.js'
 import { polygonArea2d } from './footprint-union.js'
 
 /** 缺省参考层高（mm）：ADR-0067 §2 "高度 / 默认参考层高"。 */
@@ -59,7 +60,7 @@ export const UNSPECIFIED_USE_TYPE = '未分类'
  */
 export function computeBuildingAreas(building, options = {}) {
   if (building === null || typeof building !== 'object' || Array.isArray(building)) {
-    return { ok: false, reason: '建筑必须是对象' }
+    return { ok: false, reason: t('metrics.a-building-must-be-an-object') }
   }
   const settings = options !== null && typeof options === 'object' ? options : {}
   const id = typeof building.id === 'string' && building.id !== '' ? building.id : null
@@ -67,14 +68,14 @@ export function computeBuildingAreas(building, options = {}) {
     typeof settings.label === 'string' && settings.label !== ''
       ? settings.label
       : id === null
-        ? '建筑（无 id）'
-        : `建筑 "${id}"`
+        ? t('metrics.building-no-id')
+        : t('metrics.building-0', { 0: id })
 
   const height = building.height
   if (!Number.isFinite(height) || height <= 0) {
     return {
       ok: false,
-      reason: `${label}：height 必须是有限正数（mm），实际 ${String(height)}`,
+      reason: t('metrics.0-height-must-be-a-finite-positive-number-mm', { 0: label, 1: String(height) }),
     }
   }
 
@@ -85,9 +86,9 @@ export function computeBuildingAreas(building, options = {}) {
   if (!Number.isFinite(referenceFloorHeight) || referenceFloorHeight <= 0) {
     return {
       ok: false,
-      reason: `${label}：referenceFloorHeight 必须是有限正数（mm），实际 ${String(
+      reason: t('metrics.0-referencefloorheight-must-be-a-finite', { 0: label, 1: String(
         referenceFloorHeight,
-      )}`,
+      ) }),
     }
   }
 
@@ -101,7 +102,7 @@ export function computeBuildingAreas(building, options = {}) {
 
   const rawFloors = building.floors
   if (rawFloors !== undefined && rawFloors !== null && !Array.isArray(rawFloors)) {
-    return { ok: false, reason: `${label}：floors 必须是数组` }
+    return { ok: false, reason: t('metrics.0-floors-must-be-an-array', { 0: label }) }
   }
   const floors = Array.isArray(rawFloors) ? rawFloors : []
 
@@ -115,29 +116,29 @@ export function computeBuildingAreas(building, options = {}) {
   if (floors.length > 0) {
     for (let index = 0; index < floors.length; index += 1) {
       const floor = floors[index]
-      const floorLabel = `${label} 第 ${index + 1} 层`
+      const floorLabel = t('metrics.0-storey-1', { 0: label, 1: index + 1 })
       if (floor === null || typeof floor !== 'object' || Array.isArray(floor)) {
-        return { ok: false, reason: `${floorLabel}：不是对象` }
+        return { ok: false, reason: t('metrics.0-not-an-object', { 0: floorLabel }) }
       }
       const areaMm2 = floor.area
       if (!Number.isFinite(areaMm2) || areaMm2 <= 0) {
         return {
           ok: false,
-          reason: `${floorLabel}：area 必须是有限正数（mm²），实际 ${String(
+          reason: t('metrics.0-area-must-be-a-finite-positive-number-mm-got', { 0: floorLabel, 1: String(
             areaMm2,
-          )}——缺逐层面积时请整体改用 height + footprint 的估算口径，不拿基底面积冒充切片面积`,
+          ) }),
         }
       }
       const grossFactor = floor.grossFactor === undefined ? 1 : floor.grossFactor
       if (!Number.isFinite(grossFactor) || grossFactor < 0) {
         return {
           ok: false,
-          reason: `${floorLabel}：grossFactor 必须是有限非负数，实际 ${String(grossFactor)}`,
+          reason: t('metrics.0-grossfactor-must-be-a-finite-non-negative', { 0: floorLabel, 1: String(grossFactor) }),
         }
       }
       const counted = floor.counted === undefined ? true : floor.counted
       if (typeof counted !== 'boolean') {
-        return { ok: false, reason: `${floorLabel}：counted 必须是布尔值` }
+        return { ok: false, reason: t('metrics.0-counted-must-be-a-boolean', { 0: floorLabel }) }
       }
       grossArea += areaMm2 / MM2_PER_M2
       if (counted) countedArea += (areaMm2 * grossFactor) / MM2_PER_M2
@@ -147,7 +148,7 @@ export function computeBuildingAreas(building, options = {}) {
     if (footprintAreaMm2 === null) {
       return {
         ok: false,
-        reason: `${label}：既没有 floors（逐层面积）也没有 footprint（基底轮廓），无法计算（不猜）`,
+        reason: t('metrics.0-has-neither-floors-per-storey-areas-nor', { 0: label }),
       }
     }
     floorCount = Math.max(1, Math.round(height / referenceFloorHeight))
@@ -157,9 +158,9 @@ export function computeBuildingAreas(building, options = {}) {
     estimated = true
     method = 'estimated'
     warning =
-      `${label}：未切分楼层，按 height / 参考层高（${referenceFloorHeight} mm）四舍五入为 ` +
-      `${floorCount} 层、每层面积 = 基底 ${formatNumber(baseAreaM2)} m² 估算；` +
-      '这是估算值，不是精确切片值。'
+      t('metrics.0-unsliced-storeys-rounded-using-height', { 0: label, 1: referenceFloorHeight }) +
+      t('metrics.0-storeys-each-area-footprint-1-m-estimated', { 0: floorCount, 1: formatNumber(baseAreaM2) }) +
+      t('metrics.this-is-an-estimate-not-an-exact-slice-value')
   }
 
   const useType =
@@ -188,26 +189,26 @@ export function computeBuildingAreas(building, options = {}) {
 /** 校验基底轮廓并返回面积（mm²）；退化输入给出带建筑 label 的 reason。 */
 function validateFootprint(footprint, label) {
   if (!Array.isArray(footprint)) {
-    return { ok: false, reason: `${label}：footprint 必须是 [x, y][] 数组` }
+    return { ok: false, reason: t('metrics.0-footprint-must-be-an-x-y-array', { 0: label }) }
   }
   if (footprint.length < 3) {
     return {
       ok: false,
-      reason: `${label}：footprint 只有 ${footprint.length} 个点，至少需要 3 个`,
+      reason: t('metrics.0-footprint-has-only-1-points-at-least-3-are', { 0: label, 1: footprint.length }),
     }
   }
   for (let index = 0; index < footprint.length; index += 1) {
     const point = footprint[index]
     if (!Array.isArray(point) || point.length < 2) {
-      return { ok: false, reason: `${label}：footprint[${index}] 不是 [x, y]` }
+      return { ok: false, reason: t('metrics.0-footprint-1-is-not-x-y', { 0: label, 1: index }) }
     }
     if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
-      return { ok: false, reason: `${label}：footprint[${index}] 含非有限坐标` }
+      return { ok: false, reason: t('metrics.0-footprint-1-contains-non-finite-coordinates', { 0: label, 1: index }) }
     }
   }
   const area = polygonArea2d(footprint)
   if (!(area > 0)) {
-    return { ok: false, reason: `${label}：footprint 面积为 0（轮廓退化）` }
+    return { ok: false, reason: t('metrics.0-footprint-area-is-0-degenerate-outline', { 0: label }) }
   }
   return { ok: true, area }
 }

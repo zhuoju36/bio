@@ -32,6 +32,8 @@
  * - 缩进代码块、脚注、数学公式、HTML 实体解码。
  */
 
+import { t } from './i18n.js'
+
 /* ────────────────────────────── 语法常量 ────────────────────────────── */
 
 /**
@@ -851,9 +853,9 @@ function renderCodeBlock(block, doc, options) {
 
   const button = createElement(doc, 'button', 'bio-ai-md-copy')
   button.type = 'button'
-  button.textContent = '复制'
-  button.title = '复制代码'
-  button.setAttribute('aria-label', '复制代码')
+  button.textContent = t('ai.markdown.copy')
+  button.title = t('ai.markdown.copy-code')
+  button.setAttribute('aria-label', t('ai.markdown.copy-code'))
   button.addEventListener('click', () => {
     const copy = typeof options.copyText === 'function' ? options.copyText : defaultCopyText
     let result
@@ -864,22 +866,22 @@ function renderCodeBlock(block, doc, options) {
     }
     Promise.resolve(result).then((ok) => {
       if (ok === false) {
-        button.textContent = '复制失败'
-        button.title = '复制失败：当前环境不允许写入剪贴板'
+        button.textContent = t('ai.markdown.copy-failed')
+        button.title = t('ai.markdown.copy-failed-hint')
         return
       }
-      button.textContent = '已复制'
-      button.title = '已复制到剪贴板'
+      button.textContent = t('ai.markdown.copied')
+      button.title = t('ai.markdown.copied-hint')
       const delay = options.copyFeedbackMs === undefined ? 1200 : options.copyFeedbackMs
       if (delay > 0 && typeof setTimeout === 'function') {
         const timer = setTimeout(() => {
-          button.textContent = '复制'
-          button.title = '复制代码'
+          button.textContent = t('ai.markdown.copy')
+          button.title = t('ai.markdown.copy-code')
         }, delay)
         if (typeof timer?.unref === 'function') timer.unref()
       }
     }).catch(() => {
-      button.textContent = '复制失败'
+      button.textContent = t('ai.markdown.copy-failed')
     })
   })
   head.append(button)
@@ -923,7 +925,10 @@ function renderList(block, parent, doc, options) {
       checkbox.checked = item.task === true
       checkbox.disabled = true
       checkbox.className = 'bio-ai-md-task'
-      checkbox.setAttribute('aria-label', item.task === true ? '已完成' : '未完成')
+      checkbox.setAttribute(
+        'aria-label',
+        item.task === true ? t('ai.markdown.task-done') : t('ai.markdown.task-todo'),
+      )
       li.append(checkbox)
       const body = createElement(doc, 'span', 'bio-ai-md-task-body')
       renderItemContent(item.blocks, body, doc, options, block.tight)

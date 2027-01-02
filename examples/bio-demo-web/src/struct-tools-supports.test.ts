@@ -7,8 +7,8 @@
  *    编组引用时整条拒绝，错误里点名引用方；
  *  - 结点支座 / 局部系 / Link / 刚性连接的增改删各占**恰好一步**历史，
  *    失败不写文档、不占步；支座是结点属性（ADR-0057），没有支座 id；
- *  - 非法自由度掩码、全 0 刚度、负刚度、缺弹簧、自连接等都由领域层拒绝，
- *    不是工具层悄悄放行；
+ *  - 非法自由度掩码、内联 Link 刚度（含旧的全 0 / 负刚度输入）、缺 Link 属性、
+ *    缺弹簧、自连接等都由服务端显式拒绝，不是工具层悄悄放行；
  *  - 同一能力在 **HTTP 请求层**（`jointPatchRequest` / `linksRequest` /
  *    `rigidLinksRequest` / `nodesRequest`）与工具层给出同一结论。
  *
@@ -171,6 +171,20 @@ function undoSteps(harness: Harness): number {
   return harness.session.historyState().undoSteps
 }
 
+/** 为 Link 建一条 linear 属性（v10 Link 必须通过 linkPropertyId 引用）。 */
+function addLinearLinkProperty(harness: Harness, name = '连接属性'): string {
+  let propertyId = ''
+  harness.workbench.edit((store) => {
+    propertyId = store.addLinkProperty({
+      id: '',
+      name,
+      type: 'linear',
+      directions: { U3: { effectiveStiffness: 1e6 } },
+    })
+  })
+  return propertyId
+}
+
 function numberField(value: Record<string, unknown>, key: string): number {
   const field = value[key]
   assert.equal(typeof field, 'number', `${key} 应为数字`)
@@ -252,10 +266,11 @@ test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并�
   const created = await call(harness, 'struct.add_joint', { point: [3, 3, 0] })
   assert.equal(created.ok, true, created.ok ? '' : created.error)
   const jointId = created.ok ? numberField(created.value, 'id') : 0
+  const propertyId = addLinearLinkProperty(harness)
   const linked = await call(harness, 'struct.add_link', {
     link: {
       joints: [jointId, memberJointId(harness, 2, 'j')],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: propertyId,
     },
   })
   assert.equal(linked.ok, true, linked.ok ? '' : linked.error)
@@ -476,29 +491,31 @@ test('工具 execute 同时容忍 HTTP 契约的 null（绕过 runTool schema �
 
 /* ────────────────────────────── Link ────────────────────────────── */
 
-test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且不写', async () => {
+test('Link：add/update/delete 走 linkPropertyId；内联 stiffness（含 null）拒绝且不写', async () => {
   const harness = createHarness()
+  const propertyId = addLinearLinkProperty(harness, '主连接属性')
+  const nextPropertyId = addLinearLinkProperty(harness, '新连接属性')
   const before = undoSteps(harness)
 
   const added = await call(harness, 'struct.add_link', {
     link: {
       joints: [memberJointId(harness, 1, 'i'), memberJointId(harness, 1, 'j')],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: propertyId,
     },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   const linkId = added.ok ? numberField(added.value, 'id') : 0
   assert.equal(linksOf(documentOf(harness))?.length, 1)
-  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [0, 0, 1e6, 0, 0, 0])
+  assert.equal(linksOf(documentOf(harness))?.[0]?.linkPropertyId, propertyId)
   assert.equal(undoSteps(harness), before + 1)
 
   const updated = await call(harness, 'struct.update_link', {
     id: linkId,
-    patch: { stiffness: [1e6, 0, 0, 0, 0, 0], name: 'K1' },
+    patch: { linkPropertyId: nextPropertyId, name: 'K1' },
   })
   assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
   assert.equal(linksOf(documentOf(harness))?.[0]?.name, 'K1')
-  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0])
+  assert.equal(linksOf(documentOf(harness))?.[0]?.linkPropertyId, nextPropertyId)
 
   const cleared = await call(harness, 'struct.update_link', {
     id: linkId,
@@ -513,12 +530,14 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
     [0, 0, 0, 0, 0, 0],
     [0, -1, 0, 0, 0, 0],
     [0, 0, 1e6, 0, 0],
+    null,
   ]) {
     const rejected = await call(harness, 'struct.update_link', {
       id: linkId,
       patch: { stiffness },
     })
-    assert.equal(rejected.ok, false, `刚度 ${JSON.stringify(stiffness)} 必须拒绝`)
+    assert.equal(rejected.ok, false, `内联 stiffness ${JSON.stringify(stiffness)} 必须拒绝`)
+    if (!rejected.ok) assert.match(rejected.error, /link-stiffness-not-supported/)
   }
   assert.equal(undoSteps(harness), before + 3, '非法刚度不占撤销步，也不改文档')
 
@@ -527,7 +546,7 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
   assert.equal(linksOf(documentOf(harness))?.length ?? 0, 0)
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
-  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0], '撤销恢复改后的连接')
+  assert.equal(linksOf(documentOf(harness))?.[0]?.linkPropertyId, nextPropertyId, '撤销恢复改后的连接')
 })
 
 test('Link 派生 warning：悬空端点随成功响应返回，不静默', async () => {
@@ -536,10 +555,11 @@ test('Link 派生 warning：悬空端点随成功响应返回，不静默', asyn
   const second = await call(harness, 'struct.add_joint', { point: [21, 0, 0] })
   assert.equal(first.ok && second.ok, true)
   if (!first.ok || !second.ok) return
+  const propertyId = addLinearLinkProperty(harness, '悬空端点连接属性')
   const added = await call(harness, 'struct.add_link', {
     link: {
       joints: [numberField(first.value, 'id'), numberField(second.value, 'id')],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: propertyId,
     },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
@@ -613,6 +633,8 @@ test('刚性连接：add/update/delete；非法自由度 / 自连接拒绝；cle
 
 test('HTTP 同一能力：nodes 删除被引用拒绝；supports/links/rigid-links 增改删一致', () => {
   const harness = createHarness()
+  const propertyId = addLinearLinkProperty(harness, 'HTTP 连接属性')
+  const nextPropertyId = addLinearLinkProperty(harness, 'HTTP 新连接属性')
   const created = nodesRequest(harness.workbench, { action: 'create', point: [3, 3, 0] })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   const jointId = created.ok ? created.id ?? 0 : 0
@@ -620,7 +642,7 @@ test('HTTP 同一能力：nodes 删除被引用拒绝；supports/links/rigid-lin
     action: 'create',
     link: {
       joints: [jointId, memberJointId(harness, 2, 'j')],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: propertyId,
     },
   })
   assert.equal(linked.ok, true, linked.ok ? '' : JSON.stringify(linked.issues))
@@ -654,7 +676,7 @@ test('HTTP 同一能力：nodes 删除被引用拒绝；supports/links/rigid-lin
   const linkUpdated = linksRequest(harness.workbench, {
     action: 'update',
     id: linkId,
-    patch: { stiffness: [1e6, 0, 0, 0, 0, 0] },
+    patch: { linkPropertyId: nextPropertyId },
   })
   assert.equal(linkUpdated.ok, true, linkUpdated.ok ? '' : JSON.stringify(linkUpdated.issues))
   const linkRemoved = linksRequest(harness.workbench, { action: 'remove', id: linkId })

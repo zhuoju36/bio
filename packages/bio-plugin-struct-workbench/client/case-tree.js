@@ -335,7 +335,7 @@ async function removeCaseResult(view, name) {
   const confirmFn = resolveConfirm(view?.api, view?.confirm)
   if (
     confirmFn !== undefined &&
-    (await confirmFn(t('workbench.case-tree.delete-result-hint') || `确定删除工况「${name}」的结果？`)) !== true
+    (await confirmFn(t('workbench.case-tree.delete-result-hint') || t('workbench.auto.14f0bfcbc1', { p0: name }))) !== true
   ) {
     return
   }
@@ -796,7 +796,7 @@ export function createCaseTreePanel(store) {
                   'padding:2px 6px;margin-bottom:4px;border-left:2px solid var(--bio-warn);' +
                   'color:var(--bio-warn);font:11px system-ui,sans-serif',
               },
-              '结果已过期：请重新求解以更新状态',
+              t('workbench.auto.9747d8f25e'),
             ),
           ]
         : []

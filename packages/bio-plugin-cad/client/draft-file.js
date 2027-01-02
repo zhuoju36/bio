@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 图纸文件的**展示口径**（纯函数；对话框 / 参照管理器 / 状态栏共用）。
  *
@@ -48,11 +49,11 @@ export function describeDraftFile(file) {
   if (file === null || typeof file !== 'object') return ''
   const format = file.format ?? draftFileFormat(file.name)
   if (format === null) return ''
-  const parts = [format === 'dwg' ? 'DWG 只读' : 'DXF']
+  const parts = [format === 'dwg' ? t("cad.file.dwg-read-only") : 'DXF']
   const size = formatBytes(file.bytes)
   if (size !== '') parts.push(size)
   if (format === 'dwg' && typeof file.bytes === 'number' && file.bytes > DRAFT_LARGE_FILE_BYTES) {
-    parts.push('大图纸')
+    parts.push(t("cad.file.large-drawing"))
   }
   return parts.join(' · ')
 }
@@ -67,21 +68,21 @@ export function openDialogHint(file) {
   const format = file?.format ?? draftFileFormat(file?.name)
   if (format !== 'dwg') {
     return (
-      '支持 DXF 与 DWG。DWG 为只读，默认最多加载 20 万个实体；' +
-      'DXF 可编辑并保存回图纸目录。'
+      t("cad.file.supports-dxf-and-dwg-dwg-is-read-only-and-can-lo") +
+      t("cad.file.dxf-can-be-edited-and-saved-back-to-the-drawing")
     )
   }
   if (typeof file.bytes === 'number' && file.bytes > DRAFT_LARGE_FILE_BYTES) {
     return (
-      `该文件 ${formatBytes(file.bytes)}（大图纸）：默认只加载顶层图元与块名清单，` +
-      '块内图元不展开（块可在「块管理器 → 未加载的块」按需加载）；' +
-      '可在下方「块加载」选「全部块」或传 blocksMode:"all" 整份打开。' +
-      '解析仍需约 20 秒（acadrust 先读整份文件），但首屏不再组装 350 万块内图元。'
+      t("cad.file.the-file-p0-large-drawing-only-the-top-level-ent", { p0: String(formatBytes(file.bytes)) }) +
+      t("cad.file.the-graphics-entities-in-the-block-are-not-expan") +
+      t("cad.file.you-can-select-all-blocks-in-block-loading-below") +
+      t("cad.file.parsing-still-takes-about-20-seconds-acadrust-re")
     )
   }
   const base =
-    'DWG 为只读（不写回）。小图纸默认加载全部块定义与块内图元；' +
-    '如被截断，可指定图层重开，或在后台补全全量索引。'
+    t("cad.file.dwg-is-read-only-no-write-back-small-drawings-lo") +
+    t("cad.file.if-it-is-truncated-you-can-specify-the-layer-to")
   return base
 }
 
@@ -108,11 +109,11 @@ export function draftLoadNotice(loadState) {
   const total = formatCount(loadState.totalEntities)
   const limit =
     typeof loadState.maxEntities === 'number'
-      ? `，上限 ${formatCount(loadState.maxEntities)}`
+      ? t("cad.file.limit-p0", { p0: String(formatCount(loadState.maxEntities)) })
       : ''
   return (
-    `已截断显示 ${emitted} / ${total} 个实体${limit}。` +
-    '可按图层重新打开，或在后台补全全量索引。'
+    t("cad.file.truncated-display-of-p0-p1-entities-p2", { p0: String(emitted), p1: String(total), p2: String(limit) }) +
+    t("cad.file.you-can-reopen-it-by-layer-or-complete-the-full")
   )
 }
 
@@ -121,14 +122,14 @@ export function draftLoadNotice(loadState) {
  */
 export function describeXrefMeta(ref) {
   if (ref === null || typeof ref !== 'object') return ''
-  if (ref.missing === true) return '文件缺失'
+  if (ref.missing === true) return t("cad.file.file-missing")
   const format = (ref.format ?? draftFileFormat(ref.name) ?? 'dxf').toUpperCase()
-  const parts = [`${format}${ref.readOnly === true || format === 'DWG' ? ' 只读' : ''}`]
+  const parts = [`${format}${ref.readOnly === true || format === 'DWG' ? t("cad.file.read-only") : ''}`]
   // 顶层图元 + 块内图元 = 用户实际看到的实体数；只有旧数据没有 emitted 时才退回 entityCount。
   const count = Number.isFinite(ref.emittedEntities) ? ref.emittedEntities : (ref.entityCount ?? 0)
-  parts.push(`${formatCount(count)} 个图元`)
+  parts.push(t("cad.dialogs.p0-entities", { p0: String(formatCount(count)) }))
   if (ref.truncated === true) {
-    parts.push(`共 ${formatCount(ref.totalEntities)}（已截断）`)
+    parts.push(t("cad.file.p0-total-truncated", { p0: String(formatCount(ref.totalEntities)) }))
   }
   return parts.join(' · ')
 }

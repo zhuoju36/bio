@@ -32,6 +32,7 @@
  * 不可用并给 warning——不拿首层面积或 0 补猜。
  */
 
+import { t } from '../i18n.js'
 import { unionFootprints } from './footprint-union.js'
 import {
   DEFAULT_REFERENCE_FLOOR_HEIGHT,
@@ -70,10 +71,10 @@ export const SITE_STATUS_UNBOUND = 'unbound'
  */
 export function computeMetrics(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    return { ok: false, reason: 'computeMetrics 的输入必须是对象' }
+    return { ok: false, reason: t('metrics.computemetrics-input-must-be-an-object') }
   }
   if (!Array.isArray(input.buildings)) {
-    return { ok: false, reason: 'buildings 必须是数组' }
+    return { ok: false, reason: t('metrics.buildings-must-be-an-array') }
   }
   const referenceFloorHeight =
     input.referenceFloorHeight === undefined
@@ -82,7 +83,7 @@ export function computeMetrics(input) {
   if (!Number.isFinite(referenceFloorHeight) || referenceFloorHeight <= 0) {
     return {
       ok: false,
-      reason: `referenceFloorHeight 必须是有限正数（mm），实际 ${String(referenceFloorHeight)}`,
+      reason: t('metrics.referencefloorheight-must-be-a-finite-positive', { 0: String(referenceFloorHeight) }),
     }
   }
 
@@ -96,10 +97,10 @@ export function computeMetrics(input) {
   for (let index = 0; index < input.buildings.length; index += 1) {
     const raw = input.buildings[index]
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-      return { ok: false, reason: `第 ${index + 1} 个建筑：不是对象` }
+      return { ok: false, reason: t('metrics.building-0-not-an-object', { 0: index + 1 }) }
     }
     const hasId = typeof raw.id === 'string' && raw.id !== ''
-    const label = hasId ? `建筑 "${raw.id}"` : `第 ${index + 1} 个建筑（无 id）`
+    const label = hasId ? t('metrics.building-0', { 0: raw.id }) : t('metrics.building-0-no-id', { 0: index + 1 })
     const computed = computeBuildingAreas(raw, { referenceFloorHeight, label })
     if (computed.ok !== true) return { ok: false, reason: computed.reason }
     buildings.push(computed.building)
@@ -184,42 +185,42 @@ export function computeMetrics(input) {
   const estimatedBuildings = buildings.filter((building) => building.estimated)
   if (estimatedBuildings.length > 0) {
     const names = estimatedBuildings
-      .map((building) => (building.id === null ? '（未命名）' : `"${building.id}"`))
+      .map((building) => (building.id === null ? t('metrics.unnamed') : `"${building.id}"`))
       .join('、')
     warnings.push(
-      `${names} 未切分楼层，面积按「height / ${referenceFloorHeight} mm 四舍五入层数 × 基底面积」` +
-        '估算（method: estimated）；估算值不与精确切片值混同。',
+      t('metrics.0-has-unsliced-storeys-area-uses-height-1-mm', { 0: names, 1: referenceFloorHeight }) +
+        t('metrics.as-an-estimate-method-estimated-estimates-are'),
     )
   }
   if (footprintMissing) {
     warnings.push(
-      '部分建筑没有 footprint：基底面积只统计了有轮廓的建筑，建筑密度不可用；' +
-        '不按 0 或首层面积补猜。',
+      t('metrics.some-buildings-have-no-footprint-base-area') +
+        t('metrics.no-guessing-with-0-or-first-floor-area'),
     )
   }
   if (union.exact !== true) {
     warnings.push(
-      `基底投影并集包含非正交轮廓，按 ${union.resolution}×${union.resolution} 网格采样估算` +
-        '（method: grid-sampling）；这是估算值，不是精确并集面积。',
+      t('metrics.the-footprint-union-contains-non-orthogonal', { 0: union.resolution, 1: union.resolution }) +
+        t('metrics.method-grid-sampling-this-is-an-estimate-not-an'),
     )
   }
   if (farOverLimit === true) {
     warnings.push(
-      `容积率 ${formatFar(far)} 超过规划上限 ${formatFar(constraints.maxFar)}。`,
+      t('metrics.far-0-exceeds-the-planned-limit-1', { 0: formatFar(far), 1: formatFar(constraints.maxFar) }),
     )
   }
   if (densityOverLimit === true) {
     warnings.push(
-      `建筑密度 ${formatPercent(density)} 超过规划上限 ${formatPercent(
+      t('metrics.building-density-0-exceeds-the-planned-limit-1', { 0: formatPercent(density), 1: formatPercent(
         constraints.maxDensity,
-      )}。`,
+      ) }),
     )
   }
   if (heightOverLimit === true) {
     warnings.push(
-      `最高建筑高度 ${formatHeight(maxHeight / 1000)} 超过规划限高 ${formatHeight(
+      t('metrics.tallest-building-height-0-exceeds-the-planned', { 0: formatHeight(maxHeight / 1000), 1: formatHeight(
         constraints.maxHeight / 1000,
-      )}。`,
+      ) }),
     )
   }
 
@@ -260,13 +261,13 @@ function normalizeSiteInput(site) {
     return { ok: true, netAreaMm2: null, constraints: {} }
   }
   if (typeof site !== 'object' || Array.isArray(site)) {
-    return { ok: false, reason: 'site 必须是对象' }
+    return { ok: false, reason: t('metrics.site-must-be-an-object') }
   }
 
   let netAreaMm2 = null
   if (site.netArea !== undefined && site.netArea !== null) {
     if (!Number.isFinite(site.netArea) || site.netArea <= 0) {
-      return { ok: false, reason: `site.netArea 必须是有限正数（mm²），实际 ${String(site.netArea)}` }
+      return { ok: false, reason: t('metrics.site-netarea-must-be-a-finite-positive-number', { 0: String(site.netArea) }) }
     }
     netAreaMm2 = site.netArea
   }
@@ -275,7 +276,7 @@ function normalizeSiteInput(site) {
   const rawConstraints = site.constraints
   if (rawConstraints !== undefined && rawConstraints !== null) {
     if (typeof rawConstraints !== 'object' || Array.isArray(rawConstraints)) {
-      return { ok: false, reason: 'site.constraints 必须是对象' }
+      return { ok: false, reason: t('metrics.site-constraints-must-be-an-object') }
     }
     for (const key of ['maxFar', 'maxDensity', 'maxHeight']) {
       const value = rawConstraints[key]
@@ -283,7 +284,7 @@ function normalizeSiteInput(site) {
       if (!Number.isFinite(value) || value <= 0) {
         return {
           ok: false,
-          reason: `site.constraints.${key} 必须是有限正数，实际 ${String(value)}`,
+          reason: t('metrics.site-constraints-0-must-be-a-finite-positive', { 0: key, 1: String(value) }),
         }
       }
       constraints[key] = value

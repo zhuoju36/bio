@@ -10,6 +10,7 @@
  * expressID。没有任何输入控件——查看器不能改 IFC。
  */
 
+import { t } from './i18n.js'
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
 import { disciplineLabel, typeLabel } from '@building-in-one/bio-bim-view'
 import { selectionText, selectionTypeLabel } from './selection-messages.js'
@@ -29,7 +30,7 @@ export const PROPERTIES_SELECTORS = Object.freeze({
 export function createPropertiesPanel(store, api) {
   return {
     id: PROPERTIES_PANEL_ID,
-    title: 'BIM 属性',
+    title: t("bim.bim-properties"),
     slot: 'right',
     group: 'properties',
     order: 10,
@@ -41,7 +42,7 @@ export function createPropertiesPanel(store, api) {
       const root = createEl(doc, 'div', 'bio-bim-props')
       const head = createEl(doc, 'div', 'bio-bim-head')
       const titleRow = createEl(doc, 'div', 'bio-bim-title-row')
-      titleRow.append(createEl(doc, 'span', 'bio-bim-title', 'BIM 属性'))
+      titleRow.append(createEl(doc, 'span', 'bio-bim-title', t("bim.bim-properties")))
       head.append(titleRow)
       const body = createEl(doc, 'div', 'bio-bim-props-body')
       root.append(head, body)
@@ -79,7 +80,7 @@ export function createPropertiesPanel(store, api) {
             doc,
             'div',
             'bio-bim-muted',
-            `来自 ${links.size} 个链接 · ${selectionText('selection.types', {}, { doc })}`,
+            t("bim.from-0-links-1", { 0: links.size, 1: selectionText('selection.types', {}, { doc }) }),
           ),
         )
         const rows = createEl(doc, 'div', 'bio-bim-multi-types')
@@ -122,21 +123,21 @@ export function createPropertiesPanel(store, api) {
           const empty = createEl(doc, 'div', 'bio-bim-empty')
           empty.dataset.bimPropsEmpty = ''
           empty.textContent = state.links.length === 0
-            ? '尚未打开项目或导入 IFC 链接。'
-            : '在模型树里选择一个构件，查看它的链接、类型、GUID、楼层与属性集。'
+            ? t("bim.no-project-is-open-and-no-ifc-links-are-imported")
+            : t("bim.select-an-element-in-the-model-tree-to-see-its")
           body.append(empty)
           return
         }
         const fields = createEl(doc, 'div', 'bio-bim-fields')
-        appendField(doc, fields, '链接', `${link.displayName}（${disciplineLabel(link.discipline)}）`, 'link')
-        appendField(doc, fields, '类型', `${typeLabel(primary.type)}（${primary.type}）`, 'type')
-        appendField(doc, fields, '名称', primary.name ?? '（未命名）', 'name')
+        appendField(doc, fields, t("bim.links"), `${link.displayName}（${disciplineLabel(link.discipline)}）`, 'link')
+        appendField(doc, fields, t("bim.type"), `${typeLabel(primary.type)}（${primary.type}）`, 'type')
+        appendField(doc, fields, t("bim.name"), primary.name ?? t("bim.unnamed"), 'name')
         appendField(doc, fields, 'GUID', primary.guid ?? '—', 'guid')
-        appendField(doc, fields, '楼层', primary.storeyName ?? '（不在楼层下）', 'storey')
+        appendField(doc, fields, t("bim.storey"), primary.storeyName ?? t("bim.not-under-a-storey"), 'storey')
         body.append(fields)
 
         if (link.propertiesLoading) {
-          body.append(createEl(doc, 'div', 'bio-bim-empty', '正在读取属性…'))
+          body.append(createEl(doc, 'div', 'bio-bim-empty', t("bim.loading-properties")))
           return
         }
         if (link.propertiesError !== null && link.propertiesError !== undefined) {
@@ -145,13 +146,13 @@ export function createPropertiesPanel(store, api) {
           return
         }
         if (!Array.isArray(link.propertySets) || link.propertySets.length === 0) {
-          body.append(createEl(doc, 'div', 'bio-bim-empty', '这个构件没有属性集（IfcPropertySet）。'))
+          body.append(createEl(doc, 'div', 'bio-bim-empty', t("bim.this-element-has-no-property-sets-ifcpropertyset")))
           return
         }
         for (const set of link.propertySets) {
           const section = createEl(doc, 'section', 'bio-bim-set')
           section.dataset.bimPropSet = set.name ?? ''
-          const heading = createEl(doc, 'h4', 'bio-bim-set-title', set.name ?? '（未命名属性集）')
+          const heading = createEl(doc, 'h4', 'bio-bim-set-title', set.name ?? t("bim.unnamed-property-set"))
           section.append(heading)
           const table = createEl(doc, 'table', 'bio-bim-table')
           const tbody = createEl(doc, 'tbody')

@@ -13,10 +13,11 @@
  * @param {string} providerId 本插件注册在基础注册表里的 provider id
  * @returns {boolean} 是否已切到三维结果云图（false = 调用方应回退对话框）
  */
+import { t } from './i18n.js'
 export function switchToCloudView(api, providerId) {
   try {
     if (api?.structResultView?.open?.(providerId) === true) {
-      notifyShort(api, '已切换三维 D/C 云图')
+      notifyShort(api, t('steel.ui.switched-to-the-3d-d-c-cloud-map'))
       return true
     }
   } catch (error) {

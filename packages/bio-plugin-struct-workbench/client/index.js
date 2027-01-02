@@ -187,18 +187,15 @@ function registerDefinitionCommands(api, source, disposers) {
     source !== undefined &&
     typeof source.definitions === 'function' &&
     typeof source.saveMassSource === 'function'
-  const missingReason = '当前宿主没有提供定义编辑接口（缺 /api/struct/definitions），请在宿主桥接定义命令。'
-  const missingTimeFunctionReason =
-    '当前宿主没有提供时程函数编辑接口（缺 /api/struct/definitions/time-function），请在宿主桥接该端点。'
-  const missingMassSourceReason =
-    '当前宿主没有提供质量源编辑接口（缺 /api/struct/definitions/mass-source），请在宿主桥接该端点。'
+  const missingReason = () => t('workbench.define.missing.definitions')
+  const missingTimeFunctionReason = () => t('workbench.define.missing.time-function')
+  const missingMassSourceReason = () => t('workbench.define.missing.mass-source')
   // 命名反应谱库（左列表右参数 CRUD）：需要定义快照 + 专用保存端点。
   const canEditResponseSpectrum = () =>
     source !== undefined &&
     typeof source.definitions === 'function' &&
     typeof source.saveResponseSpectrum === 'function'
-  const missingResponseSpectrumReason =
-    '当前宿主没有提供反应谱库编辑接口（缺 /api/struct/definitions/response-spectrum），请在宿主桥接该端点。'
+  const missingResponseSpectrumReason = () => t('workbench.define.missing.response-spectrum')
 
   const commands = [
     {
@@ -210,7 +207,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: 10,
       icon: MATERIAL_ICON,
       enabled: canEditMaterial,
-      disabledReason: () => missingReason,
+      disabledReason: missingReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -219,7 +216,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openMaterialDialog(api, { source, store })
         } catch (error) {
           api.notify?.(
-            `材料定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.material', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -234,7 +233,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: 17,
       icon: SECTION_ICON,
       enabled: canEditTimeFunction,
-      disabledReason: () => missingTimeFunctionReason,
+      disabledReason: missingTimeFunctionReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -243,7 +242,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openTimeFunctionDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `时程函数窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.time-function', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -258,7 +259,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: 15,
       icon: SECTION_ICON,
       enabled: canEditMassSource,
-      disabledReason: () => missingMassSourceReason,
+      disabledReason: missingMassSourceReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -267,7 +268,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openMassSourceDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `质量源窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.mass-source', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -288,7 +291,7 @@ function registerDefinitionCommands(api, source, disposers) {
       icon: SECTION_ICON,
       hint: t('workbench.define.response-spectrum.hint'),
       enabled: canEditResponseSpectrum,
-      disabledReason: () => missingResponseSpectrumReason,
+      disabledReason: missingResponseSpectrumReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -297,7 +300,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openResponseSpectrumDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `反应谱库窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.response-spectrum', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -314,8 +319,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: 10,
       icon: SECTION_ICON,
       enabled: () => canEditLinkProperty(source),
-      disabledReason: () =>
-        '当前宿主没有提供 Link 属性编辑接口（缺 /api/struct/definitions/link-property），请在宿主桥接 saveLinkProperty。',
+      disabledReason: () => t('workbench.define.missing.link-property'),
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -324,7 +328,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openLinkPropertyDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `Link 属性定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.link-property', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -350,7 +356,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
       enabled: canEditSection,
-      disabledReason: () => missingReason,
+      disabledReason: missingReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -366,7 +372,9 @@ function registerDefinitionCommands(api, source, disposers) {
           })
         } catch (error) {
           api.notify?.(
-            `框架截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.frame-section', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -382,7 +390,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
       enabled: canEditSection,
-      disabledReason: () => missingReason,
+      disabledReason: missingReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -396,7 +404,9 @@ function registerDefinitionCommands(api, source, disposers) {
           })
         } catch (error) {
           api.notify?.(
-            `面截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.surface-section', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -413,7 +423,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: SECTION_GROUP_ORDER + 2,
       icon: SECTION_ICON,
       enabled: canEditSection,
-      disabledReason: () => missingReason,
+      disabledReason: missingReason,
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -422,7 +432,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openSectionDialog(api, { source, store, category: 'cable' })
         } catch (error) {
           api.notify?.(
-            `索截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.cable-section', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -440,8 +452,7 @@ function registerDefinitionCommands(api, source, disposers) {
       order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
       enabled: canEditSolidSection,
-      disabledReason: () =>
-        '当前宿主没有提供体块截面编辑接口（缺 /api/struct/definitions/solid-section），请在宿主桥接 saveSolidSection。',
+      disabledReason: () => t('workbench.define.missing.solid-section'),
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -450,7 +461,9 @@ function registerDefinitionCommands(api, source, disposers) {
           openSectionDialog(api, { source, store, category: 'solid' })
         } catch (error) {
           api.notify?.(
-            `体块截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.solid-section', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -483,8 +496,9 @@ function registerDefinitionCommands(api, source, disposers) {
  *
  * 这是工况/组合**唯一的定义入口**：`load-commands.js` 曾注册的
  * `struct.load.case` / `struct.load.combination`（荷载页）已删除，避免同一
- * 对话框在荷载页各有一个入口。荷载页的「荷载样式…」「生成组合」由
- * `registerLoadCommands`（`load-commands.js`）注册，同属「定义」组。
+ * 对话框在荷载页各有一个入口。荷载页的「荷载样式…」由
+ * `registerLoadCommands`（`load-commands.js`）注册，同属「定义」组；
+ * 组合的自动生成入口在「定义荷载组合」对话框内，不再占 Ribbon 按钮。
  *
  * 与材料 / 截面命令同构：数据源能力检查 → 禁用 + 可操作原因；打开失败只提示，
  * 不影响其它命令装配。id 用 `struct.define.*` 命名空间，骨架里没有同名占位
@@ -510,15 +524,14 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       id: 'struct.define.case',
       title: definitionTitle('workbench.define.case', 'loadCases'),
       tab: 'load',
-      // 与荷载样式 / 生成组合共用「定义」组（load-commands.js 注册那两条），
+      // 与荷载样式共用「定义」组（load-commands.js 注册的那一条），
       // 组秩 10 < 施加组 20，因此「定义」排在荷载页最前。
       group: 'load-definition',
       groupLabel: () => t('workbench.group.load-definition'),
       order: 11,
       icon,
       enabled: canEditCase,
-      disabledReason: () =>
-        '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases），请在宿主桥接该端点。',
+      disabledReason: () => t('workbench.define.missing.case'),
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -537,7 +550,9 @@ function registerCaseDefinitionCommands(api, source, disposers) {
           })
         } catch (error) {
           api.notify?.(
-            `工况定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.case', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -552,8 +567,7 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       order: 12,
       icon,
       enabled: canEditCombination,
-      disabledReason: () =>
-        '当前宿主没有提供组合编辑接口（缺 /api/struct/load-combinations），请在宿主桥接该端点。',
+      disabledReason: () => t('workbench.define.missing.combination'),
       run() {
         if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
@@ -562,7 +576,9 @@ function registerCaseDefinitionCommands(api, source, disposers) {
           openCombinationDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `组合定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.combination', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -824,9 +840,7 @@ export function createApplyLoadCommands({
     typeof source.saveLoad === 'function' &&
     typeof source.savePattern === 'function' &&
     typeof source.applyLoad === 'function'
-  const missingReason =
-    '当前宿主没有提供荷载编辑接口（缺 /api/struct/loads 或 /api/struct/patterns），' +
-    '请在宿主桥接荷载命令。'
+  const missingReason = () => t('workbench.define.missing.loads')
   /**
    * 当前选择对某类型荷载的兼容目标数（P6.5 §4：命令 enabled 由选择决定）。
    *
@@ -875,7 +889,7 @@ export function createApplyLoadCommands({
       icon: entry.icon,
       enabled: () => canApply && compatibleCount(entry.type, options) > 0,
       disabledReason: () =>
-        canApply ? selectionReason(entry.type, options) : missingReason,
+        canApply ? selectionReason(entry.type, options) : missingReason(),
       run() {
         if (
           !guardDialogEntry(
@@ -906,7 +920,9 @@ export function createApplyLoadCommands({
           })
         } catch (error) {
           api.notify?.(
-            `${t(entry.titleKey)}窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            t('workbench.dialog.open-failed.load', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
             'error',
           )
         }
@@ -1045,10 +1061,16 @@ export const workbenchClient = {
     // 留下空页签；禁用某一个设计插件只隐藏对应材料分组。
     if (typeof api.registerRibbonTab === 'function') {
       try {
-        disposers.push(api.registerRibbonTab({ id: MEMBER_DESIGN_TAB_ID, title: '构件设计', order: 1000 }))
+        disposers.push(api.registerRibbonTab({
+            id: MEMBER_DESIGN_TAB_ID,
+            title: t('workbench.tab.member-design'),
+            order: 1000,
+          }))
       } catch (error) {
         api.notify?.(
-          `注册「构件设计」页签失败：${error instanceof Error ? error.message : String(error)}`,
+          t('workbench.warn.tab-register-failed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
           'error',
         )
       }
@@ -1083,29 +1105,23 @@ export const workbenchClient = {
         // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
         selectionService.dispose()
         api.notify?.(
-          `结构选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('workbench.warn.selection-service-publish-failed', {
+            id: BIO_SELECTION_SERVICE_ID,
+            message: error instanceof Error ? error.message : String(error),
+          }),
           'error',
         )
       }
     } else {
       // 旧宿主：面板/命令/选择照旧，只是 AI 助手拿不到结构当前选择。
-      api.notify?.(
-        '宿主没有 api.services（旧宿主）：结构选择服务 bio.selection.v1 未发布；' +
-          '面板与选择仍可使用，AI 助手读不到结构当前选择。',
-        'warn',
-      )
+      api.notify?.(t('workbench.warn.services-missing'), 'warn')
     }
 
     const resolvedSource = resolveSource(api)
     if (resolvedSource === undefined) {
       // "没连上"必须说出来：空白面板会被误读成"模型里没有东西"。
-      api.notify?.(
-        '结构工作台：未连接数据源，面板只显示等待提示。请宿主桥接 ctx.structAnalysis 与 struct/* 事件。',
-        'info',
-      )
-      api.setStatus?.('结构工作台：未连接数据源')
+      api.notify?.(t('workbench.warn.no-source'), 'info')
+      api.setStatus?.(t('workbench.warn.no-source-status'))
       return () => {
         for (const dispose of disposers) dispose()
       }
@@ -1138,7 +1154,9 @@ export const workbenchClient = {
       disposers.push(store.connect(source))
     } catch (error) {
       api.notify?.(
-        `结构工作台数据源不可用：${error instanceof Error ? error.message : String(error)}`,
+        t('workbench.warn.source-invalid', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
         'error',
       )
     }
@@ -1233,8 +1251,9 @@ export const workbenchClient = {
     registerRibbonCommands(api, caseCommands.commands, { label: '结果（工况/组合）', disposers })
     disposers.push(() => caseCommands.dispose())
 
-    // 荷载命令跨两页：定义页的「荷载样式…」「生成组合」，荷载页的「删除荷载」。
-    // 工况/组合的定义入口只在上面 `registerCaseDefinitionCommands` 一处。
+    // 荷载命令：定义页的「荷载样式…」与荷载页的「删除荷载」；组合的自动生成
+    // 入口在「定义荷载组合」对话框内。工况/组合的定义入口只在
+    // `registerCaseDefinitionCommands` 一处。
     const loads = createLoadCommands({ api, source, store })
     registerRibbonCommands(api, loads.commands, { label: '荷载', disposers })
 

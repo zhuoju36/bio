@@ -13,6 +13,22 @@
  * 客户端这里只决定“用哪种来源”，不做任何放行决定。
  */
 
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
+
+/** 拖放来源的错误文案（纯逻辑层也必须能按当前 locale 渲染）。 */
+export const FILE_DROP_MESSAGES = {
+  'zh-CN': {
+    'drop.invalid-file': '拖放的不是文件。',
+    'drop.unreadable': '当前环境无法读取拖放文件的内容。',
+  },
+  'en-US': {
+    'drop.invalid-file': 'The dropped item is not a file.',
+    'drop.unreadable': 'This environment cannot read the contents of the dropped file.',
+  },
+}
+
+registerCatalog('demo-file-drop', FILE_DROP_MESSAGES)
+
 /** 宿主与插件之间的窗口事件名。 */
 export const FILE_DROPPED_EVENT = 'bio:file-dropped'
 
@@ -50,7 +66,7 @@ export function firstDroppedFile(event) {
  */
 export async function dropSourceForFile(file, options = {}) {
   if (file === null || typeof file !== 'object') {
-    throw new Error('拖放的不是文件。')
+    throw new Error(t('drop.invalid-file'))
   }
   const name =
     typeof file.name === 'string' && file.name.trim() !== '' ? file.name.trim() : 'drop.bin'
@@ -65,7 +81,7 @@ export async function dropSourceForFile(file, options = {}) {
     }
   }
   if (typeof file.arrayBuffer !== 'function') {
-    throw new Error('当前环境无法读取拖放文件的内容。')
+    throw new Error(t('drop.unreadable'))
   }
   const buffer = await file.arrayBuffer()
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)

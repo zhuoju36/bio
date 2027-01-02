@@ -34,6 +34,7 @@
  * - 面/体块不在一维框架验算范围内：它们没有值，基础视口保留原色。
  */
 
+import { t } from './i18n.js'
 import {
   createResultColorPayload,
   notifyResultColorProvidersChanged,
@@ -50,14 +51,17 @@ import { formatDc, memberGoverningRows } from './logic.js'
 export const CONCRETE_DC_PROVIDER_ID = 'concrete.dc'
 
 /** 功能区按钮 / 色条标题用的显示名（混凝土客户端的既有文案都是中文）。 */
-export const CONCRETE_DC_LABEL = '混凝土 D/C'
+export function concreteDcLabel() {
+  return t('concrete.ui.concrete-d-c')
+}
 
 /** 量纲（只用于提示；D/C 无量纲）。 */
 export const CONCRETE_DC_UNIT = 'D/C'
 
 /** 没有可用结果时的可操作提示（由混凝土插件自己给，基础侧不知道"运行验算"）。 */
-export const CONCRETE_DC_EMPTY_HINT =
-  '混凝土 D/C 云图：暂无可用结果。请先在「混凝土」页点「运行验算」（结果必须对应当前求解）。'
+export function concreteDcEmptyHint() {
+  return t('concrete.ui.concrete-d-c-cloud-map-no-result-available-click-run-design-check-on')
+}
 
 /** 是不是可用的有限数值。 */
 function isFiniteNumber(value) {
@@ -109,12 +113,12 @@ export function buildConcreteDcPayload(state) {
       ? result.skippedMembers.length
       : 0
   const notes = []
-  if (skipped > 0) notes.push(`${skipped} 根构件未参与（不适用或数据不完整）`)
-  notes.push('按构件控制 D/C，不按站/单元')
+  if (skipped > 0) notes.push(t('concrete.ui.count-members-excluded-not-applicable-or-incomplete-data', { count: skipped }))
+  notes.push(t('concrete.ui.uses-each-member-s-governing-d-c-not-per-station-element'))
 
   // 最大 D/C 只进脚注（让用户知道真实最大值），**不再**决定色阶上限：
   // 色阶固定 0–1，D/C>1 夹到红端；数字仍显示真实值。
-  notes.push(`最大 D/C ${formatDc(maxDc)}`)
+  notes.push(t('concrete.ui.max-d-c-dc', { dc: formatDc(maxDc) }))
   notes.push(UTILIZATION_COLOR_NOTE)
   return createResultColorPayload({
     min: 0,
@@ -124,7 +128,7 @@ export function buildConcreteDcPayload(state) {
     details,
     // ticks 由小到大（基础侧翻成从上到下）；固定 0 / 0.5 / 1.0。
     legend: {
-      title: CONCRETE_DC_LABEL,
+      title: concreteDcLabel(),
       ticks: utilizationTicks(),
       note: notes.join(' · '),
     },
@@ -162,11 +166,17 @@ export function createConcreteDcProvider({ api = concreteApi, targetWindow = glo
 
   const provider = {
     id: CONCRETE_DC_PROVIDER_ID,
-    label: CONCRETE_DC_LABEL,
-    group: '混凝土',
+    get label() {
+      return concreteDcLabel()
+    },
+    get group() {
+      return t('concrete.ui.concrete')
+    },
     unit: CONCRETE_DC_UNIT,
     order: 50,
-    emptyHint: CONCRETE_DC_EMPTY_HINT,
+    get emptyHint() {
+      return concreteDcEmptyHint()
+    },
     /**
      * 基础侧取数入口（同步）。
      *

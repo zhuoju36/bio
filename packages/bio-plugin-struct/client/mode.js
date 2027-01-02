@@ -65,6 +65,7 @@
  * 差别只在阶次标签（频率 vs 屈曲因子 λ）。`{@link bucklingNote}` 保留为旧
  * “只有因子”结果的诊断提示，不再用于判断有没有屈曲模态图。
  */
+import { t } from './i18n.js'
 import { formatReadout } from './display-number.js'
 
 /** 可视幅度与模型跨度的比例（与内力图 `extent × 0.12` 同一量级）。 */
@@ -115,15 +116,15 @@ export function modeTargetAmplitude(extent) {
  * @returns {string | null}
  */
 export function modeAvailability(modal) {
-  if (!isRecord(modal)) return '当前结果没有模态数据（先做模态分析）'
+  if (!isRecord(modal)) return t('struct.auto.203a2dc86c')
   if (modal.modesOmitted === true) {
     const reason = typeof modal.modesOmittedReason === 'string' ? modal.modesOmittedReason.trim() : ''
     return reason === ''
-      ? '模态振型数据过大，结果里没有包含（modesOmitted）；请减少阶次或关闭振型序列化后重新分析'
+      ? t('struct.auto.31d87a01df')
       : reason
   }
   const modes = Array.isArray(modal.modes) ? modal.modes : []
-  if (modes.length === 0) return '模态结果没有振型向量（modes 为空；先做模态分析并确认结果里包含振型）'
+  if (modes.length === 0) return t('struct.auto.7997db4b1a')
   return null
 }
 
@@ -134,17 +135,17 @@ export function modeAvailability(modal) {
  * @returns {string|null}
  */
 export function bucklingAvailability(buckling) {
-  if (!isRecord(buckling)) return '当前结果没有屈曲模态数据（先做屈曲分析）'
+  if (!isRecord(buckling)) return t('struct.auto.46ed9481de')
   if (buckling.modesOmitted === true) {
     const reason =
       typeof buckling.modesOmittedReason === 'string' ? buckling.modesOmittedReason.trim() : ''
     return reason === ''
-      ? '屈曲模态数据过大，结果里没有包含（modesOmitted）；请减少阶次或关闭模态向量序列化后重新分析'
+      ? t('struct.auto.e7dacd66f7')
       : reason
   }
   const modes = Array.isArray(buckling.modes) ? buckling.modes : []
   if (modes.length === 0) {
-    return '屈曲结果没有模态向量（modes 为空；先做屈曲分析并确认结果里包含振型）'
+    return t('struct.auto.b4bfff0305')
   }
   return null
 }
@@ -219,13 +220,13 @@ export function modeFactor(buckling, order) {
  * @returns {string}
  */
 export function modePromptText(modal, order) {
-  const base = `第 ${String(order)} 阶振型`
+  const base = t('struct.auto.b72dff2ab7', { p0: String(order) })
   const frequency = modeFrequency(modal, order)
   const frequencyText = frequency === undefined ? '' : `：f = ${formatReadout(frequency, { digits: 3 })} Hz`
   const converged = isRecord(modal) && modal.converged === true
   return (
-    `${base}${frequencyText}，按最大幅值归一化显示（原始幅值无量纲）` +
-    (converged ? '' : '；注意：模态分析未收敛，结果仅供参考')
+    t('struct.auto.73f972621e', { p0: base, p1: frequencyText }) +
+    (converged ? '' : t('struct.auto.9f780ca304'))
   )
 }
 
@@ -263,7 +264,7 @@ export function modeToastText(modal, order) {
  * @returns {string}
  */
 export function bucklingToastText(buckling, order) {
-  const base = `第 ${String(order)} 阶屈曲模态`
+  const base = t('struct.auto.ce8a5a1f53', { p0: String(order) })
   const factor = modeFactor(buckling, order)
   return factor === undefined ? base : `${base}：λ = ${formatReadout(factor, { digits: 3 })}`
 }
@@ -283,17 +284,17 @@ export function modeShape(modal, order) {
   const unavailable = modeAvailability(modal)
   if (unavailable !== null) return { error: unavailable }
   if (!Number.isInteger(order) || order < 1) {
-    return { error: `阶次不是正整数（${String(order)}），无法取振型` }
+    return { error: t('struct.auto.4a5b4add8c', { p0: String(order) }) }
   }
   const modes = /** @type {unknown[]} */ (modal.modes)
   if (order > modes.length) {
     return {
-      error: `第 ${String(order)} 阶振型不存在（结果只有 ${String(modes.length)} 阶振型）`,
+      error: t('struct.auto.823fa010bb', { p0: String(order), p1: String(modes.length) }),
     }
   }
   const vector = modes[order - 1]
   if (!isVector(vector)) {
-    return { error: `第 ${String(order)} 阶振型向量缺失或不是数组，不画振型图` }
+    return { error: t('struct.auto.07d3243a81', { p0: String(order) }) }
   }
   return { values: /** @type {ArrayLike<number>} */ (vector) }
 }
@@ -327,21 +328,21 @@ export function inferDofs(vectorLength, nodeCount) {
  * @returns {string | null} 不匹配时返回**可操作**原因
  */
 export function modeShapeMismatch(vector, dofs, nodeCount) {
-  if (!isVector(vector)) return '振型向量不是数组'
+  if (!isVector(vector)) return t('struct.auto.d56bf66fc7')
   if (!Number.isInteger(dofs) || dofs < TRANSLATION_DOFS) {
     return (
-      `每结点自由度数不合法（${String(dofs)}），` +
-      `至少需要 ${String(TRANSLATION_DOFS)} 个平动分量`
+      t('struct.auto.b9b39098c8', { p0: String(dofs) }) +
+      t('struct.auto.c0205a974b', { p0: String(TRANSLATION_DOFS) })
     )
   }
   if (!Number.isInteger(nodeCount) || nodeCount < 0) {
-    return `结点数不是非负整数（${String(nodeCount)}），无法核对振型向量`
+    return t('struct.auto.fc4458dfcd', { p0: String(nodeCount) })
   }
   const expected = nodeCount * dofs
   if (vector.length !== expected) {
     return (
-      `振型向量长度 ${String(vector.length)} ≠ 结点数 ${String(nodeCount)} × ` +
-      `自由度 ${String(dofs)} = ${String(expected)}：振型与结点不是同一份模型，不画振型图`
+      t('struct.auto.6b203cb6fc', { p0: String(vector.length), p1: String(nodeCount) }) +
+      t('struct.auto.fea5de887c', { p0: String(dofs), p1: String(expected) })
     )
   }
   return null
@@ -372,11 +373,11 @@ export function normalizeModeDisplacements(
   options = {},
 ) {
   const source = isRecord(options) ? options : {}
-  const label = typeof source.label === 'string' && source.label !== '' ? source.label : '振型'
+  const label = typeof source.label === 'string' && source.label !== '' ? source.label : t('struct.auto.0e8274f619')
   const mismatch = modeShapeMismatch(vector, dofs, nodeCount)
   if (mismatch !== null) return { error: `${label}：${mismatch}` }
   if (!isFiniteNumber(targetAmplitude) || !(targetAmplitude > 0)) {
-    return { error: `${label}：归一化目标幅度不合法（${String(targetAmplitude)}），无法画振型图` }
+    return { error: t('struct.auto.9961144c71', { p0: label, p1: String(targetAmplitude) }) }
   }
 
   const size = vector.length
@@ -388,14 +389,14 @@ export function normalizeModeDisplacements(
     const uz = vector[offset + 2]
     if (!isFiniteNumber(ux) || !isFiniteNumber(uy) || !isFiniteNumber(uz)) {
       return {
-        error: `${label}：第 ${String(index + 1)} 个结点的平动分量不是有限数（NaN/Infinity），不画振型图`,
+        error: t('struct.auto.e7bad71a1e', { p0: label, p1: String(index + 1) }),
       }
     }
     const magnitude = Math.hypot(ux, uy, uz)
     if (magnitude > maxAmplitude) maxAmplitude = magnitude
   }
   if (!(maxAmplitude > 0)) {
-    return { error: `${label}：振型全为 0（最大平动幅值为 0），无法按最大幅值归一化` }
+    return { error: t('struct.auto.4504754334', { p0: label }) }
   }
 
   const scale = targetAmplitude / maxAmplitude
@@ -404,7 +405,7 @@ export function normalizeModeDisplacements(
     const value = vector[index]
     if (!isFiniteNumber(value)) {
       return {
-        error: `${label}：振型向量第 ${String(index + 1)} 个分量不是有限数（NaN/Infinity），不画振型图`,
+        error: t('struct.auto.c4e82c053b', { p0: label, p1: String(index + 1) }),
       }
     }
     displacements[index] = value * scale
@@ -516,9 +517,9 @@ export function bucklingNote(buckling) {
       ? buckling.referenceCase.trim()
       : null
   return (
-    `屈曲结果只有屈曲因子（${String(factors.length)} 个，最小 ${formatReadout(smallest, { digits: 3 })}` +
-    (referenceCase === null ? '' : `，参考工况「${referenceCase}」`) +
-    '），没有屈曲模态向量：内核当前只给因子，暂不画屈曲模态图'
+    t('struct.auto.0dfaa09f53', { p0: String(factors.length), p1: formatReadout(smallest, { digits: 3 }) }) +
+    (referenceCase === null ? '' : t('struct.auto.e3250752c1', { p0: referenceCase })) +
+    t('struct.auto.114bd2da57')
   )
 }
 

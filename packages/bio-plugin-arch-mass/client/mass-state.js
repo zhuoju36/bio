@@ -17,6 +17,7 @@
  * 纯 JS：不碰 DOM、不 import three、不发请求。
  */
 
+import { t } from './i18n.js'
 /** 面板三段（命令用它把用户带到对应段）。 */
 export const MASS_SECTIONS = Object.freeze({
   levels: 'levels',
@@ -76,7 +77,7 @@ export function createMassState(initial = {}) {
      */
     set(patch) {
       if (patch === null || typeof patch !== 'object') {
-        throw new TypeError('state.set(patch) 需要对象')
+        throw new TypeError(t('archmass.state-set-patch-needs-an-object'))
       }
       let changed = false
       const next = { ...current }
@@ -94,7 +95,7 @@ export function createMassState(initial = {}) {
     /** 订阅状态；返回退订。 */
     subscribe(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('state.subscribe(listener) 需要函数')
+        throw new TypeError(t('archmass.state-subscribe-listener-needs-a-function'))
       }
       listeners.add(listener)
       return () => {

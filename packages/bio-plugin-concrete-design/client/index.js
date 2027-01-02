@@ -10,7 +10,6 @@
  * | `concrete.run-combinations` | **选择组合验算**（只由用户点击；先选组合，再按所选组合运行） |
  * | `concrete.results` | 打开结果对话框（默认控制项；点「查询」才取数） |
  * | `concrete.cloud` | 三维视口 D/C 云图（P331；无 provider/旧宿主给回退提示） |
- * | `concrete.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**：结果只在对话框里看，右栏不出现「混凝土设计」标签。
  * 禁用插件后这些命令、对话框与「构件设计」页签里的混凝土分组一起消失
@@ -25,6 +24,7 @@
  * 旧宿主没有该 API 时退回原来的二维投影对话框。
  */
 
+import { t } from './i18n.js'
 import { concreteApi } from './api.js'
 import { switchToCloudView } from './cloud-view.js'
 import {
@@ -33,7 +33,6 @@ import {
   runDisabledReasonOf,
 } from './command-state.js'
 import {
-  openExportDialog,
   openGroupsDialog,
   openMemberPickerDialog,
   openPreferencesDialog,
@@ -67,15 +66,12 @@ const ICON_RESULT =
 const ICON_CLOUD =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12M17 6v12" stroke-dasharray="2 4"/></svg>'
-const ICON_EXPORT =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 19h16"/></svg>'
 
 function showResults(api, tab) {
   try {
     openConcreteResultsDialog(api, { tab })
   } catch (error) {
-    api.notify?.(`打开混凝土结果失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    api.notify?.(t('concrete.ui.could-not-open-concrete-results-message', { message: error instanceof Error ? error.message : String(error) }), 'error')
   }
 }
 
@@ -121,56 +117,56 @@ export default {
     void designState.refresh()
     command({
       id: 'concrete.preferences',
-      title: '首选项',
+      title: () => t('concrete.ui.preferences'),
       group: 'member-concrete',
-      groupLabel: '混凝土',
+      groupLabel: () => t('concrete.ui.concrete'),
       order: 20,
       size: 'small',
       icon: ICON_PREFERENCES,
-      hint: '规范版本、抗震等级、混凝土/钢筋强度、保护层、默认配筋率、D/C 限值',
+      hint: t('concrete.ui.code-version-seismic-grade-concrete-rebar-strength-cover-default'),
       run: () => {
         openPreferencesDialog(api).catch((error) =>
-          api.notify?.(`打开首选项失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('concrete.ui.could-not-open-preferences-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'concrete.groups',
-      title: '设计组',
+      title: () => t('concrete.ui.design-group'),
       group: 'member-concrete',
       order: 21,
       size: 'small',
       icon: ICON_GROUP,
-      hint: '组名 + 构件集合（一个构件只属于一个组）',
+      hint: t('concrete.ui.group-name-member-set-a-member-belongs-to-one-group-only'),
       run: () => {
         openGroupsDialog(api).catch((error) =>
-          api.notify?.(`打开设计组失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('concrete.ui.could-not-open-design-groups-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'concrete.overrides',
-      title: '构件覆盖项',
+      title: () => t('concrete.ui.member-overrides'),
       group: 'member-concrete',
       order: 22,
       size: 'small',
       icon: ICON_OVERRIDE,
-      hint: 'b/h、as、保护层、纵筋/箍筋等级、抗震等级、D/C 限值（优先级最高）',
+      hint: t('concrete.ui.b-h-as-cover-longitudinal-stirrup-grade-seismic-grade-d-c-limit'),
       run: () => {
         openMemberPickerDialog(api).catch((error) =>
-          api.notify?.(`打开覆盖项失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('concrete.ui.could-not-open-overrides-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'concrete.run',
-      title: '运行验算',
+      title: () => t('concrete.ui.run-design-check'),
       group: 'member-concrete',
-      groupLabel: '混凝土',
+      groupLabel: () => t('concrete.ui.concrete'),
       order: 23,
       size: 'large',
       icon: ICON_RUN,
-      hint: '用户点击触发；读最近一次成功求解结果，不做求解',
+      hint: t('concrete.ui.triggered-by-user-click-reads-the-latest-successful-analysis-result'),
       // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
@@ -186,13 +182,13 @@ export default {
     })
     command({
       id: 'concrete.run-combinations',
-      title: '选择组合验算…',
+      title: () => t('concrete.ui.check-selected-combinations'),
       group: 'member-concrete',
-      groupLabel: '混凝土',
+      groupLabel: () => t('concrete.ui.concrete'),
       order: 24,
       size: 'small',
       icon: ICON_COMBINATIONS,
-      hint: '选择本次要验算的组合（可多选）；未选组合不参与结果与 D/C 汇总',
+      hint: t('concrete.ui.choose-combinations-for-this-run-multiple-allowed-unselected'),
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
       run: async () => {
@@ -200,7 +196,7 @@ export default {
           const state = await concreteApi.state()
           const combinations = Array.isArray(state.combinations) ? state.combinations : []
           if (combinations.length === 0) {
-            api.notify?.('当前没有可用的荷载组合：请先在文档中定义组合，并确保组合引用的工况都已完成求解。', 'info')
+            api.notify?.(t('concrete.ui.no-load-combinations-are-available-define-combinations-in-the'), 'info')
             return
           }
           const selected = await openRunCombinationsDialog(api, { combinations })
@@ -212,7 +208,7 @@ export default {
           void designState.refresh()
         } catch (error) {
           api.notify?.(
-            `选择验算组合失败：${error instanceof Error ? error.message : String(error)}`,
+            t('concrete.ui.could-not-choose-check-combinations-message', { message: error instanceof Error ? error.message : String(error) }),
             'error',
           )
         }
@@ -220,18 +216,18 @@ export default {
     })
     command({
       id: 'concrete.results',
-      title: '结果',
+      title: () => t('concrete.ui.results'),
       group: 'member-concrete',
-      groupLabel: '混凝土',
+      groupLabel: () => t('concrete.ui.concrete'),
       order: 25,
       size: 'small',
       icon: ICON_RESULT,
-      hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
+      hint: t('concrete.ui.governing-items-result-table-d-c-statistics-system-limits-the-dialog'),
       run: () => showResults(api),
     })
     command({
       id: 'concrete.cloud',
-      title: 'D/C 云图',
+      title: () => t('concrete.ui.d-c-cloud-map'),
       group: 'member-concrete',
       order: 26,
       size: 'small',
@@ -241,28 +237,14 @@ export default {
       disabledReason: () => cloudDisabledReasonOf(designState.get()) ?? '',
       // P331：优先在三维视口里按控制 D/C 着色（与位移结果同一套色阶/色条）。
       // P333：结果对话框不再有 D/C 云图页签；旧宿主/无 provider 时只给提示。
-      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主提示不支持',
+      hint: t('concrete.ui.colors-members-in-the-3d-view-by-governing-d-c-with-color-bar-older'),
       run: () => {
         if (!switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)) {
           api.notify?.(
-            '当前宿主不支持三维 D/C 云图（缺 api.structResultView）；请在结果对话框「D/C 统计」查看分布。',
+            t('concrete.ui.this-host-does-not-support-the-3d-d-c-cloud-map-missing-api'),
             'warn',
           )
         }
-      },
-    })
-    command({
-      id: 'concrete.export',
-      title: '导出报告',
-      group: 'member-concrete',
-      order: 27,
-      size: 'small',
-      icon: ICON_EXPORT,
-      hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果）',
-      run: () => {
-        openExportDialog(api).catch((error) =>
-          api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
-        )
       },
     })
     return () => {

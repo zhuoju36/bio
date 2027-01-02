@@ -315,6 +315,16 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   if (!response.body.ok) return
   assert.equal(response.body.applied?.membersAfter, 4, '1 根既有 + 2 段梁 + 1 条梁')
   assert.equal(response.body.applied?.linksAfter, 1)
+  const importedDocument = store.documentV8()
+  const importedLink = importedDocument.members.find((member) => member.kind === 'link')
+  assert.ok(importedLink !== undefined, 'DXF 导入后应有 Link 构件')
+  assert.ok(importedLink.linkPropertyId !== undefined, 'DXF 导入的 Link 必须引用 Link 属性')
+  assert.equal(Object.hasOwn(importedLink, 'stiffness'), false, 'DXF 导入不得把规则刚度写成 v10 内联字段')
+  const importedProperty = importedDocument.linkProperties?.find(
+    (property) => property.id === importedLink.linkPropertyId,
+  )
+  assert.equal(importedProperty?.type, 'linear', 'DXF 规则的六刚度应物化为 linear 属性')
+  assert.equal(importedProperty?.directions.U3?.effectiveStiffness, 1e6)
 
   const undone = store.undo()
   assert.equal(undone, true, '应当能撤销一步')
@@ -323,6 +333,13 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   // 全量恢复：joints / nextJointId 也回到导入前，而不只是成员数。
   assert.deepEqual(after.joints, before.joints, '撤销恢复 joints（含新建结点的身份）')
   assert.equal(after.nextJointId, before.nextJointId, '撤销恢复 nextJointId')
+  // 核心 addLinkProperty 的撤销把字段恢复成空数组（原文档可能是 undefined）；
+  // 两者在文档语义上都是"没有 Link 属性"，这里只断言属性确实随导入撤销。
+  assert.equal(
+    after.linkProperties?.length ?? 0,
+    before.linkProperties?.length ?? 0,
+    '撤销移除随导入新建的 Link 属性',
+  )
   assert.equal(
     after.members.some((member) => member.kind === 'link'),
     false,

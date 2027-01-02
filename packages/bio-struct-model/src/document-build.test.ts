@@ -212,7 +212,11 @@ test('构造：v6 引用形状改写成 joint id（支座 / 编组 / Link / 刚�
   const link = document.members.find((member) => member.id === 9)
   assert.equal(link?.kind, 'link')
   assert.deepEqual(link?.joints, [beam[1], jointAt(6, -1)], 'Link 起点吸附到梁端 joint')
-  assert.deepEqual(link?.stiffness, LINK.stiffness)
+  assert.equal(link?.linkPropertyId, 'linkprop-9')
+  const property = document.linkProperties?.find((entry) => entry.id === 'linkprop-9')
+  assert.equal(property?.type, 'linear')
+  assert.equal(property?.directions.U3?.effectiveStiffness, 1e6)
+  assert.equal(property?.directions.U1?.effectiveStiffness, 0)
 
   assert.deepEqual(document.rigidLinks, [
     { id: 10, master: beam[0], slave: beam[1], dofs: 0b111111 },

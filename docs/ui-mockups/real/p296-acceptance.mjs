@@ -6,11 +6,11 @@
  *
  * 自起演示服务（端口 5436，隔离 /tmp/p296-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① M0：独立 Ribbon「钢结构」、8 条命令（P333 移除范围与限制；新增选择组合验算）、独立客户端模块可加载；
+ *  ① M0：独立 Ribbon「钢结构」、7 条命令（P333 移除范围与限制；新增选择组合验算；导出并入结果对话框）、独立客户端模块可加载；
  *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
  *  ③ M2/M3：打开 `steel-frame` 夹具 → 求解 → 运行验算；站/组合/截面分类/
  *     GB 50017 判据（7.3.1、8.2.5-2、8.1.1-1）与 D/C；
- *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出 CSV（P333 无 D/C 云图页签）；
+ *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出报告（P333 无 D/C 云图页签）；
  *  ⑤ M5：AI 工具（11 条，无运行验算）、只读/写盘确认、手册已登记；
  *     解耦（基础包无 steel-design import；禁用插件后基础结构照常、/api/steel 503）。
  *
@@ -215,7 +215,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 独立页签 8 条命令（P334 移除「范围与限制」；新增选择组合验算）', commandIds.join(','))
+  expect(commandIds.length === 7, 'M0 独立页签 7 条命令（P334 移除「范围与限制」；新增选择组合验算；导出并入结果对话框）', commandIds.join(','))
   for (const id of [
     'steel.preferences',
     'steel.groups',
@@ -224,7 +224,6 @@ try {
     'steel.run-combinations',
     'steel.results',
     'steel.cloud',
-    'steel.export',
   ]) {
   expect(!commandIds.includes('steel.limits'), 'P333「范围与限制」命令已移除')
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
@@ -481,9 +480,11 @@ try {
   expect(cloudStore.providerId === 'steel-utilization', 'P331 三维云图选中 steel-utilization provider', String(cloudStore.providerId))
   expect((await page.locator('.bio-steel-dialog-shell').count()) === 0, 'P331 三维云图不再弹结果对话框')
 
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.export"]').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '导出对话框')
-  expect((await page.locator('.bio-steel-dialog-shell').innerText()).includes('Markdown'), 'M4 导出支持 Markdown')
+  // 导出报告已并入结果对话框，作为与控制项/结果表并列的页签。
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框')
+  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '导出报告' }).click()
+  expect((await page.locator('.bio-steel-dialog-shell').innerText()).includes('Markdown'), 'M4 导出报告页签支持 Markdown')
   const downloadPromise = page.waitForEvent('download', { timeout: 15000 })
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '导出 CSV' }).click()
   const download = await downloadPromise

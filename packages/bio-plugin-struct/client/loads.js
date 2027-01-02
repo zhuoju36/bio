@@ -24,6 +24,7 @@
  * （`examples/bio-demo-web/src/end-forces.ts`）；没有端力时视口仍显式提示，
  * 不画假图。
  */
+import { t } from './i18n.js'
 import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
 import { memberReferenceMaterialId } from './section-v8.js'
 import { jointPointOf, memberEndPointsOf } from './joints.js'
@@ -135,7 +136,7 @@ export function memberLineLoads(entries, memberId, basis, length) {
   }
   const warnings = []
   if (!Number.isFinite(memberId)) {
-    warnings.push('线荷载缺少构件编号，无法投影到局部轴，已跳过')
+    warnings.push(t('struct.auto.5ff423f021'))
     return { ...distributed, warnings }
   }
   const validBasis =
@@ -145,11 +146,11 @@ export function memberLineLoads(entries, memberId, basis, length) {
     isVec3(basis.width) &&
     isVec3(basis.height)
   if (!validBasis) {
-    warnings.push(`构件 #${String(memberId)} 的局部基无效，无法投影线荷载，已跳过`)
+    warnings.push(t('struct.auto.b16d31ddb2', { p0: String(memberId) }))
     return { ...distributed, warnings }
   }
   if (!(typeof length === 'number' && Number.isFinite(length) && length > 0)) {
-    warnings.push(`构件 #${String(memberId)} 的长度 ${String(length)} 非法，无法解析线荷载，已跳过`)
+    warnings.push(t('struct.auto.cb26a0ace3', { p0: String(memberId), p1: String(length) }))
     return { ...distributed, warnings }
   }
 
@@ -159,13 +160,13 @@ export function memberLineLoads(entries, memberId, basis, length) {
     if (load.member !== memberId) continue
     const q1 = load.q
     if (!(typeof q1 === 'number' && Number.isFinite(q1))) {
-      warnings.push(`构件 #${String(memberId)} 的线荷载 i 端集度非法（${String(q1)}），已跳过该条`)
+      warnings.push(t('struct.auto.5ada3187c3', { p0: String(memberId), p1: String(q1) }))
       continue
     }
     let q2 = q1
     if (load.q2 !== undefined) {
       if (!(typeof load.q2 === 'number' && Number.isFinite(load.q2))) {
-        warnings.push(`构件 #${String(memberId)} 的线荷载 j 端集度非法（${String(load.q2)}），已跳过该条`)
+        warnings.push(t('struct.auto.9d4ce603a7', { p0: String(memberId), p1: String(load.q2) }))
         continue
       }
       q2 = load.q2
@@ -173,7 +174,7 @@ export function memberLineLoads(entries, memberId, basis, length) {
     const direction = memberDirectionVector(load.direction, basis)
     if (direction === null) {
       warnings.push(
-        `构件 #${String(memberId)} 的线荷载方向「${String(load.direction)}」无法解析，已跳过该条`,
+        t('struct.auto.9de0cf93a3', { p0: String(memberId), p1: String(load.direction) }),
       )
       continue
     }
@@ -192,8 +193,8 @@ export function memberLineLoads(entries, memberId, basis, length) {
     const gravityAxial = load.direction === 'gravity' && components.u !== 0
     if (gravityAxial) {
       warnings.push(
-        `构件 #${String(memberId)} 的 gravity 线荷载在杆轴上有分量：已按等效端节点力施加，` +
-          '内力图不按跨间分布荷载采样（位移 / 反力仍计入总荷载）',
+        t('struct.auto.76e50946e0', { p0: String(memberId) }) +
+          t('struct.auto.bc8621a62f'),
       )
     }
     for (const axis of ['u', 'v', 'w']) {
@@ -251,12 +252,12 @@ export function expandCaseLoads(document, caseName) {
   if (document === null || typeof document !== 'object') {
     return {
       ...empty,
-      error: '尚未读取结构工作台文档，无法展开荷载。',
+      error: t('struct.auto.ba4610400b'),
       code: 'document-missing',
     }
   }
   if (typeof caseName !== 'string' || caseName.length === 0) {
-    return { ...empty, error: '当前没有选中的工况。', code: 'no-selection' }
+    return { ...empty, error: t('struct.auto.857f61b8e2'), code: 'no-selection' }
   }
 
   const patterns = asArray(document.patterns)
@@ -289,7 +290,7 @@ export function expandCaseLoads(document, caseName) {
       return loadCase.loads.map((reference) => {
         if (reference === null || typeof reference !== 'object') return null
         const name = typeof reference.pattern === 'string' ? reference.pattern : ''
-        return { pattern: patternByName.get(name), reference, describe: `样式「${name}」` }
+        return { pattern: patternByName.get(name), reference, describe: t('struct.auto.e15ffdb984', { p0: name }) }
       })
     }
     return asArray(loadCase?.patterns).map((reference) => {
@@ -297,7 +298,7 @@ export function expandCaseLoads(document, caseName) {
       return {
         pattern: patternById.get(reference.patternId),
         reference,
-        describe: `样式 #${String(reference.patternId)}`,
+        describe: t('struct.auto.a39ea96855', { p0: String(reference.patternId) }),
       }
     })
   }
@@ -309,7 +310,7 @@ export function expandCaseLoads(document, caseName) {
       const factor = finiteFactor(resolved.reference.factor) * outerFactor
       const pattern = resolved.pattern
       if (pattern === undefined) {
-        problems.push(`工况「${String(loadCase?.name ?? '?')}」引用的荷载${resolved.describe} 不在文档中`)
+        problems.push(t('struct.auto.da98abc605', { p0: String(loadCase?.name ?? '?'), p1: resolved.describe }))
         continue
       }
       selfWeightMultiplier += finiteMultiplier(pattern.selfWeightMultiplier) * factor
@@ -350,7 +351,7 @@ export function expandCaseLoads(document, caseName) {
           (item) => item !== null && typeof item === 'object' && item.id === factorEntry.caseId,
         )
         if (loadCase === undefined) {
-          problems.push(`组合「${caseName}」引用的工况 #${String(factorEntry.caseId)} 不在文档中`)
+          problems.push(t('struct.auto.f651c7c8eb', { p0: caseName, p1: String(factorEntry.caseId) }))
           continue
         }
         expandCase(loadCase, finiteFactor(factorEntry.factor))
@@ -362,7 +363,7 @@ export function expandCaseLoads(document, caseName) {
           (item) => item !== null && typeof item === 'object' && item.name === caseKey,
         )
         if (loadCase === undefined) {
-          problems.push(`组合「${caseName}」引用的工况「${caseKey}」不在文档中`)
+          problems.push(t('struct.auto.420ed449c8', { p0: caseName, p1: caseKey }))
           continue
         }
         expandCase(loadCase, finiteFactor(rawFactor))
@@ -390,10 +391,10 @@ export function expandCaseLoads(document, caseName) {
     code: 'missing-selection',
     error:
       (patternMatched
-        ? `「${caseName}」是荷载样式，不是工况或组合；它还没有被任何工况引用，` +
-          '所以暂时没有可显示的当前荷载。请在「定义」页新建荷载工况并引用它。'
-        : `「${caseName}」不在文档的工况（loadCases）/ 组合（loadCombinations）中`) +
-      (available.length > 0 ? `（可用：${available.join(' / ')}）` : ''),
+        ? t('struct.auto.36db8682e1', { p0: caseName }) +
+          t('struct.auto.6089f0dc96')
+        : t('struct.auto.120115fb4b', { p0: caseName })) +
+      (available.length > 0 ? t('struct.auto.dacba3b9e8', { p0: available.join(' / ') }) : ''),
   }
 }
 
@@ -658,7 +659,7 @@ export function selfWeightEntriesForMultiplier(document, multiplier, members, er
  */
 export function buildEndForceIndex(localEndForces) {
   if (localEndForces === null || typeof localEndForces !== 'object') {
-    return { index: null, error: '求解结果没有端力表（localEndForces）。' }
+    return { index: null, error: t('struct.auto.0212b2d2f5') }
   }
   const values = localEndForces.values
   const offsets = localEndForces.offsets
@@ -666,11 +667,11 @@ export function buildEndForceIndex(localEndForces) {
   const bases = localEndForces.bases
   const types = localEndForces.types
   if (!values || !offsets || !elementIds || !bases || !types) {
-    return { index: null, error: '端力表字段不完整（values/offsets/elementIds/bases/types）。' }
+    return { index: null, error: t('struct.auto.6d8e799cdb') }
   }
   const count = elementIds.length
   if (offsets.length !== count + 1 || bases.length !== count || types.length !== count) {
-    return { index: null, error: '端力表长度不自洽（offsets/bases/types 与 elementIds 对不上）。' }
+    return { index: null, error: t('struct.auto.a86afb3a7d') }
   }
   const index = new Map()
   for (let position = 0; position < count; position += 1) {
@@ -691,7 +692,7 @@ export function buildEndForceIndex(localEndForces) {
  */
 export function localElementEndForces(localEndForces, elementId, tableIndex) {
   if (localEndForces === null || typeof localEndForces !== 'object') {
-    return { tuple: null, error: '求解结果没有端力表（localEndForces）。' }
+    return { tuple: null, error: t('struct.auto.0212b2d2f5') }
   }
   const values = localEndForces.values
   const offsets = localEndForces.offsets
@@ -699,17 +700,17 @@ export function localElementEndForces(localEndForces, elementId, tableIndex) {
   const bases = localEndForces.bases
   const types = localEndForces.types
   if (!values || !offsets || !elementIds || !bases || !types) {
-    return { tuple: null, error: '端力表字段不完整（values/offsets/elementIds/bases/types）。' }
+    return { tuple: null, error: t('struct.auto.6d8e799cdb') }
   }
   const count = elementIds.length
   if (offsets.length !== count + 1 || bases.length !== count || types.length !== count) {
-    return { tuple: null, error: '端力表长度不自洽（offsets/bases/types 与 elementIds 对不上）。' }
+    return { tuple: null, error: t('struct.auto.a86afb3a7d') }
   }
   if (tableIndex !== undefined) {
     if (tableIndex.error !== null) return { tuple: null, error: tableIndex.error }
     const indexed = tableIndex.index?.get(elementId)
     if (indexed === undefined) {
-      return { tuple: null, error: `端力表里没有单元 #${String(elementId)}。` }
+      return { tuple: null, error: t('struct.auto.5a6d7ba7f2', { p0: String(elementId) }) }
     }
     return tupleAt(localEndForces, indexed, elementId)
   }
@@ -720,7 +721,7 @@ export function localElementEndForces(localEndForces, elementId, tableIndex) {
       break
     }
   }
-  if (index < 0) return { tuple: null, error: `端力表里没有单元 #${String(elementId)}。` }
+  if (index < 0) return { tuple: null, error: t('struct.auto.5a6d7ba7f2', { p0: String(elementId) }) }
   return tupleAt(localEndForces, index, elementId)
 }
 
@@ -738,13 +739,13 @@ function tupleAt(localEndForces, index, elementId) {
   if (bases[index] !== 'local' || types[index] !== 'frame3d') {
     return {
       tuple: null,
-      error: `单元 #${String(elementId)} 的端力口径是 ${String(bases[index])}/${String(types[index])}，不是局部 frame3d 12 元组。`,
+      error: t('struct.auto.548c26c922', { p0: String(elementId), p1: String(bases[index]), p2: String(types[index]) }),
     }
   }
   const start = offsets[index]
   const end = offsets[index + 1]
   if (!Number.isInteger(start) || !Number.isInteger(end) || end - start !== 12) {
-    return { tuple: null, error: `单元 #${String(elementId)} 的端力段长度不是 12。` }
+    return { tuple: null, error: t('struct.auto.06e6dec082', { p0: String(elementId) }) }
   }
   const tuple = []
   for (let cursor = start; cursor < end; cursor += 1) {
@@ -801,17 +802,37 @@ export function sectionForcesFromTuple(tuple) {
  * `note` 是底部说明里的分类（受拉侧 / 按分量正负 / 拉为正 / 仅分布）。
  */
 export const RESULT_FORCE_VIEWS = Object.freeze({
-  momentV: { component: 'Mv', axis: 'width', sign: 1, label: '弯矩 M_v', note: '受拉侧' },
-  momentW: { component: 'Mw', axis: 'height', sign: -1, label: '弯矩 M_w', note: '受拉侧' },
-  shearV: { component: 'Vv', axis: 'height', sign: 1, label: '剪力 V_v', note: '按分量正负' },
-  shearW: { component: 'Vw', axis: 'width', sign: 1, label: '剪力 V_w', note: '按分量正负' },
-  axial: { component: 'N', axis: 'width', sign: 1, label: '轴力 N', note: '拉为正' },
+  momentV: {
+    component: 'Mv', axis: 'width', sign: 1,
+    get label() { return t('struct.result.momentV') },
+    get note() { return t('struct.result.note.tension-side') },
+  },
+  momentW: {
+    component: 'Mw', axis: 'height', sign: -1,
+    get label() { return t('struct.result.momentW') },
+    get note() { return t('struct.result.note.tension-side') },
+  },
+  shearV: {
+    component: 'Vv', axis: 'height', sign: 1,
+    get label() { return t('struct.result.shearV') },
+    get note() { return t('struct.result.note.sign') },
+  },
+  shearW: {
+    component: 'Vw', axis: 'width', sign: 1,
+    get label() { return t('struct.result.shearW') },
+    get note() { return t('struct.result.note.sign') },
+  },
+  axial: {
+    component: 'N', axis: 'width', sign: 1,
+    get label() { return t('struct.result.axial') },
+    get note() { return t('struct.result.note.tension-positive') },
+  },
   torsion: {
     component: 'T',
     axis: 'height',
     sign: 1,
-    label: '扭矩 T',
-    note: '仅表示正负与分布，不表示受扭侧',
+    get label() { return t('struct.result.torsion') },
+    get note() { return t('struct.result.note.torsion') },
   },
 })
 
@@ -953,7 +974,7 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10, tabl
       sign: 0,
       stations: null,
       maxAbs: 0,
-      error: `未知内力视图 ${String(view)}（可用：${Object.keys(RESULT_FORCE_VIEWS).join(' / ')}）。`,
+      error: t('struct.auto.b2abe36712', { p0: String(view), p1: Object.keys(RESULT_FORCE_VIEWS).join(' / ') }),
       strips: null,
     }
   }
@@ -1102,7 +1123,7 @@ function closureTolerance(actual, expected) {
  * 的最小判据。
  */
 function closureProblem(forces, q) {
-  if (q === null) return '分布荷载数据不完整（需要 u/v/w 三个局部轴的 {q1,q2} 与单元长度）。'
+  if (q === null) return t('struct.result.closure.missing-local')
   const atEnd = {}
   for (const component of ANALYTIC_COMPONENTS) atEnd[component] = analyticValue(component, forces, q, q.length)
   const checks = [
@@ -1116,8 +1137,8 @@ function closureProblem(forces, q) {
   for (const [label, actual, expected] of checks) {
     if (Math.abs(actual - expected) > closureTolerance(actual, expected)) {
       return (
-        '端力与分布荷载不自洽（可能是非均布/未知跨间荷载）：' +
-        `${label} 在 x=L 处 ${actual.toExponential(6)} ≠ j 端 ${expected.toExponential(6)}`
+        t('struct.auto.846ede8275') +
+        t('struct.auto.640e506503', { p0: label, p1: actual.toExponential(6), p2: expected.toExponential(6) })
       )
     }
   }
@@ -1217,7 +1238,7 @@ function analyticRoots(evaluate, length) {
 function analyticSamples(forces, component, distributed, length, samples) {
   const explicit = readDistributed(distributed, length)
   if (explicit === null) {
-    return { stations: null, error: '分布荷载数据不完整（需要 x/y/z 三个局部轴的 {q1,q2} 与有限单元长度）。', maxAbs: 0 }
+    return { stations: null, error: t('struct.result.closure.missing-global'), maxAbs: 0 }
   }
   const q = addResidualUniform(forces, explicit)
   const problem = closureProblem(forces, q)
@@ -1283,9 +1304,9 @@ export function internalForceSamples(
   const resolved = localElementEndForces(localEndForces, elementId, tableIndex)
   if (resolved.tuple === null) return { stations: null, error: resolved.error, maxAbs: 0 }
   const forces = sectionForcesFromTuple(resolved.tuple)
-  if (forces === null) return { stations: null, error: '端力元组不是 12 个有限数。', maxAbs: 0 }
+  if (forces === null) return { stations: null, error: t('struct.auto.f983fa3ed7'), maxAbs: 0 }
   if (!ANALYTIC_COMPONENTS.includes(component)) {
-    return { stations: null, error: `端力里没有分量 ${String(component)}。`, maxAbs: 0 }
+    return { stations: null, error: t('struct.auto.0919b3becb', { p0: String(component) }), maxAbs: 0 }
   }
   const distributed = options?.distributed
   if (distributed !== undefined && distributed !== null) {
@@ -1295,7 +1316,7 @@ export function internalForceSamples(
   const start = forces.i[component]
   const end = forces.j[component]
   if (!Number.isFinite(start) || !Number.isFinite(end)) {
-    return { stations: null, error: `端力里没有分量 ${component}。`, maxAbs: 0 }
+    return { stations: null, error: t('struct.auto.0919b3becb', { p0: component }), maxAbs: 0 }
   }
   const count = Number.isFinite(samples) ? Math.max(1, Math.floor(samples)) : 10
   const stations = []

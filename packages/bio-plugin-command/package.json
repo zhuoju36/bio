@@ -37,6 +37,9 @@
     "test": "node --test src/*.test.ts client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
+  "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*"
+  },
   "peerDependencies": {
     "cordis": "4.0.0-rc.13"
   }

@@ -52,6 +52,9 @@ test('「参照」组：id / tab / group / order / 标题', () => {
     ],
   )
   assert.ok(REFERENCE_RIBBON_ORDER.import > 29, '紧接「轴网」组 27–29')
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  assert.equal(byId.get('struct.references.manage')?.size, 'small', '参照管理改为小按钮')
+  assert.equal(byId.get('struct.references.import')?.size, 'large')
 })
 
 test('没有工作区时按钮禁用并给出可读原因；有工作区时启用', () => {

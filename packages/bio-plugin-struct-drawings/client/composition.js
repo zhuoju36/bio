@@ -21,6 +21,8 @@
  * 应用 UI 的文案在 `messages.js` 里走 i18n。
  */
 
+import { t } from './i18n.js'
+
 /** A3 竖版；单位 mm。保留旧常量，默认图纸与既有调用不受影响。 */
 export const A3_PAGE = Object.freeze({ widthMm: 297, heightMm: 420 })
 
@@ -580,17 +582,20 @@ export function prepareLayers(document, groupOrder, options = {}) {
   const diagnostics = []
   const layers = []
   const expression = normalizeExpression(options.expression)
-  const overlapOwnerLabel = cleanText(options.overlapOwnerLabel, '层序靠下的编组')
+  const overlapOwnerLabel = cleanText(
+    options.overlapOwnerLabel,
+    t('drawings.composition.overlap-default-label'),
+  )
   const requestedIds = Array.isArray(groupOrder) ? groupOrder : []
 
   if (document === null || typeof document !== 'object') {
     return {
       ok: false,
-      error: '当前没有可用的结构项目文档。',
+      error: t('drawings.composition.error.no-document'),
       layers,
       diagnostics,
       totals: emptyTotals(requestedIds.length),
-      projectName: '未命名项目',
+      projectName: t('drawings.composition.project-untitled'),
     }
   }
 
@@ -598,7 +603,7 @@ export function prepareLayers(document, groupOrder, options = {}) {
   const members = Array.isArray(document.members) ? document.members : []
   const joints = Array.isArray(document.joints) ? document.joints : []
   const sections = Array.isArray(document.frameSections) ? document.frameSections : []
-  const projectName = cleanText(document.name, '未命名项目')
+  const projectName = cleanText(document.name, t('drawings.composition.project-untitled'))
   const unitScale = unitScaleOf(document)
 
   const groupById = new Map()
@@ -648,23 +653,23 @@ export function prepareLayers(document, groupOrder, options = {}) {
 
     const group = groupById.get(key)
     if (group === undefined) {
-      const message = `编组 ${key} 不存在，已跳过。`
+      const message = t('drawings.composition.diagnostic.missing-group', { id: key })
       diagnostics.push({ type: 'missing-group', severity: 'warn', groupId: rawId, message })
       continue
     }
     if (group.membership !== 'explicit') {
-      const name = cleanText(group.name, '未命名编组')
+      const name = cleanText(group.name, t('drawings.composition.group-untitled'))
       diagnostics.push({
         type: 'not-explicit',
         severity: 'warn',
         groupId: group.id,
-        message: `编组「${name}」不是显式编组，已跳过（只列显式编组）。`,
+        message: t('drawings.composition.diagnostic.not-explicit', { name }),
       })
       continue
     }
 
     const entries = membersByGroup.get(key) ?? []
-    const groupName = cleanText(group.name, '未命名编组')
+    const groupName = cleanText(group.name, t('drawings.composition.group-untitled'))
     const groupStats = {
       groupId: group.id,
       name: groupName,
@@ -757,19 +762,25 @@ export function prepareLayers(document, groupOrder, options = {}) {
       totals.emptyGroups += 1
       let detail = ''
       if (groupStats.nonFrameSkipped > 0) {
-        detail = `（${groupStats.nonFrameSkipped} 个非框架构件已跳过）`
+        detail = t('drawings.composition.empty-detail.non-frame', {
+          count: groupStats.nonFrameSkipped,
+        })
       } else if (groupStats.duplicateDropped > 0) {
-        detail = `（${groupStats.duplicateDropped} 个框架构件均已在前面的编组中绘制）`
+        detail = t('drawings.composition.empty-detail.duplicate', {
+          count: groupStats.duplicateDropped,
+        })
       } else if (groupStats.invalidDropped > 0) {
-        detail = `（${groupStats.invalidDropped} 个构件缺少有效端点）`
+        detail = t('drawings.composition.empty-detail.invalid', {
+          count: groupStats.invalidDropped,
+        })
       } else if (groupStats.candidateCount === 0) {
-        detail = '（没有构件）'
+        detail = t('drawings.composition.empty-detail.no-members')
       }
       diagnostics.push({
         type: 'empty-group',
         severity: 'warn',
         groupId: group.id,
-        message: `编组「${groupName}」没有可绘制的框架构件${detail}，已跳过。`,
+        message: t('drawings.composition.diagnostic.empty-group', { name: groupName, detail }),
       })
       continue
     }
@@ -780,7 +791,11 @@ export function prepareLayers(document, groupOrder, options = {}) {
         type: 'non-frame',
         severity: 'warn',
         groupId: group.id,
-        message: `编组「${groupName}」含 ${groupStats.nonFrameSkipped} 个非框架构件（${kinds.join('、') || '未知'}），已跳过；本版本只绘制框架。`,
+        message: t('drawings.composition.diagnostic.non-frame', {
+          name: groupName,
+          count: groupStats.nonFrameSkipped,
+          kinds: kinds.join('、') || t('drawings.composition.kinds-unknown'),
+        }),
       })
     }
     if (groupStats.duplicateDropped > 0) {
@@ -788,7 +803,11 @@ export function prepareLayers(document, groupOrder, options = {}) {
         type: 'overlap',
         severity: 'info',
         groupId: group.id,
-        message: `编组「${groupName}」有 ${groupStats.duplicateDropped} 个构件已归属${overlapOwnerLabel}，已去重。`,
+        message: t('drawings.composition.diagnostic.overlap', {
+          name: groupName,
+          count: groupStats.duplicateDropped,
+          owner: overlapOwnerLabel,
+        }),
       })
     }
     if (groupStats.invalidDropped > 0) {
@@ -796,7 +815,16 @@ export function prepareLayers(document, groupOrder, options = {}) {
         type: 'invalid-members',
         severity: 'warn',
         groupId: group.id,
-        message: `编组「${groupName}」有 ${groupStats.invalidDropped} 个框架构件缺少有效端点，已跳过${invalidIds.length > 0 ? `（如 ${invalidIds.join('、')}）` : ''}。`,
+        message: t('drawings.composition.diagnostic.invalid-members', {
+          name: groupName,
+          count: groupStats.invalidDropped,
+          examples:
+            invalidIds.length > 0
+              ? t('drawings.composition.diagnostic.invalid-members-examples', {
+                  ids: invalidIds.join('、'),
+                })
+              : '',
+        }),
       })
     }
 
@@ -831,9 +859,9 @@ export function prepareLayers(document, groupOrder, options = {}) {
 
   let error = null
   if (layers.length === 0) {
-    if (requestedIds.length === 0) error = '请至少选择一个编组。'
+    if (requestedIds.length === 0) error = t('drawings.composition.error.no-selection')
     else if (diagnostics.length > 0) error = diagnostics[0].message
-    else error = '没有可绘制的框架构件。'
+    else error = t('drawings.composition.error.no-drawable-frames')
   }
 
   return {
@@ -1020,7 +1048,10 @@ export function layoutComposition(prepared, options = {}) {
   const title = cleanTitle(options.title, DEFAULT_DRAWING_NAME)
   const drawingNo = cleanTitle(options.drawingNo, DEFAULT_DRAWING_NO)
   const date = cleanDate(options.date, options.now instanceof Date ? options.now : new Date())
-  const projectName = cleanText(options.projectName ?? totals.projectName, '未命名项目')
+  const projectName = cleanText(
+    options.projectName ?? totals.projectName,
+    t('drawings.composition.project-untitled'),
+  )
   const page = normalizePage(options)
   const pageScale = pageScaleOf(page)
   const mm = (value) => value * pageScale
@@ -1036,7 +1067,7 @@ export function layoutComposition(prepared, options = {}) {
   if (layers.length === 0) {
     return {
       ok: false,
-      error: prepared?.error ?? '没有可绘制的框架构件。',
+      error: prepared?.error ?? t('drawings.composition.error.no-drawable-frames'),
       page,
       meta: { title, drawingNo, date, projectName, expression, view, page },
       stats: null,
@@ -1081,7 +1112,7 @@ export function layoutComposition(prepared, options = {}) {
   if (valid.length === 0) {
     return {
       ok: false,
-      error: '没有可绘制的框架构件。',
+      error: t('drawings.composition.error.no-drawable-frames'),
       page,
       meta: { title, drawingNo, date, projectName, expression, view, page },
       stats: null,
@@ -2019,7 +2050,7 @@ export function buildSystemComposition(input = {}) {
   if (document === null || typeof document !== 'object') {
     return {
       ok: false,
-      error: '当前没有可用的结构项目文档。',
+      error: t('drawings.composition.error.no-document'),
       diagnostics: [],
       stats: null,
     }

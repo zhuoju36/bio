@@ -1,23 +1,23 @@
 # BiO 结构无头工具索引（自动生成，请勿手改）
 
-> 共收录 **141** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
+> 共收录 **138** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
 > 另有 **4** 个可选 Addon 工具（下表“可用性”列标注）：默认 `struct` profile 不包含，需安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后才会出现在 `GET /api/tools`。
 > 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。
 
 | 工具名 | 影响面 | 可用性 | 一句话说明 | 关联手册主题 |
 | --- | --- | --- | --- | --- |
-| `struct.get_document` | read | 默认 | 读当前结构文档的 **v9 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单（id/kind/name/section/material/**join… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、groups-stages、import-export、material-takeoff、quantity-takeoff、errors-troubleshooting |
+| `struct.get_document` | read | 默认 | 读当前结构文档的 **v9 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单（id/kind/name/section/material/**join… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、groups-stages、import-export、quantity-takeoff、errors-troubleshooting |
 | `struct.get_document_sample` | read | 默认 | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、节点 joint / 构件 / 样式 / 工况 / 组合样本、字段特征、荷载与组合规模 | overview、modeling-workflow、loads-cases-combinations、analysis-results |
 | `struct.get_document_stats` | read | 默认 | 按类型统计当前文档：joint 数 / 构件 byKind（含 link） / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与… | overview、modeling-workflow、loads-cases-combinations、analysis-results |
 | `struct.query_document` | read | 默认 | 按集合筛选/排序/分页读取少量对象：collection = members / joints / loads / patterns / cases / combinatio… | overview、modeling-workflow、loads-cases-combinations、analysis-results |
-| `struct.run` | read | 默认 | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | overview、members-sections-materials、analysis-results、material-takeoff、quantity-takeoff、steel-design、concrete-design、aluminum-design、timber-design |
+| `struct.run` | read | 默认 | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | overview、members-sections-materials、analysis-results、quantity-takeoff、steel-design、concrete-design、aluminum-design、timber-design |
 | `struct.check` | read | 默认 | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、analysis-results、groups-stages、errors-troubleshooting |
 | `struct.query_result` | read | 默认 | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器，以及结果完… | overview、modeling-workflow、geometry-move、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、import-export、errors-troubleshooting |
 | `struct.capacity` | read | 默认 | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | overview、analysis-results |
 | `struct.run_staged` | read | 默认 | 对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成） | overview、analysis-results |
 | `struct.validate` | read | 默认 | 只读校验**当前已打开**的结构文档：按当前装配的特化插件现算问题清单，返回 error / warning 计数与前若干条 issues（code / severity /… | overview、modeling-workflow、analysis-results、import-export、errors-troubleshooting |
 | `struct.list_combination_generators` | read | 默认 | 列出当前 profile 已登记的自动组合生成器（id、显示名、规范与版本） | loads-cases-combinations |
-| `struct.get_member` | read | 默认 | 读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）；joints 是构件引用的节点身份（有序… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、groups-stages、material-takeoff、errors-troubleshooting |
+| `struct.get_member` | read | 默认 | 读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）；joints 是构件引用的节点身份（有序… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、groups-stages、errors-troubleshooting |
 | `struct.list_joints` | read | 默认 | 列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载… | overview、modeling-workflow、geometry-move、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、groups-stages、errors-troubleshooting |
 | `struct.list_loads` | read | 默认 | 列出当前文档的全部荷载样式与每条荷载（patternId + loadIndex + 荷载内容） | overview、modeling-workflow、loads-cases-combinations |
 | `struct.move_joint` | reversible | 默认 | 移动一个**节点（joint）**：joint 是 v9 文档实体、有持久 id；移动它会让所有引用它的对象（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起*… | overview、geometry-move、supports-links-rigidlinks、errors-troubleshooting |
@@ -43,8 +43,8 @@
 | `struct.rename_joint` | reversible | 默认 | 设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、不影响任何引用，因此**不让结果过期**（这点与 set_joint_supp… | supports-links-rigidlinks |
 | `struct.join_joints` | reversible | 默认 | 把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：所有对 source 的引用（构件端点 / 内部连接点、… | geometry-move、supports-links-rigidlinks |
 | `struct.split_joint` | reversible | 默认 | 把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来… | supports-links-rigidlinks |
-| `struct.add_link` | reversible | 默认 | 新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库）或 6 个**全局坐标**兼容对角刚度 stiff… | overview、modeling-workflow、supports-links-rigidlinks |
-| `struct.update_link` | reversible | 默认 | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness / linkPropertyId / beta / linkAxes /… | supports-links-rigidlinks |
+| `struct.add_link` | reversible | 默认 | 新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库，必填） | overview、modeling-workflow、supports-links-rigidlinks |
+| `struct.update_link` | reversible | 默认 | **补丁式**修改一条 Link：只给要改的字段（name / joints / linkPropertyId / beta / linkAxes / linkGround）… | supports-links-rigidlinks |
 | `struct.delete_link` | reversible | 默认 | 按 id 删除一条 Link | supports-links-rigidlinks |
 | `struct.add_rigid_link` | reversible | 默认 | 新建一条**刚性连接（两点 MPC）**：masterJoint / slaveJoint 是 **joint id**，slave 自由度 = master 同名自由度 | modeling-workflow、supports-links-rigidlinks |
 | `struct.update_rigid_link` | reversible | 默认 | **补丁式**修改一条刚性连接：只给要改的字段（name / masterJoint / slaveJoint / dofs），省略的键保持原值；要清除名称用 clear:[… | supports-links-rigidlinks |
@@ -141,9 +141,6 @@
 | `timber.set_member_override` | irreversible | 默认 | 设置一个构件的设计覆盖项（K/L/le/侧向支承/组别/受压类别/挠度类别/e0/设计截面/D-C 限值） | timber-design |
 | `timber.clear_member_override` | irreversible | 默认 | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | timber-design |
 | `timber.list_supported` | read | 默认 | 列出首版支持的木材等级/组别、截面形状、已实现与不适用条文 | timber-design |
-| `struct.material_takeoff` | read | 默认 | 按材料汇总当前结构项目文档中已建模材料（frame / surface / solid / cable）的体积（m³）与质量（t） | material-takeoff |
-| `struct.material_takeoff_detail` | read | 默认 | 读取当前结构项目文档的材料统计**构件 × 材料 part 明细**：构件 id/名称/种类、截面/规格、part、材料、长度/面积、体积(m³)、质量(t)、所属组；只读派… | material-takeoff |
-| `struct.export_material_takeoff` | irreversible | 默认 | 把当前材料统计视图（summary 按材料汇总 / details 按构件明细）导出为 CSV，写到**当前磁盘项目**内的相对路径 | material-takeoff |
 | `struct.quantity_takeoff` | read | 默认 | 按组汇总当前结构项目文档的工程量：每组（或指定组）的构件数、外表面积(m²)、内表面积(m²)、体积(m³)、重量(kN)与质量(t) | quantity-takeoff |
 | `struct.quantity_takeoff_detail` | read | 默认 | 读取当前结构项目文档的工程量构件明细：每个构件的 id/名称/种类、截面/材料、长度、外表面积(m²)、内表面积(m²)、表面积是否可用、体积(m³)、重量(kN)、质量(t… | quantity-takeoff |
 | `struct.export_quantity_takeoff` | irreversible | 默认 | 把当前工程量视图（summary 按组汇总 / details 按构件明细）导出为 CSV，写到当前磁盘项目内的相对路径 | quantity-takeoff |

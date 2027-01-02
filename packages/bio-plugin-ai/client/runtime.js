@@ -532,8 +532,8 @@ export function createSessionRuntime(options = {}) {
     state.undoAudit.missing += 1
     const message =
       delta <= 0
-        ? `写操作 ${event.name} 没有产生 undo：文档可能被绕过 store 修改，无法撤销。`
-        : `写操作 ${event.name} 一次产生了 ${delta} 条 undo（应为 1 条）。`
+        ? t('ai.runtime.write-undo-missing.no-undo', { name: event.name })
+        : t('ai.runtime.write-undo-missing.multiple', { name: event.name, delta })
     emit({
       type: 'write_undo_missing',
       name: event.name,
@@ -762,7 +762,7 @@ export function createSessionRuntime(options = {}) {
           ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
         },
       },
-      { type: 'session_note', data: { text: '队长开始一轮对话' } },
+      { type: 'session_note', data: { text: t('ai.runtime.session-note.captain-start') } },
     ])
     recordRulesApplied({ turnId }, turnRules)
     syncMessages([
@@ -791,7 +791,12 @@ export function createSessionRuntime(options = {}) {
       const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
       if (!stopped) {
         emit({ type: 'error', message: messageOf(error) })
-        append([{ type: 'session_note', data: { text: `turn 失败：${messageOf(error)}` } }])
+        append([
+          {
+            type: 'session_note',
+            data: { text: t('ai.runtime.session-note.turn-failed', { message: messageOf(error) }) },
+          },
+        ])
       }
       finishTurn(
         turnId,
@@ -906,7 +911,11 @@ export function createSessionRuntime(options = {}) {
           ...(context.role === undefined ? {} : { role: context.role }),
           data: {
             turnId: context.turnId,
-            text: `上下文超限自动压缩重试（第 ${event.attempt} 次）：${event.beforeChars} → ${event.afterChars} 字符。`,
+            text: t('ai.runtime.session-note.context-overflow', {
+              attempt: event.attempt,
+              before: event.beforeChars,
+              after: event.afterChars,
+            }),
           },
         },
       ])
@@ -1115,7 +1124,9 @@ export function createSessionRuntime(options = {}) {
       },
     ])
     emit({ type: 'steer_promoted', count: steers.length })
-    const content = steers.map((item) => `（中途补充，上一轮已结束）${item.content}`).join('\n')
+    const content = steers
+      .map((item) => t('ai.runtime.steer-prefix', { text: item.content }))
+      .join('\n')
     void startTurn(content, { fromQueue: true })
   }
 
@@ -1182,7 +1193,15 @@ export function createSessionRuntime(options = {}) {
         const parsed = parsePlanFromText(result.text, toolCatalog(toolsNow()))
         if (!parsed.ok) {
           emit({ type: 'plan_error', error: parsed.error, text: result.text })
-          append([{ type: 'session_note', role: 'planner', data: { text: `计划解析失败：${parsed.error}` } }])
+          append([
+            {
+              type: 'session_note',
+              role: 'planner',
+              data: {
+                text: t('ai.runtime.session-note.plan-parse-failed', { error: parsed.error }),
+              },
+            },
+          ])
           setStatus('idle')
           emit({ type: 'turn_finished', status: 'error' })
           return { status: 'error', error: parsed.error }
@@ -1208,7 +1227,7 @@ export function createSessionRuntime(options = {}) {
             emit({
               type: 'plan_invalid',
               issues: proposed?.issues ?? [],
-              error: proposed?.error ?? '计划提交失败（会话不可用）',
+              error: proposed?.error ?? t('ai.runtime.plan-propose-failed-unavailable'),
             })
           }
         }
@@ -1254,20 +1273,22 @@ export function createSessionRuntime(options = {}) {
    * 直接拒绝，避免"点了一下什么都没发生"。
    */
   const revisePlan = async () => {
-    if (state.status === 'running') return { status: 'busy', ok: false, error: '当前仍在运行，先停止再重生成计划。' }
+    if (state.status === 'running') {
+      return { status: 'busy', ok: false, error: t('ai.runtime.revise.running') }
+    }
     if (planExecutionLock) {
-      return { status: 'busy', ok: false, error: '计划正在批准/执行，等这一轮结束再重生成。' }
+      return { status: 'busy', ok: false, error: t('ai.runtime.revise.plan-busy') }
     }
     if (state.plan === null || state.planStatus !== 'returned') {
-      return { status: 'idle', ok: false, error: '只有已退回的计划才能按原因重生成。' }
+      return { status: 'idle', ok: false, error: t('ai.runtime.revise.not-returned') }
     }
     const reason = typeof state.planReason === 'string' ? state.planReason.trim() : ''
     if (reason === '') {
-      return { status: 'idle', ok: false, error: '计划没有退回原因：先退回并写明要改什么。' }
+      return { status: 'idle', ok: false, error: t('ai.runtime.revise.no-reason') }
     }
     return runPlannerTurn({
       userMessage: buildPlanRevisionUserMessage(state.plan, reason, toolCatalog(toolsNow())),
-      text: `按退回原因重生成计划：${reason}`,
+      text: t('ai.runtime.revise.text', { reason }),
     })
   }
 
@@ -1278,7 +1299,9 @@ export function createSessionRuntime(options = {}) {
       userMessage: buildPlanReviewUserMessage(plan, toolCatalog(toolsNow())),
       history: [],
     })
-    if (result.status === 'stopped') return { ok: false, aborted: true, error: '已停止' }
+    if (result.status === 'stopped') {
+      return { ok: false, aborted: true, error: t('ai.runtime.stopped') }
+    }
     const verdict = parseReviewVerdict(result.text)
     const review = {
       ok: verdict.ok,
@@ -1301,11 +1324,13 @@ export function createSessionRuntime(options = {}) {
 
   /** 批准计划并开始执行（面板传入编辑后的计划）。 */
   const approvePlan = async (editedPlan) => {
-    if (state.status === 'running') return { ok: false, error: '当前仍在运行，先停止再批准计划。' }
+    if (state.status === 'running') {
+      return { ok: false, error: t('ai.runtime.approve.running') }
+    }
     // P323：批准 + DAG 执行是一个互斥入口。双击/连点批准时，第二个请求在
     // 任何 await 之前就被这里挡住，不会各自建一个 scheduler 并起两个执行器。
     if (planExecutionLock) {
-      return { ok: false, error: '计划正在批准或执行中，请等这一轮结束。' }
+      return { ok: false, error: t('ai.runtime.approve.plan-busy') }
     }
     // 面板编辑也可能写成模型侧下划线工具名（用户是从模型回复里抄的）：
     // 批准前按工具表反解成真实名，再交给权威校验。
@@ -1313,7 +1338,7 @@ export function createSessionRuntime(options = {}) {
     const plan = normalizePlan(editedPlan ?? state.plan, catalog)
     const validation = validateClientPlan(plan, catalog)
     if (!validation.ok) {
-      emit({ type: 'plan_invalid', issues: validation.issues, error: '计划没有通过校验' })
+      emit({ type: 'plan_invalid', issues: validation.issues, error: t('ai.runtime.plan.invalid') })
       return { ok: false, issues: validation.issues }
     }
     planExecutionLock = true
@@ -1321,7 +1346,7 @@ export function createSessionRuntime(options = {}) {
       // 压缩还在等摘要时不批准执行：先让压缩落盘，避免历史被覆盖。
       await waitForCompaction()
       if (state.status === 'running') {
-        return { ok: false, error: '当前仍在运行，先停止再批准计划。' }
+        return { ok: false, error: t('ai.runtime.approve.running') }
       }
       stopRequested = false
       state.turnWrites = 0
@@ -1331,20 +1356,32 @@ export function createSessionRuntime(options = {}) {
           plan,
           availableTools: toolCatalog(toolsNow()),
         })
-        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+        if (stopRequested) {
+          return { ok: false, status: 'stopped', error: t('ai.runtime.stopped-plan-not-run') }
+        }
         if (proposed === null || proposed.ok !== true) {
-          emit({ type: 'plan_invalid', issues: proposed?.issues ?? [], error: proposed?.error ?? '计划提交失败' })
+          emit({
+            type: 'plan_invalid',
+            issues: proposed?.issues ?? [],
+            error: proposed?.error ?? t('ai.runtime.plan.propose-failed'),
+          })
           return { ok: false, issues: proposed?.issues ?? [] }
         }
         const approved = await session.plan('approve', { availableTools: toolCatalog(toolsNow()) })
-        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+        if (stopRequested) {
+          return { ok: false, status: 'stopped', error: t('ai.runtime.stopped-plan-not-run') }
+        }
         if (approved === null || approved.ok !== true) {
-          emit({ type: 'plan_invalid', issues: approved?.issues ?? [], error: approved?.error ?? '计划批准失败' })
+          emit({
+            type: 'plan_invalid',
+            issues: approved?.issues ?? [],
+            error: approved?.error ?? t('ai.runtime.plan.approve-failed'),
+          })
           return { ok: false, issues: approved?.issues ?? [] }
         }
       }
       if (stopRequested) {
-        return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+        return { ok: false, status: 'stopped', error: t('ai.runtime.stopped-plan-not-run') }
       }
       state.plan = plan
       state.planStatus = 'approved'
@@ -1372,11 +1409,11 @@ export function createSessionRuntime(options = {}) {
   /** 退回计划（必须给原因）。 */
   const returnPlan = async (reason) => {
     const text = typeof reason === 'string' ? reason.trim() : ''
-    if (text === '') return { ok: false, error: '退回计划必须写原因' }
+    if (text === '') return { ok: false, error: t('ai.runtime.return.reason-required') }
     if (session !== null) {
       const returned = await session.plan('return', { reason: text })
       if (returned === null || returned.ok !== true) {
-        return { ok: false, error: returned?.error ?? '退回失败（会话不可用）' }
+        return { ok: false, error: returned?.error ?? t('ai.runtime.return.failed') }
       }
     }
     state.planStatus = 'returned'
@@ -1397,7 +1434,9 @@ export function createSessionRuntime(options = {}) {
    */
   const executePlan = async () => {
     const plan = state.plan
-    if (plan === null || state.scheduler === null) return { ok: false, error: '没有可执行的计划' }
+    if (plan === null || state.scheduler === null) {
+      return { ok: false, error: t('ai.runtime.plan.none-executable') }
+    }
     const scheduler = state.scheduler
     /**
      * P323：计划执行也按“一轮”记账。批准/恢复计划时写操作发生在角色 turn 里，
@@ -1417,9 +1456,11 @@ export function createSessionRuntime(options = {}) {
     emit({ type: 'plan_status', status: 'running', plan, tasks: state.taskStatus })
 
     const budgetExceeded = () => {
-      if (state.planSteps >= plan.budget.maxSteps) return `已达到计划预算（${plan.budget.maxSteps} 步）`
+      if (state.planSteps >= plan.budget.maxSteps) {
+        return t('ai.runtime.plan.budget-steps', { steps: plan.budget.maxSteps })
+      }
       if (now() - startedAt >= plan.budget.maxMinutes * 60_000) {
-        return `已达到计划预算（${plan.budget.maxMinutes} 分钟）`
+        return t('ai.runtime.plan.budget-minutes', { minutes: plan.budget.maxMinutes })
       }
       return null
     }
@@ -1444,7 +1485,7 @@ export function createSessionRuntime(options = {}) {
       for (;;) {
         if (stopRequested) {
           scheduler.halt()
-          setPlanStatus('halted', '用户停止')
+          setPlanStatus('halted', t('ai.runtime.stop-reason.user'))
           emit({ type: 'plan_halted', plan, tasks: state.taskStatus })
           return { ok: false, status: 'stopped' }
         }
@@ -1470,7 +1511,7 @@ export function createSessionRuntime(options = {}) {
           // 让其它在跑的只读任务也收到 abort 后收尾，避免留下未登记状态
           await Promise.allSettled([...inflight.values()])
           scheduler.halt()
-          setPlanStatus('halted', '用户停止')
+          setPlanStatus('halted', t('ai.runtime.stop-reason.user'))
           emit({ type: 'plan_halted', plan, tasks: state.taskStatus })
           return { ok: false, status: 'stopped' }
         }
@@ -1478,7 +1519,7 @@ export function createSessionRuntime(options = {}) {
           completed.add(settled.task.id)
           continue
         }
-        pause(settled.outcome.reason ?? '任务失败')
+        pause(settled.outcome.reason ?? t('ai.runtime.plan.task-failed'))
         await Promise.allSettled([...inflight.values()])
         return { ok: false, status: 'paused', reason: settled.outcome.reason }
       }
@@ -1494,8 +1535,8 @@ export function createSessionRuntime(options = {}) {
       // 没有可跑任务但也没全部完成：依赖被 blocked / 失败，暂停汇报
       const reason =
         scheduler.planState() === 'blocked'
-          ? '有任务的依赖无法满足（前置任务失败或被阻塞）'
-          : '计划还有未完成任务，但没有可调度的任务'
+          ? t('ai.runtime.plan.blocked')
+          : t('ai.runtime.plan.no-claimable')
       pause(reason)
       return { ok: false, status: 'paused', reason }
     } finally {
@@ -1527,7 +1568,11 @@ export function createSessionRuntime(options = {}) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       if (stopRequested) return 'stopped'
       scheduler.markRunning(task.id)
-      updateTask(task.id, 'running', attempt > 1 ? `第 ${attempt} 次尝试` : undefined)
+      updateTask(
+        task.id,
+        'running',
+        attempt > 1 ? t('ai.runtime.task.attempt', { attempt }) : undefined,
+      )
       const finishedDeps = task.dependsOn.filter((id) => context.completed.has(id))
       const userMessage =
         task.assignee === 'reviewer'
@@ -1546,7 +1591,7 @@ export function createSessionRuntime(options = {}) {
       })
       if (result.status === 'stopped') {
         scheduler.markCancelled(task.id)
-        updateTask(task.id, 'pending', '已停止，恢复后可重试')
+        updateTask(task.id, 'pending', t('ai.runtime.task.stopped'))
         return 'stopped'
       }
       if (result.status === 'done') {
@@ -1562,22 +1607,22 @@ export function createSessionRuntime(options = {}) {
           if (attempt < 2) continue
           scheduler.markFailed(task.id)
           updateTask(task.id, 'failed', problem)
-          return { reason: `复核任务 ${task.id} 未通过：${problem}` }
+          return { reason: t('ai.runtime.review.task-failed', { taskId: task.id, problem }) }
         }
         scheduler.markDone(task.id)
         updateTask(task.id, 'done', result.text)
         return 'done'
       }
-      const reason = result.text || '模型没有完成这个任务'
+      const reason = result.text || t('ai.runtime.task.model-incomplete')
       if (attempt < 2) {
         emit({ type: 'task_retry', taskId: task.id, attempt: attempt + 1, reason })
         continue
       }
       scheduler.markFailed(task.id)
       updateTask(task.id, 'failed', reason)
-      return { reason: `任务 ${task.id} 失败：${reason}` }
+      return { reason: t('ai.runtime.task.failed', { taskId: task.id, reason }) }
     }
-    return { reason: '任务重试后仍未完成' }
+    return { reason: t('ai.runtime.task.retry-incomplete') }
   }
 
   /** 已完成任务的结果摘要（给 reviewer 复核）。 */
@@ -1593,7 +1638,7 @@ export function createSessionRuntime(options = {}) {
   const finalReview = async () => {
     const modelerTasks = implementationSnapshot()
     if (modelerTasks.length === 0) {
-      emit({ type: 'review_skipped', reason: '计划里没有 modeler 任务，没有实现可复核。' })
+      emit({ type: 'review_skipped', reason: t('ai.runtime.review.skipped') })
       return { status: 'done' }
     }
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round += 1) {
@@ -1609,7 +1654,7 @@ export function createSessionRuntime(options = {}) {
         emit({ type: 'review_invalid', error: verdict.error, text: result.text })
         append([{ type: 'review_verdict', role: 'reviewer', data: { stage: 'result', round, error: verdict.error } }])
         state.scheduler?.halt()
-        setPlanStatus('paused', `复核输出无法判定：${verdict.error}`)
+        setPlanStatus('paused', t('ai.runtime.review.undetermined', { error: verdict.error }))
         return { ok: false, status: 'paused', reason: verdict.error }
       }
       emit({
@@ -1637,16 +1682,30 @@ export function createSessionRuntime(options = {}) {
         return { ok: true, status: 'done', verdict }
       }
       if (verdict.verdict === 'reject') {
-        escalate(`复核拒绝：${verdict.findings.map((finding) => finding.problem).join('；') || '方向性错误'}`)
+        escalate(
+          t('ai.runtime.review.rejected', {
+            problems:
+              verdict.findings
+                .map((finding) => finding.problem)
+                .join(t('ai.list.semicolon')) || t('ai.runtime.review.directional'),
+          }),
+        )
         return { ok: false, status: 'escalated' }
       }
       // needs_revision
       if (round >= MAX_REVIEW_ROUNDS) {
-        escalate(`复核 ${MAX_REVIEW_ROUNDS} 轮仍未通过：${verdict.findings.map((finding) => finding.problem).join('；')}`)
+        escalate(
+          t('ai.runtime.review.rounds-failed', {
+            rounds: MAX_REVIEW_ROUNDS,
+            problems: verdict.findings
+              .map((finding) => finding.problem)
+              .join(t('ai.list.semicolon')),
+          }),
+        )
         return { ok: false, status: 'escalated' }
       }
       const repairId = `R${round}`
-      updateTask(repairId, 'running', 'reviewer 提出的修复任务')
+      updateTask(repairId, 'running', t('ai.runtime.review.repair-task'))
       emit({ type: 'repair_started', round, taskId: repairId, findings: verdict.findings })
       const repaired = await runRoleTurn({
         role: 'modeler',
@@ -1658,13 +1717,19 @@ export function createSessionRuntime(options = {}) {
       if (repaired.status === 'stopped') return { status: 'stopped' }
       if (repaired.status !== 'done') {
         updateTask(repairId, 'failed', repaired.text)
-        escalate(`修复任务失败：${repaired.text || '模型没有完成修复'}`)
+        escalate(
+          t('ai.runtime.repair.failed', {
+            message: repaired.text || t('ai.runtime.repair.model-incomplete'),
+          }),
+        )
         return { ok: false, status: 'escalated' }
       }
       updateTask(repairId, 'done', repaired.text)
       emit({ type: 'repair_done', round, taskId: repairId })
     }
-    escalate(`复核 ${MAX_REVIEW_ROUNDS} 轮仍未通过`)
+    escalate(
+      t('ai.runtime.review.rounds-failed-no-findings', { rounds: MAX_REVIEW_ROUNDS }),
+    )
     return { ok: false, status: 'escalated' }
   }
 
@@ -1672,12 +1737,20 @@ export function createSessionRuntime(options = {}) {
     state.scheduler?.escalate()
     setPlanStatus('escalated', reason)
     emit({ type: 'plan_escalated', reason, plan: state.plan, tasks: state.taskStatus })
-    append([{ type: 'session_note', data: { text: `计划升级（需用户裁决）：${reason}` } }])
+    append([
+      {
+        type: 'session_note',
+        data: { text: t('ai.runtime.plan.escalated-note', { reason }) },
+      },
+    ])
   }
 
   const finishPlanDone = () => {
     setPlanStatus('done')
-    const summary = `计划已完成：${state.plan?.goal ?? ''}；任务 ${Object.values(state.taskStatus).filter((status) => status === 'done').length} 项，复核通过。`
+    const summary = t('ai.runtime.plan.done-summary', {
+      goal: state.plan?.goal ?? '',
+      count: Object.values(state.taskStatus).filter((status) => status === 'done').length,
+    })
     state.history = [...state.history, { role: 'assistant', content: summary }]
     syncMessages()
     emit({ type: 'plan_done', plan: state.plan, tasks: state.taskStatus, summary })
@@ -1700,10 +1773,10 @@ export function createSessionRuntime(options = {}) {
         return { status: 'unsupported', reason: 'control-with-images' }
       }
       if (state.status === 'running') {
-        await stop('用户停止')
+        await stop(t('ai.runtime.stop-reason.user'))
         return { status: 'interrupted' }
       }
-      emit({ type: 'control_noop', message: '当前没有运行中的任务。' })
+      emit({ type: 'control_noop', message: t('ai.runtime.control-noop') })
       return { status: 'control-noop' }
     }
     if (state.status === 'running') {
@@ -1732,7 +1805,7 @@ export function createSessionRuntime(options = {}) {
   }
 
   /** 停止：abort 在途 step、服务端 abort、计划 halted；已执行的写不回滚。 */
-  const stop = async (reason = '用户停止') => {
+  const stop = async (reason = t('ai.runtime.stop-reason.user')) => {
     stopRequested = true
     const writes = state.turnWrites
     try {
@@ -1766,8 +1839,8 @@ export function createSessionRuntime(options = {}) {
     setStatus('stopped')
     const text =
       writes > 0
-        ? `已停止；此前 ${writes} 项修改已生效（不会自动回滚，可用撤销恢复）。`
-        : '已停止；本次没有修改模型。'
+        ? t('ai.runtime.stop.done-writes', { writes })
+        : t('ai.runtime.stop.done-clean')
     emit({
       type: 'stopped',
       reason,
@@ -1791,25 +1864,31 @@ export function createSessionRuntime(options = {}) {
 
   /** 计划 halted / paused 后显式恢复。 */
   const resumePlan = async () => {
-    if (state.scheduler === null || state.plan === null) return { ok: false, error: '没有可恢复的计划' }
-    if (state.status === 'running') return { ok: false, error: '当前仍在运行' }
+    if (state.scheduler === null || state.plan === null) {
+      return { ok: false, error: t('ai.runtime.plan.none-resumable') }
+    }
+    if (state.status === 'running') return { ok: false, error: t('ai.runtime.busy.running') }
     // 与 approvePlan 共用同一个互斥：双击「继续」不会并起两个 DAG。
     if (planExecutionLock) {
-      return { ok: false, error: '计划正在批准或执行中，请等这一轮结束。' }
+      return { ok: false, error: t('ai.runtime.approve.plan-busy') }
     }
     planExecutionLock = true
     try {
       await waitForCompaction()
-      if (state.status === 'running') return { ok: false, error: '当前仍在运行' }
+      if (state.status === 'running') return { ok: false, error: t('ai.runtime.busy.running') }
       stopRequested = false
       if (session !== null) {
         const resumed = await session.plan('resume')
-        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未恢复。' }
+        if (stopRequested) {
+          return { ok: false, status: 'stopped', error: t('ai.runtime.stopped-plan-not-resumed') }
+        }
         if (resumed === null || resumed.ok !== true) {
-          return { ok: false, error: resumed?.error ?? '恢复失败（会话不可用）' }
+          return { ok: false, error: resumed?.error ?? t('ai.runtime.resume.failed') }
         }
       }
-      if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未恢复。' }
+      if (stopRequested) {
+        return { ok: false, status: 'stopped', error: t('ai.runtime.stopped-plan-not-resumed') }
+      }
       state.scheduler.resume()
       state.planStatus = 'approved'
       emit({ type: 'plan_resumed', plan: state.plan, tasks: state.taskStatus })
@@ -1886,7 +1965,7 @@ export function createSessionRuntime(options = {}) {
     state.taskStatus = {}
     state.planMode = false
     emit({ type: 'plan_dismissed' })
-    append([{ type: 'session_note', data: { text: '用户退出协作（计划不再调度）' } }])
+    append([{ type: 'session_note', data: { text: t('ai.runtime.plan.exit-note') } }])
   }
 
   /** 计划模式开关（下一次空闲提交走 planner）。 */
@@ -2014,9 +2093,12 @@ export function createSessionRuntime(options = {}) {
       {
         type: 'session_note',
         data: {
-          text:
-            `用户手动压缩上下文（P273 预算）：${result.beforeChars} → ${result.afterChars} 字符，` +
-            `保留最近 ${result.keptTurns} 轮、压缩 ${result.droppedTurns} 轮。`,
+          text: t('ai.runtime.compact.note', {
+            before: result.beforeChars,
+            after: result.afterChars,
+            kept: result.keptTurns,
+            dropped: result.droppedTurns,
+          }),
         },
       },
     ])
@@ -2056,7 +2138,11 @@ export function createSessionRuntime(options = {}) {
   const compactAsync = async (compactOptions = {}) => {
     if (state.status === 'running') return { status: 'busy' }
     if (compactionLock !== null) {
-      return { status: 'busy', reason: 'compacting', message: '已有上下文压缩在进行，等它完成。' }
+      return {
+        status: 'busy',
+        reason: 'compacting',
+        message: t('ai.runtime.compact.busy'),
+      }
     }
     let releaseLock = () => {}
     const lock = {
@@ -2114,7 +2200,7 @@ export function createSessionRuntime(options = {}) {
       return {
         ok: false,
         code: 'busy',
-        message: '运行中不能撤销本轮修改；先停止当前任务。',
+        message: t('ai.runtime.undo.busy'),
         undoneSteps: 0,
         remainingSteps: state.lastTurnUndo?.steps ?? 0,
       }
@@ -2124,7 +2210,7 @@ export function createSessionRuntime(options = {}) {
       return {
         ok: false,
         code: 'nothing-to-undo',
-        message: '上一轮没有可撤销的修改。',
+        message: t('ai.runtime.undo.none'),
         undoneSteps: 0,
         remainingSteps: 0,
       }
@@ -2133,7 +2219,7 @@ export function createSessionRuntime(options = {}) {
       return {
         ok: false,
         code: 'stale-turn',
-        message: '这个撤销入口已过期：之后又开始了新的 turn，请只撤销最近一轮。',
+        message: t('ai.runtime.undo.stale'),
         undoneSteps: 0,
         remainingSteps: target.steps,
       }
@@ -2142,7 +2228,7 @@ export function createSessionRuntime(options = {}) {
       return {
         ok: false,
         code: 'already-undone',
-        message: '上一轮修改已撤销。',
+        message: t('ai.runtime.undo.done'),
         undoneSteps: 0,
         remainingSteps: 0,
       }
@@ -2182,7 +2268,11 @@ export function createSessionRuntime(options = {}) {
           {
             type: 'session_note',
             data: {
-              text: `撤销本轮只完成 ${undone} 步，剩余 ${remaining} 步未回退：${result.message ?? '撤销失败'}`,
+              text: t('ai.runtime.undo.partial-note', {
+                undone,
+                remaining,
+                message: result.message ?? t('ai.runtime.undo.failed'),
+              }),
               turnId: target.turnId,
             },
           },
@@ -2194,7 +2284,11 @@ export function createSessionRuntime(options = {}) {
         remainingSteps: remaining,
         message:
           undone > 0
-            ? `已回退 ${undone} 步，剩余 ${remaining} 步未回退：${result.message ?? '撤销失败'}`
+            ? t('ai.runtime.undo.partial-result', {
+                undone,
+                remaining,
+                message: result.message ?? t('ai.runtime.undo.failed'),
+              })
             : result.message,
       }
     }
@@ -2209,7 +2303,10 @@ export function createSessionRuntime(options = {}) {
     append([
       {
         type: 'session_note',
-        data: { text: `已撤销本轮 AI 修改（${result.undoneSteps} 步）`, turnId: target.turnId },
+        data: {
+          text: t('ai.runtime.undo.done-note', { steps: result.undoneSteps }),
+          turnId: target.turnId,
+        },
       },
     ])
     emit({ type: 'context_usage', ...contextUsageNow() })

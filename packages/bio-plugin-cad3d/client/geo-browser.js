@@ -54,6 +54,7 @@ import {
   formatAngleDegrees,
   formatNumber,
 } from './geo-model.js'
+import { subscribeLocale, t } from './i18n.js'
 
 /** 对象行图标；注释用打字机/尺寸符号，几何沿用右栏同一套字形。 */
 const ROW_ICONS = Object.freeze({
@@ -779,8 +780,8 @@ function makeLayerSwatch(doc, ui, color, label) {
     const swatch = ui.ColorSwatch({
       color: color === '' ? null : color,
       size: 'sm',
-      label: `${label} 颜色`,
-      title: color === '' ? '继承主题色' : color,
+      label: t('cad3d.browser.p0-color', { p0: label }),
+      title: color === '' ? t('cad3d.browser.inherit-theme-color') : color,
     })
     return swatch.element
   }
@@ -1104,7 +1105,9 @@ export function createGeoBrowserPanel(session, options = {}) {
 
   return {
     id: GEO_BROWSER_PANEL_ID,
-    title: '项目浏览器',
+    get title() {
+      return t('cad3d.browser.project-browser')
+    },
     slot: 'left',
     order: 10,
     icon: '▤',
@@ -1135,13 +1138,13 @@ export function createGeoBrowserPanel(session, options = {}) {
       const profileName =
         typeof options.profileName === 'string' && options.profileName !== ''
           ? options.profileName
-          : '当前工作台'
+          : t('cad3d.browser.current-workspace')
       const workspaceName =
         typeof options.workspaceName === 'string' && options.workspaceName !== ''
           ? options.workspaceName
           : typeof context?.workspaceId === 'string' && context.workspaceId !== ''
             ? context.workspaceId
-            : '未选择工作区'
+            : t('cad3d.browser.no-workspace-selected')
 
       // 左栏不再显示“工作台 / 工作区”标签行：页面标题栏/状态栏已表达上下文，
       // 这里把高度留给项目树本身。
@@ -1152,7 +1155,7 @@ export function createGeoBrowserPanel(session, options = {}) {
       const tabs = doc.createElement('nav')
       tabs.className = 'bio-tab-bar bio-browser-tabs'
       tabs.setAttribute('role', 'tablist')
-      tabs.setAttribute('aria-label', '项目浏览器')
+      tabs.setAttribute('aria-label', t('cad3d.browser.project-browser'))
       const tabButtons = new Map()
       for (const tab of BROWSER_TABS) {
         const button = doc.createElement('button')
@@ -1227,7 +1230,7 @@ export function createGeoBrowserPanel(session, options = {}) {
       async function runAction(name, ...args) {
         const action = actions[name]
         if (typeof action !== 'function') {
-          notify('当前宿主缺少该操作的面板能力。', 'error')
+          notify(t('cad3d.browser.the-current-host-lacks-panel-capability-for'), 'error')
           return null
         }
         try {
@@ -1236,7 +1239,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             notify(
               typeof result.message === 'string' && result.message !== ''
                 ? result.message
-                : '操作失败。',
+                : t('cad3d.browser.operation-failed'),
               'error',
             )
           }
@@ -1274,20 +1277,20 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       async function renameObject(object) {
         if (prompt === null) {
-          notify('当前宿主没有重命名对话框能力。', 'error')
+          notify(t('cad3d.browser.the-current-host-has-no-rename-dialog-capability'), 'error')
           return
         }
         const currentName = objectNameOf(object)
         const value = await prompt({
-          title: '重命名对象',
-          label: '名称',
-          message: `对象 ${object.id} 的显示名称；id 不变，留空可清除名称。`,
+          title: t('cad3d.browser.rename-object'),
+          label: t('cad3d.panel.name'),
+          message: t('cad3d.browser.display-name-for-object-p0-the-id-is-unchanged', { p0: object.id }),
           value: currentName,
-          confirmLabel: '重命名',
+          confirmLabel: t('cad3d.browser.rename'),
           validate: (text) => {
             const trimmed = String(text ?? '').trim()
-            if (trimmed.length > 64) return '名称最长 64 个字符'
-            if (/[\u0000-\u001f]/.test(trimmed)) return '名称不能包含控制字符'
+            if (trimmed.length > 64) return t('cad3d.browser.name-is-at-most-64-characters')
+            if (/[\u0000-\u001f]/.test(trimmed)) return t('cad3d.browser.name-cannot-contain-control-characters')
             return null
           },
         })
@@ -1298,13 +1301,13 @@ export function createGeoBrowserPanel(session, options = {}) {
           notify(result.message, 'error')
           return
         }
-        notify(name === '' ? `已清除对象 ${object.id} 的名称。` : `已重命名：${name}。`, 'info')
+        notify(name === '' ? t('cad3d.browser.cleared-the-name-of-object-p0', { p0: object.id }) : t('cad3d.browser.renamed-p0', { p0: name }), 'info')
       }
 
       async function deleteObject(object) {
         const result = await session.remove(object.id)
         if (!result.ok) notify(result.message, 'error')
-        else notify(`已删除 ${object.id}。`, 'info')
+        else notify(t('cad3d.index.deleted-p0', { p0: object.id }), 'info')
       }
 
       function ensureSelected(id) {
@@ -1345,13 +1348,13 @@ export function createGeoBrowserPanel(session, options = {}) {
         menu.style.setProperty('top', `${event.clientY}px`)
         const effective = effectiveGeoStyle(session.getState().document, object)
         const items = [
-          ['rename', '重命名…'],
-          ['hide', '隐藏'],
-          ['isolate', '隔离'],
-          ['lock', effective.locked ? '解锁' : '锁定'],
-          ['move-layer', '移到图层…'],
-          ['group', '编组…'],
-          ['delete', '删除'],
+          ['rename', t('cad3d.browser.rename-2')],
+          ['hide', t('cad3d.index.hidden-2')],
+          ['isolate', t('cad3d.panel.isolated')],
+          ['lock', effective.locked ? t('cad3d.browser.unlock') : t('cad3d.panel.locked')],
+          ['move-layer', t('cad3d.command.geo.assign-layer.title')],
+          ['group', t('cad3d.browser.group')],
+          ['delete', t('cad3d.dialog.delete')],
         ]
         for (const [key, label] of items) {
           const item = doc.createElement('button')
@@ -1428,7 +1431,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         row.setAttribute('data-geo-kind-label', kindLabel)
         row.setAttribute('data-browser-object', '')
         row.draggable = true
-        row.title = `${object.id} · ${kindLabel}${hidden ? ' · 已隐藏' : ''}${locked ? ' · 已锁定' : ''}`
+        row.title = `${object.id} · ${kindLabel}${hidden ? t('cad3d.browser.hidden') : ''}${locked ? t('cad3d.browser.locked') : ''}`
         if (hidden) row.classList.add('is-hidden-row')
         if (locked) row.classList.add('is-locked-row')
         const selected =
@@ -1441,7 +1444,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const eye = iconButton(
           'bio-browser-object-toggle',
           objectLevelVisible ? '◉' : '○',
-          objectLevelVisible ? '隐藏对象' : '显示对象',
+          objectLevelVisible ? t('cad3d.browser.hide-object') : t('cad3d.browser.show-object'),
           {
             'data-object-toggle': 'visible',
             'data-object-id': object.id,
@@ -1452,7 +1455,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const lock = iconButton(
           'bio-browser-object-toggle',
           objectLevelLocked ? '🔒' : '🔓',
-          objectLevelLocked ? '解锁对象' : '锁定对象',
+          objectLevelLocked ? t('cad3d.browser.unlock-object') : t('cad3d.browser.lock-object'),
           {
             'data-object-toggle': 'lock',
             'data-object-id': object.id,
@@ -1534,7 +1537,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         headRow.setAttribute('data-geo-layer-id', group.id)
         headRow.setAttribute('data-geo-layer-name', group.name)
         headRow.setAttribute('data-geo-layer-drop', group.id)
-        headRow.title = '拖对象到此处改图层；点击展开/收起'
+        headRow.title = t('cad3d.browser.drag-objects-here-to-change-layer-click-to')
         if (group.current) {
           headRow.classList.add('is-current')
           headRow.setAttribute('aria-current', 'true')
@@ -1556,7 +1559,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const badge = doc.createElement('span')
           badge.className = 'bio-geo-layer-badge'
           badge.setAttribute('data-geo-layer-current', '')
-          setText(badge, '当前')
+          setText(badge, t('cad3d.dialog.current'))
           headRow.append(badge)
         }
         const layerLike = {
@@ -1605,12 +1608,12 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       async function assignObjectLayer(objectId, layerId, layerName) {
         if (typeof session.assignLayer !== 'function') {
-          notify('几何会话尚未就绪，无法移动对象。', 'error')
+          notify(t('cad3d.browser.geometry-session-is-not-ready-objects-cannot-be'), 'error')
           return
         }
         const result = await session.assignLayer([objectId], layerId)
         if (!result.ok) notify(result.message, 'error')
-        else notify(`已把 ${objectId} 移到图层「${layerName}」。`, 'info')
+        else notify(t('cad3d.browser.moved-p0-to-layer-p1', { p0: objectId, p1: layerName }), 'info')
       }
 
       /* ── P312：实体 / SDF 分区（模型树） ─────────────────── */
@@ -1623,7 +1626,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         row.setAttribute('tabindex', '0')
         row.setAttribute('data-browser-solid', '')
         row.setAttribute('data-solid-body-id', bodyId)
-        row.title = `三维实体 ${bodyId}`
+        row.title = t('cad3d.browser.n-3d-body-p0', { p0: bodyId })
         const solidState = solidSession === null ? null : solidSession.getState()
         const selected = Array.isArray(solidState?.selectedBodyIds)
           ? solidState.selectedBodyIds.map(String).includes(bodyId)
@@ -1636,7 +1639,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const eye = iconButton(
           'bio-browser-object-toggle',
           visible ? '◉' : '○',
-          visible ? '隐藏实体' : '显示实体',
+          visible ? t('cad3d.browser.hide-body') : t('cad3d.browser.show-body'),
           {
             'data-solid-toggle': 'visible',
             'data-solid-body-id': bodyId,
@@ -1656,12 +1659,12 @@ export function createGeoBrowserPanel(session, options = {}) {
         setText(label, bodyId)
         const kind = doc.createElement('span')
         kind.className = 'bio-browser-object-kind'
-        setText(kind, '实体')
+        setText(kind, t('cad3d.ribbon.tab.solid'))
         const count = doc.createElement('span')
         count.className = 'bio-browser-object-count'
         setText(
           count,
-          Number.isInteger(body.triangleCount) ? `${body.triangleCount} 三角` : '',
+          Number.isInteger(body.triangleCount) ? t('cad3d.dialog.p0-triangles-2', { p0: body.triangleCount }) : '',
         )
         row.append(eye, icon, label, kind, count)
         row.addEventListener('click', (event) => {
@@ -1687,7 +1690,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         row.setAttribute('tabindex', '0')
         row.setAttribute('data-browser-sdf', '')
         row.setAttribute('data-sdf-object-id', object.id)
-        row.title = `SDF 对象 ${object.id}（客户端会话，未写文档）`
+        row.title = t('cad3d.browser.sdf-object-p0-client-session-not-written-to-the', { p0: object.id })
         const sdfState = sdfSession === null ? null : sdfSession.getState()
         if (sdfState?.selectedId === object.id) {
           row.classList.add('is-selected')
@@ -1697,7 +1700,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const eye = iconButton(
           'bio-browser-object-toggle',
           visible ? '◉' : '○',
-          visible ? '隐藏 SDF 对象' : '显示 SDF 对象',
+          visible ? t('cad3d.browser.hide-sdf-object') : t('cad3d.browser.show-sdf-object'),
           {
             'data-sdf-toggle': 'visible',
             'data-sdf-object-id': object.id,
@@ -1738,9 +1741,9 @@ export function createGeoBrowserPanel(session, options = {}) {
             const preview = await sdfSession.preview()
             if (preview?.ok !== true) {
               notify(
-                `SDF 对象 ${object.id} 已选中，但预览不可用：` +
-                  `${preview?.message ?? '内核没有返回网格'}。` +
-                  '没有预览网格时不能框选/拖动；请先点「预览」。',
+                t('cad3d.browser.sdf-object-p0-is-selected-but-preview-is', { p0: object.id }) +
+                  `${preview?.message ?? t('cad3d.browser.the-kernel-returned-no-mesh')}。` +
+                  t('cad3d.browser.window-selection-dragging-is-unavailable'),
                 'warn',
               )
             }
@@ -1772,7 +1775,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             const head = doc.createElement('div')
             head.className = 'bio-browser-external-head'
             head.setAttribute('data-browser-section', 'solid')
-            setText(head, `三维实体 · ${rows.length}`)
+            setText(head, t('cad3d.browser.n-3d-bodies-p0', { p0: rows.length }))
             body.append(head)
             for (const row of rows) body.append(makeSolidRow(row))
           }
@@ -1858,8 +1861,8 @@ export function createGeoBrowserPanel(session, options = {}) {
           ui !== null && typeof ui.SearchBox === 'function'
             ? ui.SearchBox({
                 value: search,
-                placeholder: '搜索 id / 名称 / 类型',
-                ariaLabel: '搜索对象',
+                placeholder: t('cad3d.browser.search-id-name-type'),
+                ariaLabel: t('cad3d.browser.search-objects'),
                 onInput: (value) => {
                   search = value
                   searchCaret = searchInput.selectionStart ?? value.length
@@ -1876,7 +1879,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (searchBox === null) {
           searchInput.type = 'search'
           searchInput.className = 'bio-browser-search'
-          searchInput.placeholder = '搜索 id / 名称 / 类型'
+          searchInput.placeholder = t('cad3d.browser.search-id-name-type')
           searchInput.value = search
           searchInput.addEventListener('input', () => {
             search = searchInput.value
@@ -1887,7 +1890,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           })
         }
         searchInput.setAttribute('data-role', 'browser-search')
-        searchInput.setAttribute('aria-label', '搜索对象')
+        searchInput.setAttribute('aria-label', t('cad3d.browser.search-objects'))
         searchInput.addEventListener('focus', () => {
           searchFocused = true
         })
@@ -1897,11 +1900,11 @@ export function createGeoBrowserPanel(session, options = {}) {
         const visibilitySelect = doc.createElement('select')
         visibilitySelect.className = 'bio-browser-filter'
         visibilitySelect.setAttribute('data-browser-filter', 'visibility')
-        visibilitySelect.title = '按可见性过滤（含图层可见性）'
+        visibilitySelect.title = t('cad3d.browser.filter-by-visibility-includes-layer-visibility')
         for (const [value, label] of [
-          ['all', '可见性：全部'],
-          ['visible', '仅可见'],
-          ['hidden', '仅隐藏'],
+          ['all', t('cad3d.browser.visibility-all')],
+          ['visible', t('cad3d.browser.visible-only')],
+          ['hidden', t('cad3d.browser.hidden-only')],
         ]) {
           const option = doc.createElement('option')
           option.value = value
@@ -1918,11 +1921,11 @@ export function createGeoBrowserPanel(session, options = {}) {
         const lockedSelect = doc.createElement('select')
         lockedSelect.className = 'bio-browser-filter'
         lockedSelect.setAttribute('data-browser-filter', 'locked')
-        lockedSelect.title = '按锁定状态过滤（含图层锁定）'
+        lockedSelect.title = t('cad3d.browser.filter-by-lock-state-includes-layer-lock')
         for (const [value, label] of [
-          ['all', '锁定：全部'],
-          ['locked', '仅锁定'],
-          ['unlocked', '仅解锁'],
+          ['all', t('cad3d.browser.lock-all')],
+          ['locked', t('cad3d.browser.locked-only')],
+          ['unlocked', t('cad3d.browser.unlocked-only')],
         ]) {
           const option = doc.createElement('option')
           option.value = value
@@ -1944,7 +1947,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         // 默认（无搜索/筛选）把空图层也画出来：模型树就是“按图层分组的对象
         // 树”，空图层也是一层；验收脚本按 `[data-geo-layer-id]` 找行（P171）。
         const { filtering, objects, groups, visibleIds } = currentModelData(state)
-        countEl.textContent = `${objects.length} 个对象`
+        countEl.textContent = t('cad3d.panel.p0-objects', { p0: objects.length })
         body.append(toolbar)
 
         const selectedNow = new Set(selectedIdsOf(state))
@@ -1993,8 +1996,8 @@ export function createGeoBrowserPanel(session, options = {}) {
           setText(
             empty,
             filtering
-              ? '没有匹配的对象。清空搜索或放宽筛选后再看。'
-              : '文档中还没有几何对象。用「点…」创建第一个点，或「导入网格…」。',
+              ? t('cad3d.browser.no-matching-objects-clear-the-search-or-relax')
+              : t('cad3d.browser.the-document-has-no-geometry-objects-yet-use'),
           )
           body.append(empty)
         }
@@ -2003,7 +2006,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           more.type = 'button'
           more.className = 'bio-browser-more'
           more.setAttribute('data-role', 'browser-more')
-          setText(more, `显示更多（已显示 ${objectCount} / ${objects.length}，点击加载下一页）`)
+          setText(more, t('cad3d.browser.show-more-p0-p1-shown-click-to-load-the-next', { p0: objectCount, p1: objects.length }))
           more.addEventListener('click', () => {
             modelLimit += MODEL_PAGE_SIZE
             render()
@@ -2022,7 +2025,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (!state.loaded) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '尚未加载几何文档。')
+          setText(empty, t('cad3d.panel.geometry-document-not-loaded-yet'))
           body.append(empty)
           return
         }
@@ -2033,7 +2036,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         sectionHead.className = 'bio-geo-layers-head'
         const sectionTitle = doc.createElement('span')
         sectionTitle.className = 'bio-geo-layers-title'
-        setText(sectionTitle, '图层')
+        setText(sectionTitle, t('cad3d.panel.layer'))
         const sectionActions = doc.createElement('div')
         sectionActions.className = 'bio-geo-layers-actions'
 
@@ -2042,9 +2045,9 @@ export function createGeoBrowserPanel(session, options = {}) {
         assign.type = 'button'
         assign.className = 'bio-geo-layer-assign'
         assign.setAttribute('data-layer-action', 'assign')
-        assign.textContent = '移到图层…'
+        assign.textContent = t('cad3d.command.geo.assign-layer.title')
         assign.title =
-          selectedCount === 0 ? '先选择要移层的几何对象' : `把 ${selectedCount} 个对象移到其它图层`
+          selectedCount === 0 ? t('cad3d.browser.select-geometry-objects-to-move-first') : t('cad3d.browser.move-p0-objects-to-another-layer', { p0: selectedCount })
         assign.disabled = selectedCount === 0
         assign.addEventListener('click', () => void runAction('assignSelected'))
 
@@ -2052,8 +2055,8 @@ export function createGeoBrowserPanel(session, options = {}) {
         add.type = 'button'
         add.className = 'bio-geo-layer-add'
         add.setAttribute('data-layer-action', 'new')
-        add.textContent = '新建'
-        add.title = '新建图层'
+        add.textContent = t('cad3d.dialog.create-2')
+        add.title = t('cad3d.dialog.new-layer')
         add.addEventListener('click', () => void runAction('newLayer'))
 
         sectionActions.append(assign, add)
@@ -2064,7 +2067,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (rows.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '当前文档没有图层信息。')
+          setText(empty, t('cad3d.browser.the-current-document-has-no-layer-information'))
           section.append(empty)
           body.append(section)
           appendLayerUserData(state)
@@ -2133,7 +2136,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         root.setAttribute('data-role', 'browser-userdata')
         const title = doc.createElement('p')
         title.className = 'bio-geo-userdata-title'
-        setText(title, '用户数据（只读）')
+        setText(title, t('cad3d.panel.user-data-read-only'))
         root.append(title)
 
         const appendStrings = (label, rows) => {
@@ -2153,11 +2156,11 @@ export function createGeoBrowserPanel(session, options = {}) {
           }
           root.append(list)
         }
-        appendStrings(`文档用户字符串（${docModel.userStrings.length} 条）`, docModel.userStrings)
+        appendStrings(t('cad3d.browser.document-user-strings-p0', { p0: docModel.userStrings.length }), docModel.userStrings)
         if (docModel.userData.length > 0) {
           const subtitle = doc.createElement('p')
           subtitle.className = 'bio-geo-userdata-hint'
-          setText(subtitle, `文档不透明用户数据（${docModel.userData.length} 条）`)
+          setText(subtitle, t('cad3d.browser.document-opaque-user-data-p0', { p0: docModel.userData.length }))
           root.append(subtitle)
           for (const row of docModel.userData) {
             const list = doc.createElement('dl')
@@ -2169,22 +2172,22 @@ export function createGeoBrowserPanel(session, options = {}) {
               setText(dd, value)
               list.append(dt, dd)
             }
-            add('插件 ID', row.pluginId)
-            if (row.className !== '') add('类名', row.className)
-            if (row.classId !== '') add('类 ID', row.classId)
-            add('大小', userDataSizeText(row))
+            add(t('cad3d.panel.plugin-id'), row.pluginId)
+            if (row.className !== '') add(t('cad3d.panel.class-name'), row.className)
+            if (row.classId !== '') add(t('cad3d.panel.class-id'), row.classId)
+            add(t('cad3d.panel.size'), userDataSizeText(row))
             root.append(list)
           }
         }
         if (layer !== undefined) {
           appendStrings(
-            `当前图层「${typeof layer.name === 'string' ? layer.name : layer.id}」用户字符串（${layerModel.userStrings.length} 条）`,
+            t('cad3d.browser.current-layer-p0-user-strings-p1', { p0: typeof layer.name === 'string' ? layer.name : layer.id, p1: layerModel.userStrings.length }),
             layerModel.userStrings,
           )
         } else {
           const hint = doc.createElement('p')
           hint.className = 'bio-geo-userdata-hint'
-          setText(hint, '选中一个图层可查看它的用户字符串。')
+          setText(hint, t('cad3d.browser.select-a-layer-to-view-its-user-strings'))
           root.append(hint)
         }
         body.append(root)
@@ -2192,7 +2195,7 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       async function applyLayerPatch(layer, patch) {
         if (typeof session.updateLayer !== 'function') {
-          notify('几何会话尚未就绪，无法修改图层。', 'error')
+          notify(t('cad3d.browser.geometry-session-is-not-ready-layers-cannot-be'), 'error')
           return
         }
         const result = await session.updateLayer(layer.id, patch)
@@ -2205,7 +2208,7 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       async function makeCurrent(layer) {
         if (typeof session.setCurrentLayer !== 'function') {
-          notify('几何会话尚未就绪，无法切换图层。', 'error')
+          notify(t('cad3d.browser.geometry-session-is-not-ready-the-current-layer'), 'error')
           return
         }
         const result = await session.setCurrentLayer(layer.id)
@@ -2265,7 +2268,7 @@ export function createGeoBrowserPanel(session, options = {}) {
       function startLayerColor(layer, rowEl) {
         if (rowEl === null || rowEl === undefined) return
         if (typeof session.updateLayer !== 'function') {
-          notify('几何会话尚未就绪，无法修改图层颜色。', 'error')
+          notify(t('cad3d.browser.geometry-session-is-not-ready-the-layer-color'), 'error')
           return
         }
         if (inlineLayerEdit !== null && inlineLayerEdit.kind === 'color' && inlineLayerEdit.layerId === layer.id) {
@@ -2345,12 +2348,12 @@ export function createGeoBrowserPanel(session, options = {}) {
         const style = globalThis.getComputedStyle?.(root)
         const token = (name) => style?.getPropertyValue(name)?.trim() ?? ''
         const presets = [
-          ['--bio-accent', '强调'],
-          ['--bio-ok', '绿'],
-          ['--bio-warn', '黄'],
-          ['--bio-error', '红'],
-          ['--bio-text-dim', '深灰'],
-          ['--bio-muted', '灰'],
+          ['--bio-accent', t('cad3d.browser.accent')],
+          ['--bio-ok', t('cad3d.browser.green')],
+          ['--bio-warn', t('cad3d.browser.yellow')],
+          ['--bio-error', t('cad3d.browser.red')],
+          ['--bio-text-dim', t('cad3d.browser.dark-gray')],
+          ['--bio-muted', t('cad3d.browser.gray')],
         ]
         for (const [name, label] of presets) {
           const color = token(name)
@@ -2366,7 +2369,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         }
         const label = doc2.createElement('span')
         label.className = 'bio-geo-palette-label'
-        label.textContent = '自定义颜色'
+        label.textContent = t('cad3d.browser.custom-color')
         const input = doc2.createElement('input')
         input.type = 'color'
         input.className = 'bio-geo-layer-color-input'
@@ -2376,7 +2379,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             ? layer.color
             : token('--bio-accent')
         if (/^#[0-9a-fA-F]{6}$/.test(fallback)) input.value = fallback
-        input.title = '选择图层颜色（立即应用，一条 undo）'
+        input.title = t('cad3d.browser.choose-a-layer-color-applies-immediately-one')
         input.addEventListener('keydown', (event) => {
           event.stopPropagation()
           if (event.key === 'Escape') {
@@ -2455,7 +2458,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         rowEl.setAttribute('data-geo-layer', '')
         rowEl.setAttribute('data-geo-layer-id', layer.id)
         rowEl.setAttribute('data-geo-layer-name', layer.name)
-        rowEl.title = `${layer.id} · ${layer.name}（${layer.count} 个对象）`
+        rowEl.title = t('cad3d.browser.p0-p1-p2-objects', { p0: layer.id, p1: layer.name, p2: layer.count })
         if (layer.current) {
           rowEl.classList.add('is-current')
           rowEl.setAttribute('aria-current', 'true')
@@ -2481,7 +2484,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const selectButton = doc.createElement('button')
         selectButton.type = 'button'
         selectButton.className = 'bio-geo-layer-select'
-        selectButton.title = '选中图层及其对象'
+        selectButton.title = t('cad3d.browser.select-the-layer-and-its-objects')
         const swatch = makeLayerSwatch(doc, ui, typeof layer.color === 'string' ? layer.color : '', layer.name ?? layer.id)
         const name = doc.createElement('span')
         name.className = 'bio-geo-layer-name'
@@ -2495,7 +2498,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const badge = doc.createElement('span')
           badge.className = 'bio-geo-layer-badge'
           badge.setAttribute('data-geo-layer-current', '')
-          setText(badge, '当前')
+          setText(badge, t('cad3d.dialog.current'))
           selectButton.append(badge)
         }
         rowEl.append(selectButton)
@@ -2516,32 +2519,32 @@ export function createGeoBrowserPanel(session, options = {}) {
         const eye = iconButton(
           'bio-geo-icon-btn',
           layer.visible ? '◉' : '○',
-          layer.visible ? '隐藏图层' : '显示图层',
+          layer.visible ? t('cad3d.browser.hide-layer') : t('cad3d.browser.show-layer'),
           { 'data-layer-toggle': 'visible', 'aria-pressed': layer.visible ? 'true' : 'false' },
           () => void applyLayerPatch(layer, { visible: !layer.visible }),
         )
         const lock = iconButton(
           'bio-geo-icon-btn',
           layer.locked ? '🔒' : '🔓',
-          layer.locked ? '解锁图层' : '锁定图层',
+          layer.locked ? t('cad3d.browser.unlock-layer') : t('cad3d.browser.lock-layer'),
           { 'data-layer-toggle': 'lock', 'aria-pressed': layer.locked ? 'true' : 'false' },
           () => void applyLayerPatch(layer, { locked: !layer.locked }),
         )
-        const current = iconButton('bio-geo-icon-btn', '◎', '设为当前图层', { 'data-layer-action': 'current' }, () =>
+        const current = iconButton('bio-geo-icon-btn', '◎', t('cad3d.command.geo.layer-current.title'), { 'data-layer-action': 'current' }, () =>
           void makeCurrent(layer),
         )
         current.disabled = layer.current === true
         controls.append(eye, lock, current)
         if (compact !== true) {
-          const rename = iconButton('bio-geo-icon-btn', '✎', '重命名图层（行内编辑）', { 'data-layer-action': 'rename' }, () =>
+          const rename = iconButton('bio-geo-icon-btn', '✎', t('cad3d.browser.rename-layer-inline-edit'), { 'data-layer-action': 'rename' }, () =>
             startLayerRename(layer, rowEl),
           )
-          const color = iconButton('bio-geo-icon-btn', '◐', '图层颜色（行内取色）', { 'data-layer-action': 'color' }, () =>
+          const color = iconButton('bio-geo-icon-btn', '◐', t('cad3d.browser.layer-color-inline-color-picker'), { 'data-layer-action': 'color' }, () =>
             startLayerColor(layer, rowEl),
           )
           controls.append(rename, color)
         }
-        const remove = iconButton('bio-geo-icon-btn', '✕', '删除图层', { 'data-layer-action': 'delete' }, () =>
+        const remove = iconButton('bio-geo-icon-btn', '✕', t('cad3d.dialog.delete-layer'), { 'data-layer-action': 'delete' }, () =>
           void runAction('deleteLayer', layer.id),
         )
         controls.append(remove)
@@ -2560,13 +2563,13 @@ export function createGeoBrowserPanel(session, options = {}) {
         head.className = 'bio-browser-section-head'
         const title = doc.createElement('span')
         title.className = 'bio-browser-section-title'
-        setText(title, '组 / 选择集')
+        setText(title, t('cad3d.browser.groups-selection-sets'))
         const countEl = doc.createElement('span')
         countEl.className = 'bio-browser-count'
         countEl.setAttribute('data-role', 'browser-group-count')
         setText(
           countEl,
-          `${groups.length} 个组 · ${sets.length} 个选择集${legacy.length > 0 ? ` · ${legacy.length} 个旧编组` : ''}`,
+          t('cad3d.browser.p0-groups-p1-selection-sets-p2', { p0: groups.length, p1: sets.length, p2: legacy.length > 0 ? t('cad3d.browser.p0-legacy-groups', { p0: legacy.length }) : '' }),
         )
         head.append(title, countEl)
         const headActions = doc.createElement('div')
@@ -2575,8 +2578,8 @@ export function createGeoBrowserPanel(session, options = {}) {
         groupButton.type = 'button'
         groupButton.className = 'bio-browser-more'
         groupButton.setAttribute('data-group-action', 'group')
-        groupButton.textContent = '编组…'
-        groupButton.title = '把当前选择（≥2 个对象）命名为文档组'
+        groupButton.textContent = t('cad3d.browser.group')
+        groupButton.title = t('cad3d.browser.name-the-current-selection-2-objects-as-a')
         groupButton.addEventListener('click', () => void runAction('groupSelected'))
         headActions.append(groupButton)
         if (legacy.length > 0) {
@@ -2584,8 +2587,8 @@ export function createGeoBrowserPanel(session, options = {}) {
           migrateButton.type = 'button'
           migrateButton.className = 'bio-browser-more'
           migrateButton.setAttribute('data-group-action', 'migrate')
-          migrateButton.textContent = '迁移旧编组'
-          migrateButton.title = '把旧 style.group 编组一次性落成文档组（一条 undo）'
+          migrateButton.textContent = t('cad3d.browser.migrate-legacy-groups')
+          migrateButton.title = t('cad3d.browser.convert-legacy-style-group-groups-into-document')
           migrateButton.addEventListener('click', () => void runAction('migrateLegacyGroups'))
           headActions.append(migrateButton)
         }
@@ -2596,13 +2599,13 @@ export function createGeoBrowserPanel(session, options = {}) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
           empty.setAttribute('data-role', 'browser-group-empty')
-          setText(empty, '当前文档没有组或选择集。选中至少 2 个对象后用「编组…」创建文档组。')
+          setText(empty, t('cad3d.browser.the-current-document-has-no-groups-or-selection'))
           body.append(empty)
           return
         }
 
         if (groups.length > 0) {
-          body.append(librarySectionHead('文档组', `${groups.length} 个`))
+          body.append(librarySectionHead(t('cad3d.browser.document-groups'), t('cad3d.panel.p0', { p0: groups.length })))
           const list = doc.createElement('div')
           list.className = 'bio-browser-group-list'
           list.setAttribute('data-role', 'browser-groups')
@@ -2611,10 +2614,10 @@ export function createGeoBrowserPanel(session, options = {}) {
               makeGroupRow(row, selected, {
                 source: 'document',
                 actions: [
-                  ['◎', '选中整组', 'select', () => void selectGroup(row)],
-                  ['☰', '查看/收起成员', 'members', () => toggleMembers(row, 'document')],
-                  ['✎', '重命名组…', 'rename', () => void runAction('renameGroup', row.id)],
-                  ['✕', '删除文档组', 'delete', () => void runAction('deleteGroup', row.id)],
+                  ['◎', t('cad3d.browser.select-the-whole-group'), 'select', () => void selectGroup(row)],
+                  ['☰', t('cad3d.browser.show-hide-members'), 'members', () => toggleMembers(row, 'document')],
+                  ['✎', t('cad3d.browser.rename-group'), 'rename', () => void runAction('renameGroup', row.id)],
+                  ['✕', t('cad3d.browser.delete-document-group'), 'delete', () => void runAction('deleteGroup', row.id)],
                 ],
               }),
             )
@@ -2623,10 +2626,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         }
 
         if (legacy.length > 0) {
-          body.append(librarySectionHead('旧编组（style.group，兼容）', `${legacy.length} 个`))
+          body.append(librarySectionHead(t('cad3d.browser.legacy-groups-style-group-compatibility'), t('cad3d.panel.p0', { p0: legacy.length })))
           const note = doc.createElement('p')
           note.className = 'bio-browser-empty'
-          setText(note, '旧文档的 style.group 编组仍可整组选择；点「迁移旧编组」落成文档组后才有重命名/管理器能力。')
+          setText(note, t('cad3d.browser.legacy-style-group-groups-can-still-be-selected'))
           body.append(note)
           const list = doc.createElement('div')
           list.className = 'bio-browser-group-list'
@@ -2636,9 +2639,9 @@ export function createGeoBrowserPanel(session, options = {}) {
               makeGroupRow(row, selected, {
                 source: 'legacy',
                 actions: [
-                  ['◎', '选中整组', 'select', () => void selectGroup(row)],
-                  ['☰', '查看/收起成员', 'members', () => toggleMembers(row, 'legacy')],
-                  ['⇪', '迁移为文档组', 'migrate', () => void runAction('migrateLegacyGroups')],
+                  ['◎', t('cad3d.browser.select-the-whole-group'), 'select', () => void selectGroup(row)],
+                  ['☰', t('cad3d.browser.show-hide-members'), 'members', () => toggleMembers(row, 'legacy')],
+                  ['⇪', t('cad3d.browser.migrate-to-document-group'), 'migrate', () => void runAction('migrateLegacyGroups')],
                 ],
               }),
             )
@@ -2646,13 +2649,13 @@ export function createGeoBrowserPanel(session, options = {}) {
           body.append(list)
         }
 
-        const setHead = librarySectionHead('选择集', `${sets.length} 个`)
+        const setHead = librarySectionHead(t('cad3d.ribbon.group.selection-set'), t('cad3d.panel.p0', { p0: sets.length }))
         const setActions = doc.createElement('button')
         setActions.type = 'button'
         setActions.className = 'bio-browser-more'
         setActions.setAttribute('data-selection-set-action', 'save')
-        setActions.textContent = '保存…'
-        setActions.title = '把当前选择存成命名选择集（同名覆盖成员）'
+        setActions.textContent = t('cad3d.browser.save')
+        setActions.title = t('cad3d.browser.save-the-current-selection-as-a-named-selection')
         setActions.addEventListener('click', () => void runAction('saveSelectionSet'))
         setHead.append(setActions)
         body.append(setHead)
@@ -2660,7 +2663,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
           empty.setAttribute('data-role', 'browser-selection-set-empty')
-          setText(empty, '还没有选择集。选中对象后点「保存当前选择…」建立命名选择。')
+          setText(empty, t('cad3d.browser.no-selection-sets-yet-select-objects-and-click'))
           body.append(empty)
           return
         }
@@ -2676,7 +2679,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           item.setAttribute('data-selection-set-count', String(row.count))
           item.setAttribute('role', 'button')
           item.tabIndex = 0
-          item.title = `选择集「${row.name}」：${row.count} 个成员`
+          item.title = t('cad3d.browser.selection-set-p0-p1-members', { p0: row.name, p1: row.count })
           item.addEventListener('click', (event) => {
             if (event.target?.closest?.('[data-selection-set-action]') !== null) return
             void restoreSelectionSet(row)
@@ -2690,20 +2693,20 @@ export function createGeoBrowserPanel(session, options = {}) {
           setText(label, row.name)
           const meta = doc.createElement('span')
           meta.className = 'bio-browser-item-meta'
-          setText(meta, `${row.count} 个成员 · ${row.id}`)
+          setText(meta, t('cad3d.browser.p0-members-p1', { p0: row.count, p1: row.id }))
           const controls = doc.createElement('div')
           controls.className = 'bio-browser-item-actions'
           controls.append(
-            iconButton('bio-geo-icon-btn', '◎', '恢复选择集', { 'data-selection-set-action': 'restore' }, () =>
+            iconButton('bio-geo-icon-btn', '◎', t('cad3d.dialog.restore-selection-set'), { 'data-selection-set-action': 'restore' }, () =>
               void restoreSelectionSet(row),
             ),
-            iconButton('bio-geo-icon-btn', '☰', '查看/收起成员', { 'data-selection-set-action': 'members' }, () =>
+            iconButton('bio-geo-icon-btn', '☰', t('cad3d.browser.show-hide-members'), { 'data-selection-set-action': 'members' }, () =>
               toggleMembers(row, 'set'),
             ),
-            iconButton('bio-geo-icon-btn', '✎', '重命名选择集…', { 'data-selection-set-action': 'rename' }, () =>
+            iconButton('bio-geo-icon-btn', '✎', t('cad3d.browser.rename-selection-set'), { 'data-selection-set-action': 'rename' }, () =>
               void runAction('renameSelectionSet', row.id),
             ),
-            iconButton('bio-geo-icon-btn', '✕', '删除选择集', { 'data-selection-set-action': 'delete' }, () =>
+            iconButton('bio-geo-icon-btn', '✕', t('cad3d.browser.delete-selection-set'), { 'data-selection-set-action': 'delete' }, () =>
               void runAction('deleteSelectionSet', row.id),
             ),
           )
@@ -2746,7 +2749,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           setText(dt, id)
           const dd = doc.createElement('dd')
           const object = findObject(session.getState().document, id)
-          setText(dd, object === undefined ? '（对象已不存在）' : objectLabelOf(object))
+          setText(dd, object === undefined ? t('cad3d.browser.object-no-longer-exists') : objectLabelOf(object))
           list.append(dt, dd)
         }
         return list
@@ -2763,7 +2766,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (row.ids.some((id) => selected.has(id))) item.classList.add('is-selected')
         item.setAttribute('role', 'button')
         item.tabIndex = 0
-        item.title = `${options.source === 'legacy' ? '旧编组' : '文档组'}「${row.name}」：${row.count} 个成员`
+        item.title = t('cad3d.browser.p0-p1-p2-members', { p0: options.source === 'legacy' ? t('cad3d.browser.legacy-group') : t('cad3d.browser.document-groups'), p1: row.name, p2: row.count })
         item.addEventListener('click', (event) => {
           if (event.target?.closest?.('[data-group-action]') !== null) return
           void selectGroup(row)
@@ -2778,7 +2781,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const meta = doc.createElement('span')
         meta.className = 'bio-browser-item-meta'
         meta.setAttribute('data-group-instance-count', String(row.count))
-        setText(meta, `${row.count} 个成员${row.id === undefined ? '' : ` · ${row.id}`}`)
+        setText(meta, t('cad3d.browser.p0-members-p1-2', { p0: row.count, p1: row.id === undefined ? '' : ` · ${row.id}` }))
         const actionsEl = doc.createElement('div')
         actionsEl.className = 'bio-browser-item-actions'
         for (const [text, title, action, handler] of options.actions) {
@@ -2799,7 +2802,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           ? filterIds(state.document, memberIds, filters.get())
           : memberIds
         if (allowed.length === 0) {
-          notify(`组「${row.name}」没有可选成员（对象已删除或被过滤器排除）。`, 'error')
+          notify(t('cad3d.browser.group-p0-has-no-selectable-members-objects-were', { p0: row.name }), 'error')
           return
         }
         session.selectMany(allowed)
@@ -2812,13 +2815,13 @@ export function createGeoBrowserPanel(session, options = {}) {
           ? filterIds(state.document, members, filters.get())
           : members
         if (allowed.length === 0) {
-          notify(`选择集「${row.name}」没有可恢复的对象（已删除或被过滤器排除）。`, 'error')
+          notify(t('cad3d.browser.selection-set-p0-has-no-restorable-objects', { p0: row.name }), 'error')
           return
         }
         session.selectMany(allowed)
         notify(
-          `已恢复选择集「${row.name}」：${allowed.length} 个对象` +
-            `${members.length > allowed.length ? `（${members.length - allowed.length} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+          t('cad3d.dialog.restored-selection-set-p0-p1-objects', { p0: row.name, p1: allowed.length }) +
+            `${members.length > allowed.length ? t('cad3d.dialog.p0-hidden-locked-excluded-by-filter', { p0: members.length - allowed.length }) : ''}。`,
           'info',
         )
       }
@@ -2832,17 +2835,17 @@ export function createGeoBrowserPanel(session, options = {}) {
         sectionHead.className = 'bio-browser-section-head'
         const title = doc.createElement('span')
         title.className = 'bio-browser-section-title'
-        setText(title, '注释')
+        setText(title, t('cad3d.ribbon.tab.annotate'))
         const countEl = doc.createElement('span')
         countEl.className = 'bio-browser-count'
-        setText(countEl, `${rows.length} 条`)
+        setText(countEl, t('cad3d.panel.p0-3', { p0: rows.length }))
         sectionHead.append(title, countEl)
         body.append(sectionHead)
         if (rows.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
           empty.setAttribute('data-role', 'browser-annotation-empty')
-          setText(empty, '注释 UI 接入后在此列出尺寸/文字/引线/标高')
+          setText(empty, t('cad3d.browser.dimensions-text-leaders-elevations-will-be'))
           body.append(empty)
           return
         }
@@ -2904,24 +2907,24 @@ export function createGeoBrowserPanel(session, options = {}) {
         head.className = 'bio-browser-block-edit-head'
         const title = doc.createElement('span')
         title.className = 'bio-browser-section-title'
-        setText(title, `块编辑：${editing.name === '' ? editing.definitionId : editing.name}`)
+        setText(title, t('cad3d.browser.block-edit-p0', { p0: editing.name === '' ? editing.definitionId : editing.name }))
         const nameInput = doc.createElement('input')
         nameInput.type = 'text'
         nameInput.className = 'bio-browser-block-edit-name'
         nameInput.setAttribute('data-role', 'block-edit-name')
-        nameInput.setAttribute('aria-label', '块名')
+        nameInput.setAttribute('aria-label', t('cad3d.panel.block-name'))
         nameInput.value = editing.name
         const saveButton = iconButton(
           'bio-browser-more',
-          '保存',
-          '保存回定义（一条 undo，实例随动）',
+          t('cad3d.dialog.save'),
+          t('cad3d.browser.save-back-to-definition-one-undo-instances'),
           { 'data-block-action': 'save-edit' },
           () => void runAction('saveBlockEdit', nameInput.value),
         )
         const cancelButton = iconButton(
           'bio-browser-more',
-          '取消',
-          '取消块编辑（丢弃改动，不产生 undo）',
+          t('cad3d.dialog.cancel'),
+          t('cad3d.browser.cancel-block-editing-discard-changes-without'),
           { 'data-block-action': 'cancel-edit' },
           () => void runAction('cancelBlockEdit'),
         )
@@ -2931,8 +2934,8 @@ export function createGeoBrowserPanel(session, options = {}) {
         hint.className = 'bio-browser-block-edit-hint'
         setText(
           hint,
-          `文档已换成定义内部几何（${editing.objectCount} 个对象）：画线/移动/删除都只改临时文档。` +
-            '保存写回定义（一条 undo）；嵌套定义只读，含嵌套实例的定义不能进入块编辑。',
+          t('cad3d.browser.the-document-now-shows-the-definition-s', { p0: editing.objectCount }) +
+            t('cad3d.browser.saving-writes-back-to-the-definition-one-undo'),
         )
         banner.append(hint)
         body.append(banner)
@@ -2941,7 +2944,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (objects.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '定义里还没有对象。用「线/点…」等命令画入，保存后生效。')
+          setText(empty, t('cad3d.browser.the-definition-has-no-objects-yet-draw-with'))
           body.append(empty)
           return
         }
@@ -2990,19 +2993,19 @@ export function createGeoBrowserPanel(session, options = {}) {
         head.className = 'bio-browser-block-head'
         const title = doc.createElement('span')
         title.className = 'bio-browser-section-title'
-        setText(title, '块')
+        setText(title, t('cad3d.ribbon.group.block'))
         const count = doc.createElement('span')
         count.className = 'bio-browser-count'
         count.setAttribute('data-role', 'browser-block-count')
-        setText(count, `${definitions.length} 个定义 · ${instances.length} 个实例`)
+        setText(count, t('cad3d.browser.p0-definitions-p1-instances', { p0: definitions.length, p1: instances.length }))
         const headActions = doc.createElement('div')
         headActions.className = 'bio-browser-block-head-actions'
         const createButton = doc.createElement('button')
         createButton.type = 'button'
         createButton.className = 'bio-browser-more'
         createButton.setAttribute('data-block-action', 'create')
-        createButton.textContent = '创建块…'
-        createButton.title = '把当前选择做成块定义（可选替换为实例）'
+        createButton.textContent = t('cad3d.browser.create-block')
+        createButton.title = t('cad3d.browser.make-the-current-selection-into-a-block')
         createButton.addEventListener('click', () => void runAction('createBlock'))
         headActions.append(createButton)
         head.append(title, count, headActions)
@@ -3012,7 +3015,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
           empty.setAttribute('data-role', 'browser-block-empty')
-          setText(empty, '当前文档没有块。选中几何后用「创建块…」建立定义，再插入实例。')
+          setText(empty, t('cad3d.browser.the-current-document-has-no-blocks-select'))
           body.append(empty)
           return
         }
@@ -3029,7 +3032,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           item.setAttribute('role', 'button')
           item.tabIndex = 0
           if (selected.has(row.id)) item.classList.add('is-selected')
-          item.title = `${row.name === '' ? row.id : row.name}（${row.id}）：${row.objectCount} 个局部对象，${row.instanceCount} 个实例`
+          item.title = t('cad3d.browser.p0-p1-p2-local-objects-p3-instances', { p0: row.name === '' ? row.id : row.name, p1: row.id, p2: row.objectCount, p3: row.instanceCount })
           item.addEventListener('click', (event) => {
             if (event.target?.closest?.('[data-block-action]') !== null) return
             session.select(row.id)
@@ -3040,7 +3043,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             if (event.target?.closest?.('[data-block-action]') !== null) return
             session.select(row.id)
             if (row.nested) {
-              notify('该块定义含嵌套实例；块编辑器暂不支持嵌套定义（只读）。', 'error')
+              notify(t('cad3d.browser.this-block-definition-contains-nested-instances'), 'error')
               return
             }
             void runAction('editDefinition', row.id)
@@ -3057,7 +3060,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           meta.setAttribute('data-block-instance-count', String(row.instanceCount))
           setText(
             meta,
-            `${row.id} · ${row.objectCount} 个对象 · ${row.instanceCount} 个实例${row.nested ? ' · 嵌套' : ''}`,
+            t('cad3d.browser.p0-p1-objects-p2-instances-p3', { p0: row.id, p1: row.objectCount, p2: row.instanceCount, p3: row.nested ? t('cad3d.browser.nested') : '' }),
           )
           const actions = doc.createElement('div')
           actions.className = 'bio-browser-item-actions'
@@ -3066,21 +3069,21 @@ export function createGeoBrowserPanel(session, options = {}) {
               'bio-geo-icon-btn',
               '✎',
               row.nested
-                ? '含嵌套实例：块编辑器暂不支持（嵌套只读）'
-                : '打开块定义编辑内部几何…',
+                ? t('cad3d.browser.contains-nested-instances-the-block-editor-does')
+                : t('cad3d.browser.open-block-definition-to-edit-internal-geometry'),
               {
                 'data-block-action': 'edit-definition',
                 ...(row.nested ? { disabled: '' } : {}),
               },
               () => void runAction('editDefinition', row.id),
             ),
-            iconButton('bio-geo-icon-btn', 'Aa', '重命名块定义…', { 'data-block-action': 'rename' }, () =>
+            iconButton('bio-geo-icon-btn', 'Aa', t('cad3d.browser.rename-block-definition'), { 'data-block-action': 'rename' }, () =>
               void runAction('renameBlockDefinition', row.id),
             ),
-            iconButton('bio-geo-icon-btn', '＋', '插入块实例…', { 'data-block-action': 'insert' }, () =>
+            iconButton('bio-geo-icon-btn', '＋', t('cad3d.browser.insert-block-instance'), { 'data-block-action': 'insert' }, () =>
               void runAction('insertBlock', row.id),
             ),
-            iconButton('bio-geo-icon-btn', '✕', '删除块定义（被引用时受保护）…', { 'data-block-action': 'delete' }, () =>
+            iconButton('bio-geo-icon-btn', '✕', t('cad3d.browser.delete-block-definition-protected-while'), { 'data-block-action': 'delete' }, () =>
               void runAction('deleteBlockDefinition', row.id),
             ),
           )
@@ -3095,17 +3098,17 @@ export function createGeoBrowserPanel(session, options = {}) {
         instanceHead.className = 'bio-browser-section-head'
         const instanceTitle = doc.createElement('span')
         instanceTitle.className = 'bio-browser-section-title'
-        setText(instanceTitle, '块实例')
+        setText(instanceTitle, t('cad3d.browser.block-instances'))
         const instanceCount = doc.createElement('span')
         instanceCount.className = 'bio-browser-count'
-        setText(instanceCount, `${instances.length} 个`)
+        setText(instanceCount, t('cad3d.panel.p0', { p0: instances.length }))
         instanceHead.append(instanceTitle, instanceCount)
         body.append(instanceHead)
 
         if (instances.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '还没有插入实例。点定义行的「＋」插入。')
+          setText(empty, t('cad3d.browser.no-instances-inserted-yet-click-the-definition'))
           return
         }
         const instanceList = doc.createElement('div')
@@ -3121,8 +3124,8 @@ export function createGeoBrowserPanel(session, options = {}) {
           item.tabIndex = 0
           if (selected.has(row.id)) item.classList.add('is-selected')
           item.title =
-            `${row.id}：${row.definitionId === '' ? '未知定义' : row.definitionId}` +
-            `，插入点 (${row.insert.map((value) => formatNumber(value, 3)).join(', ')}) m`
+            `${row.id}：${row.definitionId === '' ? t('cad3d.browser.unknown-definition') : row.definitionId}` +
+            t('cad3d.browser.insertion-point-p0-m', { p0: row.insert.map((value) => formatNumber(value, 3)).join(', ') })
           item.addEventListener('click', (event) => {
             if (event.target?.closest?.('[data-block-action]') !== null) return
             session.select(row.id)
@@ -3144,16 +3147,16 @@ export function createGeoBrowserPanel(session, options = {}) {
           meta.className = 'bio-browser-item-meta'
           setText(
             meta,
-            `${row.definitionName === '' ? '未知定义' : row.definitionName} · ` +
+            `${row.definitionName === '' ? t('cad3d.browser.unknown-definition') : row.definitionName} · ` +
               `R ${formatAngleDegrees(row.rotation)} · S ${row.scale.map((value) => formatNumber(value, 3)).join('×')}`,
           )
           const actions = doc.createElement('div')
           actions.className = 'bio-browser-item-actions'
           actions.append(
-            iconButton('bio-geo-icon-btn', '✎', '编辑块实例变换…', { 'data-block-action': 'edit' }, () =>
+            iconButton('bio-geo-icon-btn', '✎', t('cad3d.browser.edit-block-instance-transform'), { 'data-block-action': 'edit' }, () =>
               void runAction('editBlock', row.id),
             ),
-            iconButton('bio-geo-icon-btn', '✂', '炸开块实例', { 'data-block-action': 'explode' }, () =>
+            iconButton('bio-geo-icon-btn', '✂', t('cad3d.browser.explode-block-instance'), { 'data-block-action': 'explode' }, () =>
               void runAction('explodeBlock', row.id),
             ),
           )
@@ -3169,7 +3172,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const viewResult =
           namedViews !== null && typeof namedViews.list === 'function'
             ? namedViews.list()
-            : { ok: false, message: '当前宿主没有命名视图能力。' }
+            : { ok: false, message: t('cad3d.browser.the-current-host-has-no-named-view-capability') }
         const activeView =
           namedViews !== null && typeof namedViews.active === 'function'
             ? namedViews.active()
@@ -3178,22 +3181,22 @@ export function createGeoBrowserPanel(session, options = {}) {
         viewHead.className = 'bio-browser-section-head'
         const viewTitle = doc.createElement('span')
         viewTitle.className = 'bio-browser-section-title'
-        setText(viewTitle, '命名视图')
+        setText(viewTitle, t('cad3d.ribbon.group.view-named'))
         const viewCount = doc.createElement('span')
         viewCount.className = 'bio-browser-count'
         const viewRows = viewResult?.ok === true && Array.isArray(viewResult.views) ? viewResult.views : []
-        setText(viewCount, `${viewRows.length} 个`)
+        setText(viewCount, t('cad3d.panel.p0', { p0: viewRows.length }))
         viewHead.append(viewTitle, viewCount)
         body.append(viewHead)
         if (viewResult?.ok !== true) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, typeof viewResult?.message === 'string' ? viewResult.message : '命名视图不可用。')
+          setText(empty, typeof viewResult?.message === 'string' ? viewResult.message : t('cad3d.browser.named-views-are-unavailable'))
           body.append(empty)
         } else if (viewRows.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '本机还没有保存的命名视图。用「保存视图…」命令保存当前相机。')
+          setText(empty, t('cad3d.browser.no-named-views-saved-on-this-machine-yet-use'))
           body.append(empty)
         } else {
           const list = doc.createElement('div')
@@ -3216,10 +3219,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         cplaneHead.className = 'bio-browser-section-head'
         const cplaneTitle = doc.createElement('span')
         cplaneTitle.className = 'bio-browser-section-title'
-        setText(cplaneTitle, '工作平面')
+        setText(cplaneTitle, t('cad3d.ribbon.group.cplane'))
         const cplaneCount = doc.createElement('span')
         cplaneCount.className = 'bio-browser-count'
-        setText(cplaneCount, '预设 + 本机命名')
+        setText(cplaneCount, t('cad3d.browser.presets-local-named'))
         cplaneHead.append(cplaneTitle, cplaneCount)
         body.append(cplaneHead)
 
@@ -3247,7 +3250,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const cplaneResult =
           namedCPlanes !== null && typeof namedCPlanes.list === 'function'
             ? namedCPlanes.list()
-            : { ok: false, message: '当前宿主没有命名工作平面能力。' }
+            : { ok: false, message: t('cad3d.browser.the-current-host-has-no-named-cplane-capability') }
         const cplaneRows =
           cplaneResult?.ok === true && Array.isArray(cplaneResult.planes) ? cplaneResult.planes : []
         if (cplaneResult?.ok !== true) {
@@ -3257,13 +3260,13 @@ export function createGeoBrowserPanel(session, options = {}) {
             empty,
             typeof cplaneResult?.message === 'string'
               ? cplaneResult.message
-              : '命名工作平面不可用。',
+              : t('cad3d.browser.named-cplanes-are-unavailable'),
           )
           body.append(empty)
         } else if (cplaneRows.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '本机还没有保存的工作平面。用「保存工作平面…」命令保存当前平面。')
+          setText(empty, t('cad3d.browser.no-cplanes-saved-on-this-machine-yet-use-the'))
           body.append(empty)
         } else {
           const list = doc.createElement('div')
@@ -3286,7 +3289,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         item.setAttribute('data-view-name', name)
         item.tabIndex = 0
         item.setAttribute('role', 'button')
-        item.title = `命名视图「${name}」`
+        item.title = t('cad3d.browser.named-view-p0', { p0: name })
         item.addEventListener('click', (event) => {
           const control = event.target?.closest?.('[data-view-action]')
           if (control !== null && control !== undefined) return
@@ -3298,10 +3301,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         const actionsEl = doc.createElement('div')
         actionsEl.className = 'bio-browser-item-actions'
         actionsEl.append(
-          iconButton('bio-geo-icon-btn', '▷', '加载视图', { 'data-view-action': 'load' }, () =>
+          iconButton('bio-geo-icon-btn', '▷', t('cad3d.browser.load-view'), { 'data-view-action': 'load' }, () =>
             void loadView(name),
           ),
-          iconButton('bio-geo-icon-btn', '✕', '删除视图', { 'data-view-action': 'delete' }, () =>
+          iconButton('bio-geo-icon-btn', '✕', t('cad3d.browser.delete-view'), { 'data-view-action': 'delete' }, () =>
             void removeView(name),
           ),
         )
@@ -3310,7 +3313,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const badge = doc.createElement('span')
           badge.className = 'bio-browser-badge'
           badge.setAttribute('data-view-current', '')
-          setText(badge, '当前')
+          setText(badge, t('cad3d.dialog.current'))
           item.append(badge)
         }
         item.append(actionsEl)
@@ -3324,7 +3327,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         item.setAttribute('data-cplane-name', name)
         item.tabIndex = 0
         item.setAttribute('role', 'button')
-        item.title = `命名工作平面「${name}」`
+        item.title = t('cad3d.browser.named-cplane-p0', { p0: name })
         item.addEventListener('click', (event) => {
           const control = event.target?.closest?.('[data-cplane-action]')
           if (control !== null && control !== undefined) return
@@ -3336,10 +3339,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         const actionsEl = doc.createElement('div')
         actionsEl.className = 'bio-browser-item-actions'
         actionsEl.append(
-          iconButton('bio-geo-icon-btn', '▷', '加载工作平面', { 'data-cplane-action': 'load' }, () =>
+          iconButton('bio-geo-icon-btn', '▷', t('cad3d.browser.load-cplane'), { 'data-cplane-action': 'load' }, () =>
             void loadCPlane(name),
           ),
-          iconButton('bio-geo-icon-btn', '✕', '删除工作平面', { 'data-cplane-action': 'delete' }, () =>
+          iconButton('bio-geo-icon-btn', '✕', t('cad3d.browser.delete-cplane'), { 'data-cplane-action': 'delete' }, () =>
             void removeCPlane(name),
           ),
         )
@@ -3348,7 +3351,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const badge = doc.createElement('span')
           badge.className = 'bio-browser-badge'
           badge.setAttribute('data-cplane-current', '')
-          setText(badge, '当前')
+          setText(badge, t('cad3d.dialog.current'))
           item.append(badge)
         }
         item.append(actionsEl)
@@ -3399,10 +3402,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         const headEl = doc.createElement('div')
         headEl.className = 'bio-browser-history-head'
         const title = doc.createElement('span')
-        setText(title, '历史')
+        setText(title, t('cad3d.ribbon.group.history'))
         const note = doc.createElement('span')
         note.className = 'bio-browser-history-note'
-        setText(note, `最近 ${snapshot.limit} 条 · 仅本次会话`)
+        setText(note, t('cad3d.browser.latest-p0-entries-this-session-only', { p0: snapshot.limit }))
         headEl.append(title, note)
         historyRoot.append(headEl)
 
@@ -3410,7 +3413,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
           empty.setAttribute('data-role', 'browser-history-empty')
-          setText(empty, '本会话还没有可撤销的操作。')
+          setText(empty, t('cad3d.browser.no-undoable-actions-in-this-session-yet'))
           historyRoot.append(empty)
           return
         }
@@ -3429,7 +3432,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             item.setAttribute('aria-current', 'true')
           }
           if (row.undone) item.classList.add('is-undone')
-          item.title = `第 ${row.depth} 步：${row.label}${row.current ? '（当前）' : ''}`
+          item.title = t('cad3d.browser.step-p0-p1-p2', { p0: row.depth, p1: row.label, p2: row.current ? t('cad3d.browser.current') : '' })
           item.addEventListener('click', () => {
             historySelectedDepth = row.depth
             renderHistory(historyCache.snapshot())
@@ -3444,7 +3447,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           if (row.current) {
             const marker = doc.createElement('span')
             marker.className = 'bio-browser-history-current'
-            setText(marker, '当前')
+            setText(marker, t('cad3d.dialog.current'))
             item.append(marker)
           }
           if (historySelectedDepth === row.depth) item.classList.add('is-selected')
@@ -3463,19 +3466,19 @@ export function createGeoBrowserPanel(session, options = {}) {
         undo.setAttribute('data-history-action', 'undo-to')
         undo.disabled = !canUndo || historyBusy
         const steps = canUndo ? position - selectedRow.depth : 0
-        setText(undo, historyBusy ? '撤销中…' : canUndo ? `撤销到此（${steps} 步）` : '撤销到此')
+        setText(undo, historyBusy ? t('cad3d.browser.undoing') : canUndo ? t('cad3d.browser.undo-to-here-p0-steps', { p0: steps }) : t('cad3d.browser.undo-to-here'))
         undo.title = canUndo
-          ? `撤销 ${steps} 步，回到第 ${selectedRow.depth} 步之后`
+          ? t('cad3d.browser.undo-p0-steps-and-return-to-after-step-p1', { p0: steps, p1: selectedRow.depth })
           : historySelectedDepth === null
-            ? '先在列表里点一条更早的记录'
-            : '该记录不可撤销（早于本会话的缓存或已是当前指针）'
+            ? t('cad3d.browser.click-an-earlier-record-in-the-list-first')
+            : t('cad3d.browser.this-record-cannot-be-undone-older-than-this')
         undo.addEventListener('click', () => {
           if (selectedRow === undefined || !historyCache.canUndoTo(selectedRow.depth)) return
           void undoTo(selectedRow.depth)
         })
         const hint = doc.createElement('span')
         hint.className = 'bio-browser-count'
-        setText(hint, '只读列表；可撤销到本会话内任一步')
+        setText(hint, t('cad3d.browser.read-only-list-you-can-undo-to-any-step-within'))
         actionsEl.append(undo, hint)
         historyRoot.append(actionsEl)
       }
@@ -3500,7 +3503,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             }
           }
           if (session.getState().history.depth === targetDepth) {
-            notify(`已撤销到第 ${targetDepth} 步之后。`, 'info')
+            notify(t('cad3d.browser.undid-to-after-step-p0', { p0: targetDepth }), 'info')
           }
         } finally {
           historyBusy = false
@@ -3665,6 +3668,8 @@ export function createGeoBrowserPanel(session, options = {}) {
         virtualResizeObserver.observe(body)
       }
       const unsubscribe = session.subscribe(render)
+      // 语言切换时整块左栏重新渲染（标题 getter 也随 t() 现算）。
+      const unsubscribeLocale = subscribeLocale(() => render())
       const unsubscribeSolid =
         solidSession !== null && typeof solidSession.subscribe === 'function'
           ? solidSession.subscribe(render)
@@ -3692,6 +3697,7 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       return () => {
         unsubscribe()
+        unsubscribeLocale()
         unsubscribeSolid()
         unsubscribeSdf()
         unsubscribeFilters()

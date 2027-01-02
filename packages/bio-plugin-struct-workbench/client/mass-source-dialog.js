@@ -26,6 +26,7 @@
 
 import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 
 import {
   createDialogFrame,
@@ -53,6 +54,17 @@ export function blankMassSourceDraft() {
     name: '',
     selfWeight: true,
     loadPatterns: [],
+  }
+}
+
+/** 新建质量源：自重默认开启，仅需一个唯一名称即可通过校验。 */
+export function newMassSourceDraft(options = {}) {
+  return {
+    ...blankMassSourceDraft(),
+    name: uniqueDefinitionName(
+      t('workbench.default-name.mass-source'),
+      options.existingNames,
+    ),
   }
 }
 
@@ -248,7 +260,7 @@ export function openMassSourceDialog(api, options = {}) {
 
   let snapshot = null
   let currentId = null
-  let draft = blankMassSourceDraft()
+  let draft = newMassSourceDraft()
   let dirty = false
   let saving = false
   let closed = false
@@ -273,8 +285,11 @@ export function openMassSourceDialog(api, options = {}) {
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
+      const existingNames = Array.isArray(snapshot?.massSources)
+        ? snapshot.massSources.map((item) => item?.name)
+        : []
       currentId = null
-      draft = blankMassSourceDraft()
+      draft = newMassSourceDraft({ existingNames })
       dirty = false
       renderForm()
       renderList()
@@ -283,7 +298,7 @@ export function openMassSourceDialog(api, options = {}) {
       if (!(await confirmDiscard())) return
       currentId = null
       const copy = massSourceDraftOf(draft)
-      draft = { ...copy, name: copy.name === '' ? '' : `${copy.name} 副本` }
+      draft = { ...copy, name: copy.name === '' ? '' : t('workbench.auto.11ed043c6f', { p0: copy.name }) }
       dirty = true
       renderForm()
       renderList()
@@ -349,9 +364,9 @@ export function openMassSourceDialog(api, options = {}) {
     if (frame.confirm === undefined) return true
     return (
       (await frame.confirm(t('workbench.mass-source.discard'), {
-        title: '未应用的修改',
-        detail: '继续会丢弃当前表单里的改动。',
-        confirmLabel: '丢弃修改',
+        title: t('workbench.auto.136cebc3ef'),
+        detail: t('workbench.auto.84996bcbfb'),
+        confirmLabel: t('workbench.auto.8968277972'),
         tone: 'danger',
       })) === true
     )
@@ -529,7 +544,7 @@ export function openMassSourceDialog(api, options = {}) {
       selectMassSource(massSources[0].id)
     } else {
       currentId = null
-      draft = blankMassSourceDraft()
+      draft = newMassSourceDraft()
       dirty = false
       renderForm()
     }

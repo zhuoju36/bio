@@ -2667,7 +2667,7 @@ function deleteLinkPropertyTool(deps: StructDefinitionToolDeps): ToolDescriptor 
     impact: 'reversible',
     description:
       '删除一条 **Link 属性**。仍被 Link 构件 linkPropertyId 引用时**拒绝删除**并列出引用构件（不级联）；' +
-      '请先把这些构件改到别的属性 / stiffness 简写，再删除。成功恰好记 1 步历史。',
+      '请先把这些构件改到别的 Link 属性（或删除构件），再删除。成功恰好记 1 步历史。',
     parameters: {
       id: {
         type: 'string' as const,

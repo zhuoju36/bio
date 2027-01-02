@@ -1,6 +1,6 @@
 # BiO 结构建模、荷载、支座、阶段与导入导出参考（自动生成，请勿手改）
 
-> 由 `scripts/gen-ai-tools-manual.mjs --emit-skills` 从 `docs/ai-tools/{members-sections-materials,loads-cases-combinations,supports-links-rigidlinks,groups-stages,import-export,material-takeoff,quantity-takeoff}.md` 合并生成。
+> 由 `scripts/gen-ai-tools-manual.mjs --emit-skills` 从 `docs/ai-tools/{members-sections-materials,loads-cases-combinations,supports-links-rigidlinks,groups-stages,import-export,quantity-takeoff}.md` 合并生成。
 > 修改领域说明请直接编辑 `docs/ai-tools/*.md` 后运行 `pnpm docs:ai-tools`。
 
 ---
@@ -389,16 +389,18 @@
 ## 2. 连接 Link（v10：属性库 / 局部轴 / 落地）
 
 - 两端是 **joint id**（`joints:[i,j]`，先用 `struct.list_joints` 查）；顺序有意义：内核 `Δ = u₂ − u₁`。
-- **刚度来源二选一**：`linkPropertyId` 引用 `linkProperties` 里的 Link 属性（v10 规范方式），
-  或 `stiffness` 6 个**全局坐标**对角刚度（N/m / N·m/rad，`0` = 该分量不连接，六个全 0 报
-  `link-stiffness-all-zero`）。两者至少给一个；并存时以 `linkPropertyId` 为准，`stiffness` 被忽略并给
-  warning `member-link-property-stiffness-ignored`（不升硬错误）。
+- **刚度来源只有属性库**：当前 v10 每个 Link 都必须有非空且存在于 `linkProperties` 的
+  `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）。缺失报
+  `member-link-property-required`；构件上出现成员级 `stiffness` 报
+  `member-link-stiffness-not-applicable`。两者都是领域拒绝，没有“六刚度简写”兼容输入。
+- 线性 / 非线性、局部轴、耦合、质量 / P-Delta 等参数都定义在 `linkProperties` 的方向属性里；
+  线性方向的 `effectiveStiffness` 为 `0` 表示该分量不连接（不是无穷大），参数约束见 §4.4。
 - **落地 Link**：`linkGround:true` 时 `joints` 只给 1 个 joint（该 joint 是 i 端、j 端接地）；
   1 个 joint 没有 `linkGround:true` 会被拒绝，2 个 joint 带 `linkGround:true` 也会被拒绝。
 - **局部轴**：`linkAxes` 给 `{x:[x,y,z], y:[x,y,z]}` 两个非零、不平行方向向量（零长 / 落地 Link 用）；
   `beta` 是绕局部 1 轴的转角（弧度，90° 写 1.5707963267948966）。
-- 线性简写 `stiffness` 不承受分布荷载、无质量、无阻尼；只压/只拉、摩擦、滞回、隔震、质量 /
-  P-Delta 等请用 `linkPropertyId` 引用 Link 属性库（见 §4.4）。
+- 线性 Link 用 `type:'linear'` 属性，六个方向由 `effectiveStiffness` 定义；只压/只拉、摩擦、
+  滞回、隔震、质量 / P-Delta 等用对应属性类型 / 字段（见 §4.4）。
 - 大刚度冒充刚接会恶化条件数：真正刚接请共用节点或刚性连接。
 - 两端落在同一个节点时是自连接（`link-self-connection`），刚度贡献为零。
 - 连接参与编组，但**不参与施工阶段**（阶段只激活构件）。
@@ -462,14 +464,13 @@
 
 | 工具 | 行为 |
 |---|---|
-| `struct.add_link` | `joints` + `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）或 `stiffness` 兼容简写；可选 `beta` / `linkAxes`；`linkGround:true` 时 `joints` 只给 1 个（j 端接地）。输出带 `joints` / `member`。 |
-| `struct.update_link` | 补丁式改 name / joints / stiffness / linkPropertyId / beta / linkAxes / linkGround；`clear:["name","stiffness","linkPropertyId","beta","linkAxes","linkGround"]` 清可选字段。 |
+| `struct.add_link` | `joints` + 必填 `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）；可选 `beta` / `linkAxes`；`linkGround:true` 时 `joints` 只给 1 个（j 端接地）。输出带 `joints` / `member`。不支持成员级 `stiffness`。 |
+| `struct.update_link` | 补丁式改 name / joints / linkPropertyId / beta / linkAxes / linkGround；`clear:["name","beta","linkAxes","linkGround"]` 清可选字段。`clear` 不含 `stiffness` / `linkPropertyId`（唯一属性引用不能清除；改引用请直接 patch 成另一条已有属性）。 |
 | `struct.delete_link` | 按 id 删除；不被其它实体引用，无级联。 |
 
-- 刚度 0 = 该分量不连接；六个全 0 拒绝（`link-stiffness-all-zero`），负值拒绝。
-- 同时给 `linkPropertyId` 与 `stiffness` 时以属性为准并给 warning；清掉唯一属性 / 刚度会被
-  `link-stiffness-required` 拒绝。改 `linkGround` / `joints` 时必须保证 1 joint ↔ linkGround=true、
-  2 joints ↔ 无 linkGround。
+- 缺少 `linkPropertyId` 会被 `member-link-property-required` 拒绝；给成员级 `stiffness` 会被
+  `member-link-stiffness-not-applicable` 拒绝（不再有“并存忽略并 warning”的口径）。
+  改 `linkGround` / `joints` 时必须保证 1 joint ↔ linkGround=true、2 joints ↔ 无 linkGround。
 - 端点悬空时文档仍自洽，但成功响应带 `warnings`（`link-dangling-endpoint`）——
   **当场转告用户**，不要等求解报 `MATRIX_SINGULAR`。
 - 两端是同一个 joint 是自连接（允许，但派生给 warning）；无质量、不产生自重、不参与施工阶段。
@@ -518,7 +519,7 @@
   不要根据上一次响应缓存 id；删除未知 id 返回领域错误、不改文档。
 - **失败不要连续重试同一个坏调用**：读 `{ ok:false, error }` 里的字段级原因，修正后
   再试；同一个坏参数重试三次不会变好。
-- 支座预设与掩码、Link 刚度、刚性连接自连接这类错误都是**领域拒绝**：文档与撤销栈
+- 支座预设与掩码、Link 属性引用 / 缺 `linkPropertyId` / 成员级 `stiffness`、刚性连接自连接这类错误都是**领域拒绝**：文档与撤销栈
   都没有变化，不需要“先撤销再修”。
 
 ## 6. 锁定与求解进行中
@@ -689,46 +690,6 @@
 
 ---
 
-<!-- source: docs/ai-tools/material-takeoff.md -->
-
-# 结构材料统计（材料表）：按材料汇总、按构件明细与 CSV 导出
-
-> 材料统计是当前结构项目文档的**只读派生**：按截面 `parts[].materialId` 统计已建模的 frame / surface / solid / cable 材料体积（m³）与质量（t），不写回文档、不要求先求解；未建模的钢筋配料、模板、连接件与造价不纳入，缺截面/材料/重度/非法几何进结构化 skipped。
-
-## 1. 什么时候用
-
-- 用户问“这个模型用了多少混凝土/钢材”“按材料列出体积/质量”“按层或按组看材料量”“导出材料表 CSV”时使用。
-- 这是**默认内置**能力（`@building-in-one/bio-plugin-struct-material-takeoff` 随 `struct` 套件提供）；不需要安装多高层 Addon，也不要求先求解。
-- 界面入口在 Ribbon「构件设计 → 材料 → 材料统计…」（不放在按结果状态启用的「结果」页；有项目文档即可打开）。
-- 材料表不是求解结果，也不反推配筋/验算结果；不要为了材料表调用 `struct.run`。
-
-## 2. 三个工具怎么选
-
-1. **`struct.material_takeoff`**（read）：按材料汇总（材料名称/种类、体积、质量、贡献构件数），同时返回 `skipped`（未统计/警告）与 `meta`（来源 revision/hash、生成时间、单位、纳入/排除口径）。支持按构件种类、材料种类、截面、单个组过滤。
-2. **`struct.material_takeoff_detail`**（read）：构件 × 材料 part 明细（构件 id/名称、种类、截面/规格、part、材料、长度/面积、体积/质量、组）。参数支持同样过滤与 `limit`（缺省 200、上限 5000）；返回 `total` / `truncated`，完整导出用导出工具。
-3. **`struct.export_material_takeoff`**（irreversible，L2 项目操作）：把 `view: "summary" | "details"` 当前视图导出为 CSV（BOM + CRLF + RFC 4180 转义，含过滤条件/范围/未统计数元数据）。需要 L2 项目受控权限并逐次确认；`path` 相对当前项目目录，沿用项目文件写入规则（禁止绝对路径 / `..` / 反斜杠 / 隐藏目录，父目录必须存在，不能覆盖 `project.json`，单文件上限 256 KB；可覆盖同名文件）；省略 `path` 时写到 `material-takeoff-<view>-<时间戳>.csv`。
-
-## 3. 口径与常见坑
-
-- **计入**：具有有效截面的 `frame` / `surface` / `solid` / `cable`；`link` 是连接刚度抽象，不计入材料。面 `surface.behavior="none"` 只要面截面/材料有效照常计入。
-- **组合截面**：按 `parts[].materialId` 分别计真实几何面积（SRC / CFST 不会用换算截面或参考材料替代）；同一构件会为多个材料各贡献一次，因此各材料构件数之和不必等于总构件数。
-- **杆件几何**：按实际长度 × 截面各 part 真实面积；变截面（`taper`）按桩号间实际截面分布积分（`stepped` 取区间下侧桩号截面；`linear` 只支持与现有派生一致的 `rect` / `circle` / `circle-tube` / `rect-tube` / `I` / `box` 同形状同材料 part，`tee` / `channel` / `angle` / `zed` / `rebar-layer` 等线性变截面显式 skipped）；`interiorJoints` / `segments` / `taperSegments` 只是分析离散，**不重复计数**。
-- **面截面**：必须恰好 1 个 `rect` / `circle` part；多 part 或其它形状显式 skipped，不能把同一块面面积重复计入。
-- **`general` 等效截面**：`general` part 只有显式 `A/I/J` 等等效力学特性、没有真实材料轮廓，任何入口（均匀 / 组合 / 变截面 / 面）都显式 skipped（`section-part-equivalent-unsupported`，`partial:false`），不能按等效面积乘长度计入。
-- **质量单位**：以文档 `material.elastic.density`（kN/m³）为唯一来源，`质量(t) = 体积(m³) × 重度(kN/m³) ÷ 9.80665`；重度缺失/非法时体积仍计入、`massAvailable=false` 且质量不可用，并进入 `skipped`（`severity:"warning"`, `partial:true`）；`density=0` 合法且质量为 0。
-- **过滤与组**：过滤条件同时作用于汇总、明细与未统计列表，汇总由同一份过滤后明细聚合；组过滤只按**单个** `groupId` 或“全部”，成员可属于多个组但不会按组过滤重复计数。楼层只是通用编组的一种用法，工具不依赖 `attributes.storey`。
-- **未统计不是 0**：缺 `sectionId`/截面族不匹配/截面 `parts` 缺失/part 缺材料/材料不存在/截面几何或构件几何非法等都会出现在 `skipped`（带 `code`、构件与原因）；不要把这些构件当成 0 材料，先按原因补定义或修几何再重查。常见码：`member-section-missing`、`section-not-found`、`section-kind-mismatch`、`material-not-found`、`section-part-invalid`、`section-part-geometry-invalid`、`section-part-equivalent-unsupported`、`taper-section-unsupported`、`member-geometry-invalid`、`member-joint-not-found`、`material-density-missing` / `material-density-invalid`。
-- **不纳入首版**：完整钢筋配料表（根数/下料长度/箍筋表）、模板、脚手架、连接件/节点板/螺栓/焊缝、防火防腐、施工损耗、材料价格/造价、建筑方案体块/IFC/BIM 装饰材料；也不从求解、验算或配筋结果反推数量。范围说明随 `meta.scope` 返回。
-- **需要更多细节时**：先 `struct.material_takeoff_detail` 定位到构件与 part，再到 `struct.get_member` / `struct.get_document` 查看构件定义；修改模型后材料表需重新调用（不缓存为文档真值）。
-
-## 相关工具（真实名）
-
-- `struct.material_takeoff` — 按材料汇总（体积/质量/贡献构件数），返回未统计项、范围与过滤 facets。
-- `struct.material_takeoff_detail` — 按构件 × 材料 part 展开明细，支持过滤与 `limit` 上限。
-- `struct.export_material_takeoff` — 把汇总或明细导出为 CSV 写入当前项目目录（L2，需确认）。
-
----
-
 <!-- source: docs/ai-tools/quantity-takeoff.md -->
 
 # 结构工程量统计：按编组查看内外表面积、体积、重量与质量
@@ -752,14 +713,14 @@
 
 - **计入范围**：`frame` / `surface` / `solid` / `cable`；`link` 是连接刚度抽象，不计入。
 - **杆件（frame）**：外表面积 = 截面外轮廓周长 × 实际长度；内表面积 = 封闭空心截面（`circle-tube` / `rect-tube` / `box`）内轮廓周长 × 实际长度，实心与开口截面（rect / circle / I / tee / channel / angle / zed / rebar-layer）内表面积为 0。杆件/索表面积是**侧表面**，不含端面（端盖）；相邻构件接触面不扣除。
-- **变截面**：`linear` 取各桩号间两端周长平均值积分（支持形状的周长对插值参数为一次函数，精确），`stepped` 取区间下侧桩号周长；`interiorJoints` / `segments` / `taperSegments` 只是分析离散，不重复计数。线性变截面的支持形状与材料统计一致：rect / circle / circle-tube / rect-tube / I / box。
-- **面（surface）**：按有厚度板体，外表面积 = 2 × 平面面积 + `thickness` × 平面轮廓周长，内表面积 = 0；平面面积与材料统计同口径（Newell 面积）。
+- **变截面**：`linear` 取各桩号间两端周长平均值积分（支持形状的周长对插值参数为一次函数，精确），`stepped` 取区间下侧桩号周长；`interiorJoints` / `segments` / `taperSegments` 只是分析离散，不重复计数。线性变截面的支持形状与内置材料派生核心一致：rect / circle / circle-tube / rect-tube / I / box。
+- **面（surface）**：按有厚度板体，外表面积 = 2 × 平面面积 + `thickness` × 平面轮廓周长，内表面积 = 0；平面面积与内置材料派生核心同口径（Newell 面积）。
 - **体块（solid）**：外表面积 = 全部外表面面积（tet4 的 4 个三角面；hex8 的 6 个四边形按 1-2-3 + 1-3-4 三角化），内表面积 = 0。
 - **索（cable）**：`cableSections` 只给面积，按圆形截面反推周长 `2·√(π·A)` 再乘长度作为外表面积，内表面积 = 0。
 - **组合截面（多 part）**：外表面积需要 part 并集的边界轮廓，不能把各 part 周长相加（会把内部接合面算成外表面），因此本版 `outerSurfaceArea` / `innerSurfaceArea` 为 `null`、`surfaceAreaAvailable:false` 并进入 `skipped`（`quantity-surface-unavailable`，`severity:"warning"`、`partial:true`）；体积、重量、质量仍按材料 part 计入。
-- **体积 / 重量 / 质量**：直接复用结构材料统计（ADR-0086）同一份派生结果。`重量(kN) = 体积(m³) × elastic.density(kN/m³)`；`质量(t) = 重量(kN) ÷ 9.80665`。重度缺失/非法时体积仍保留、重量与质量不可用；`density=0` 合法且重量/质量为 0。重量是物理重度对应的 kN，不是荷载组合设计值。
+- **体积 / 重量 / 质量**：由工程量插件内置的材料派生核心统一计算（原 ADR-0086 的能力已并入）。`重量(kN) = 体积(m³) × elastic.density(kN/m³)`；`质量(t) = 重量(kN) ÷ 9.80665`。重度缺失/非法时体积仍保留、重量与质量不可用；`density=0` 合法且重量/质量为 0。重量是物理重度对应的 kN，不是荷载组合设计值。
 - **组（group）**：只接受当前文档 `groups` 中的单个正整数 `groupId`，成员取构件 `groupIds` 的并集并去重；不解析 `attributes.storey`，不依赖多高层 Addon。未选组时 `summary` 的每个组行可以重叠，**不能跨组直接相加**；`totals` 是当前范围（全部或选中组）内构件的去重合计。
-- **不可用不是 0**：缺 `sectionId` / 未知截面 / 截面族不匹配 / 缺材料 / 非法几何会沿用材料统计的 `skipped`（如 `section-not-found`、`material-not-found`、`member-geometry-invalid`）；组合截面表面积缺失则是 `quantity-surface-unavailable`。先按原因修模型或补定义再重查。
+- **不可用不是 0**：缺 `sectionId` / 未知截面 / 截面族不匹配 / 缺材料 / 非法几何会沿用内置材料派生的 `skipped`（如 `section-not-found`、`material-not-found`、`member-geometry-invalid`）；组合截面表面积缺失则是 `quantity-surface-unavailable`。先按原因修模型或补定义再重查。
 - **不纳入**：连接件/节点板/螺栓/焊缝、钢筋配料表、模板、脚手架、防火防腐、施工损耗、造价、建筑方案体块/IFC/BIM 装饰材料；也不从求解/验算/配筋结果反推。
 - **刷新**：结果不缓存为文档真值；修改模型后重新调用或刷新界面。
 

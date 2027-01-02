@@ -12,6 +12,7 @@
  * 壳一起经 `api.injectStylesOnce` 注入，避免出现第二个 `<style>` 注入器。
  */
 
+import { t } from './i18n.js'
 /* ───────────────────────── 纯逻辑（可单测） ───────────────────────── */
 
 /** 行内表单的行结构：label 左、control 右，hint/error 另起一行、与控件列对齐。 */
@@ -96,9 +97,9 @@ export function helpRows(help) {
   if (help !== null && typeof help === 'object') {
     const rows = []
     for (const [label, key] of [
-      ['来源', 'clause'],
-      ['含义', 'meaning'],
-      ['影响', 'impact'],
+      [t('concrete.ui.source'), 'clause'],
+      [t('concrete.ui.meaning'), 'meaning'],
+      [t('concrete.ui.impact'), 'impact'],
     ]) {
       const text = help[key]
       if (typeof text === 'string' && text.trim() !== '') rows.push({ label, text })
@@ -111,11 +112,11 @@ export function helpRows(help) {
 
 /** 「?」按钮的静态无障碍属性；展开态由 `helpAriaAttributes` 单独同步。 */
 export function helpButtonAttributes(tooltipId, label) {
-  const subject = typeof label === 'string' && label.trim() !== '' ? label : '字段'
+  const subject = typeof label === 'string' && label.trim() !== '' ? label : t('concrete.ui.field')
   return {
     type: 'button',
     class: 'bio-form-help',
-    'aria-label': `${subject}：说明`,
+    'aria-label': t('concrete.ui.subject-details', { subject: subject }),
     'aria-expanded': 'false',
   }
 }
@@ -272,7 +273,7 @@ export function helpControl(help, options = {}) {
   for (const row of rows) {
     pop.append(
       make('p', {}, [
-        row.label === null ? null : make('b', { text: `${row.label}：` }),
+        row.label === null ? null : make('b', { text: t('concrete.ui.row-label', { label: row.label }) }),
         make('span', { text: row.text }),
       ]),
     )

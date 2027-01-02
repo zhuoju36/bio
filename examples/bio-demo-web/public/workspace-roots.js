@@ -105,6 +105,7 @@ export const WORKSPACE_ROOTS_MESSAGES = {
     'roots.path-control': '路径不能包含控制字符。',
     'roots.error.bad-action': '未知操作：action 只能是 add / update / remove。',
     'roots.error.bad-response': '服务端返回的根目录列表不完整。',
+    'roots.error.unreadable': '<无法显示的错误>',
   },
   'en-US': {
     // needs-review: 机翻，等译者复核
@@ -155,6 +156,7 @@ export const WORKSPACE_ROOTS_MESSAGES = {
     'roots.path-control': 'Path must not contain control characters.',
     'roots.error.bad-action': 'Unknown action: use add / update / remove.',
     'roots.error.bad-response': 'The workspace-roots response is incomplete.',
+    'roots.error.unreadable': '<error could not be displayed>',
   },
 }
 
@@ -177,7 +179,7 @@ export function messageOf(error) {
   try {
     return String(error)
   } catch {
-    return '<无法显示的错误>'
+    return t('roots.error.unreadable')
   }
 }
 

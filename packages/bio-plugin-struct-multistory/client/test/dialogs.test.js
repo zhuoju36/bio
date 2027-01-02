@@ -9,6 +9,7 @@ import {
   openStoreyTableDialog,
   sortStoreyEntries,
 } from '../storeys-dialog.js'
+import { setLocale } from '../i18n.js'
 import { createStubDocument, findByData } from './dom-stub.js'
 
 function jsonResponse(body, status = 200) {
@@ -366,4 +367,32 @@ test('指标纯辅助：数值格式化、按工况取行与文件名', () => {
   assert.equal(formatMetricNumber(null), '—')
   assert.equal(metricsRowsForCase({ cases: [{ name: 'A', rows: [1] }, { name: 'B', rows: [2] }] }, 'B').rows[0], 2)
   assert.equal(metricsCsvFileName('A/B:C', new Date('2026-01-02T00:00:00Z')), '楼层指标-A_B_C-20260102.csv')
+})
+
+
+test('English UI：指定楼层对话框的标题 / 表头 / 按钮为英文', async () => {
+  setLocale('en-US')
+  let handle
+  try {
+    const host = createHost()
+    const requests = []
+    const fetchImpl = async (url, init) => {
+      requests.push({ url, init })
+      return jsonResponse({ ok: true, storeys: [], explicitGroups: STOREY_GROUPS })
+    }
+    handle = openAssignStoreysDialog(host.api, { fetch: fetchImpl })
+    await tick()
+    assert.equal(handle.title, 'Assign storeys')
+    const text = handle.root.textContent ?? ''
+    assert.match(text, /Group/)
+    assert.match(text, /Members \/ nodes/)
+    assert.match(text, /Elevation \(m\)/)
+    assert.match(text, /Apply/)
+    assert.doesNotMatch(text, /层底标高|按 Z 范围推算/)
+    // 请求里的 undo 标签也随语言走。
+    assert.equal(requests[0].url, '/api/struct/multistory/storeys')
+  } finally {
+    handle?.close?.()
+    setLocale('zh-CN')
+  }
 })

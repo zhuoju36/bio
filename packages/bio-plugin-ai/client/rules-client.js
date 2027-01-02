@@ -16,6 +16,8 @@
  * （包括单测/离线）里安全创建。
  */
 
+import { t } from './i18n.js'
+
 /** localStorage 键前缀：每个 profile 一份。 */
 export const RULES_STORAGE_KEY_PREFIX = 'bio.ai.rules'
 
@@ -193,7 +195,11 @@ export function createRulesClient(options = {}) {
         return null
       }
       if (response === null || typeof response !== 'object' || response.ok !== true) {
-        onError(`规则接口返回 ${String(response?.status ?? '网络错误')}`)
+        onError(
+          t('ai.rules.http-error', {
+            status: String(response?.status ?? t('ai.rules.network-error')),
+          }),
+        )
         return null
       }
       let payload
@@ -205,7 +211,7 @@ export function createRulesClient(options = {}) {
       }
       const next = snapshotOf(payload, profileId)
       if (next === null) {
-        onError('规则响应格式不合法（缺少 rules 数组）')
+        onError(t('ai.rules.invalid-response'))
         return null
       }
       // sha 相同 = 文件与选择都没变：只更新时间，不重建快照（省 localStorage 写）。

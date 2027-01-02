@@ -22,6 +22,7 @@
  * 数，不会出现单位/基准漂移。
  */
 
+import { t } from './i18n.js'
 import { sectionPlaneFromPlane } from '@building-in-one/bio-viewport'
 
 /** 可持久化剖切状态。 */
@@ -37,9 +38,9 @@ const AXIS_NORMALS = Object.freeze({
 })
 
 const AXIS_LABELS = Object.freeze({
-  y: '水平（Y 轴，模型向上）',
-  x: 'X 向（X 轴）',
-  z: 'Z 向（Z 轴）',
+  y: t("bim.horizontal-y-axis-model-up"),
+  x: t("bim.x-direction-x-axis"),
+  z: t("bim.z-direction-z-axis"),
 })
 
 function isPlainObject(value) {
@@ -124,28 +125,28 @@ export function sameSectionCut(left, right) {
 export function applySectionCutPatch(current, patch) {
   const base = normalizeSectionCut(current)
   if (!isPlainObject(patch)) {
-    return { ok: false, problems: ['剖切参数必须是对象。'] }
+    return { ok: false, problems: [t("bim.section-cut-parameters-must-be-an-object")] }
   }
   const problems = []
   const next = { ...base }
   if (patch.enabled !== undefined) {
-    if (typeof patch.enabled !== 'boolean') problems.push('enabled 必须是布尔值。')
+    if (typeof patch.enabled !== 'boolean') problems.push(t("bim.enabled-must-be-a-boolean"))
     else next.enabled = patch.enabled
   }
   if (patch.axis !== undefined) {
     const axis = typeof patch.axis === 'string' ? patch.axis.trim().toLowerCase() : ''
     if (!SECTION_CUT_AXES.includes(axis)) {
-      problems.push(`axis 只能是 ${SECTION_CUT_AXES.join(' / ')}（实际 ${String(patch.axis)}）。`)
+      problems.push(t("bim.axis-must-be-one-of-0-got-1", { 0: SECTION_CUT_AXES.join(' / '), 1: String(patch.axis) }))
     } else {
       next.axis = axis
     }
   }
   if (patch.offset !== undefined) {
-    if (!isFiniteNumber(patch.offset)) problems.push('offset 必须是有限数（单位：米）。')
+    if (!isFiniteNumber(patch.offset)) problems.push(t("bim.offset-must-be-a-finite-number-in-metres"))
     else next.offset = Object.is(patch.offset, -0) ? 0 : patch.offset
   }
   if (patch.flipped !== undefined) {
-    if (typeof patch.flipped !== 'boolean') problems.push('flipped 必须是布尔值。')
+    if (typeof patch.flipped !== 'boolean') problems.push(t("bim.flipped-must-be-a-boolean"))
     else next.flipped = patch.flipped
   }
   if (problems.length > 0) return { ok: false, problems }
@@ -173,9 +174,9 @@ export function sectionCutPlane(value) {
 /** 状态栏/通知用中文摘要：「剖切：关」/「剖切：开 · 水平（Y 轴） · 12.50 m」。 */
 export function formatSectionCut(value) {
   const cut = normalizeSectionCut(value)
-  if (!cut.enabled) return '剖切：关'
-  const parts = ['剖切：开', sectionAxisLabel(cut.axis), `${cut.offset.toFixed(2)} m`]
-  if (cut.flipped) parts.push('已翻转')
+  if (!cut.enabled) return t("bim.section-cut-off")
+  const parts = [t("bim.section-cut-on"), sectionAxisLabel(cut.axis), `${cut.offset.toFixed(2)} m`]
+  if (cut.flipped) parts.push(t("bim.flipped"))
   return parts.join(' · ')
 }
 

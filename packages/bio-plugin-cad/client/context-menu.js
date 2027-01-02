@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 右键快捷菜单。
  *
@@ -21,7 +22,7 @@ export function contextMenuItems(state) {
       ? [
           {
             id: 'repeat',
-            label: `重复「${lastCommandLabel ?? lastCommand}」`,
+            label: t("cad.menu.repeat-p0", { p0: String(lastCommandLabel ?? lastCommand) }),
             command: lastCommand,
           },
         ]
@@ -29,25 +30,25 @@ export function contextMenuItems(state) {
 
   if (sessionActive) {
     return [
-      { id: 'finish', label: '结束命令', hint: 'Enter' },
-      { id: 'cancel', label: '取消命令', hint: 'Esc' },
+      { id: 'finish', label: t("cad.menu.end-command"), hint: 'Enter' },
+      { id: 'cancel', label: t("cad.menu.cancel-command"), hint: 'Esc' },
       ...(repeat.length > 0 ? [{ separator: true }, ...repeat] : []),
     ]
   }
 
   if (hasSelection) {
     return [
-      { id: 'move', label: '移动', command: 'tool:move' },
-      { id: 'copy', label: '复制', command: 'tool:copy' },
-      { id: 'mirror', label: '镜像', command: 'tool:mirror' },
-      { id: 'rotate', label: '旋转', command: 'tool:rotate' },
-      { id: 'scale', label: '缩放', command: 'tool:scale' },
+      { id: 'move', label: t("cad.commands.move"), command: 'tool:move' },
+      { id: 'copy', label: t("cad.commands.copy"), command: 'tool:copy' },
+      { id: 'mirror', label: t("cad.commands.mirror"), command: 'tool:mirror' },
+      { id: 'rotate', label: t("cad.commands.rotate"), command: 'tool:rotate' },
+      { id: 'scale', label: t("cad.commands.scale"), command: 'tool:scale' },
       { separator: true },
-      { id: 'array', label: '阵列', command: 'cmd:array' },
-      { id: 'arrayPolar', label: '环形阵列', command: 'tool:arrayPolar' },
+      { id: 'array', label: t("cad.commands.array"), command: 'cmd:array' },
+      { id: 'arrayPolar', label: t("cad.commands.polar-array"), command: 'tool:arrayPolar' },
       { separator: true },
-      { id: 'delete', label: '删除', command: 'cmd:delete', hint: 'Delete' },
-      { id: 'explode', label: '炸开', command: 'cmd:explode' },
+      { id: 'delete', label: t("cad.commands.delete"), command: 'cmd:delete', hint: 'Delete' },
+      { id: 'explode', label: t("cad.commands.explode"), command: 'cmd:explode' },
       ...(repeat.length > 0 ? [{ separator: true }, ...repeat] : []),
     ]
   }
@@ -55,10 +56,10 @@ export function contextMenuItems(state) {
   return [
     ...repeat,
     ...(repeat.length > 0 ? [{ separator: true }] : []),
-    { id: 'selectAll', label: '全选', hint: 'Ctrl+A' },
-    { id: 'fit', label: '缩放到全图', command: 'cmd:fit' },
+    { id: 'selectAll', label: t("cad.menu.select-all"), hint: 'Ctrl+A' },
+    { id: 'fit', label: t("cad.commands.zoom-extents-2"), command: 'cmd:fit' },
     { separator: true },
-    { id: 'export', label: '导出 DXF', command: 'cmd:export', hint: 'Ctrl+S' },
+    { id: 'export', label: t("cad.commands.export-dxf"), command: 'cmd:export', hint: 'Ctrl+S' },
   ]
 }
 

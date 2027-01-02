@@ -2,12 +2,13 @@
  * `POST /api/struct/links` 的契约测试（Link 的 create / update / remove）——v7 口径。
  *
  * v7 里 Link 与构件同构：它是 `members` 的 `kind:'link'` 条目，两端按 **joint id**
- * 引用（`link.joints`），刚度仍是全局 6 个对角分量。旧的 `positions` 坐标请求体
+ * 引用（`link.joints`）；v10 起刚度必须通过 `linkPropertyId` 引用
+ * `linkProperties`，成员级内联 `stiffness` 一律拒绝。旧的 `positions` 坐标请求体
  * 已删除（显式 4xx `legacy-v6-edit-removed`）。
  *
  * 锁住的决策点：
  *
- *  - 请求级校验**一次列全**，`field` 指到 `link.stiffness[3]` / `link.joints[0]`
+ *  - 请求级校验**一次列全**，`field` 指到 `link.linkPropertyId` / `link.joints[0]`
  *    这样的路径（客户端据此把红框打在对应输入上）；
  *  - 失败不改文档、不占撤销步；成功走 `edit()`，一次 `undo()` 回到编辑前；
  *  - `update` 是 patch 语义：省略的字段不动；
@@ -134,8 +135,14 @@ function linkJoints(store: StructModelStore): readonly [number, number] {
   return [first, second]
 }
 
-const VALID_STIFFNESS = [0, 0, 1e6, 0, 0, 0]
-
+function addLinearProperty(store: StructModelStore, name = '隔震垫'): string {
+  return store.addLinkProperty({
+    id: '',
+    name,
+    type: 'linear',
+    directions: { U2: { effectiveStiffness: 1e6 } },
+  })
+}
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
@@ -145,15 +152,22 @@ function openStore(document: ProjectDocument): StructModelStore {
 test('Link create：写入文档、返回新 id、issues 带文档校验结果，一次 undo 消失', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const result = okResult(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, name: '端部弹簧' },
+      link: { kind: 'link', joints, linkPropertyId: propertyId, name: '端部弹簧' },
     }),
   )
   assert.equal(result.action, 'create')
   assert.equal(result.id, 9)
   assert.equal(store.memberV8(9)?.kind, 'link')
+  assert.equal(store.memberV8(9)?.linkPropertyId, propertyId)
+  assert.equal(
+    Object.hasOwn(store.memberV8(9) ?? {}, 'stiffness'),
+    false,
+    'v10 Link 不应再有成员级 stiffness',
+  )
   assert.deepEqual(linkPositions(store, 9), [
     [6, 0, 4],
     [6, 0, 0],
@@ -168,8 +182,9 @@ test('Link create：写入文档、返回新 id、issues 带文档校验结果�
 test('Link create：成功响应直接带派生 warnings（悬空端点，不必再 GET 快照）', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const created = okResult(
-    linksRequest(service, { action: 'create', link: { kind: 'link', joints, stiffness: VALID_STIFFNESS } }),
+    linksRequest(service, { action: 'create', link: { kind: 'link', joints, linkPropertyId: propertyId } }),
   )
   const warnings = created.warnings ?? []
   const dangling = warnings.filter((warning) => warning.code === 'link-dangling-endpoint')
@@ -196,7 +211,7 @@ test('Link create：成功响应直接带派生 warnings（悬空端点，不必
   const attached = okResult(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints: [joints[0], otherEnd.id], stiffness: VALID_STIFFNESS },
+      link: { kind: 'link', joints: [joints[0], otherEnd.id], linkPropertyId: propertyId },
     }),
   )
   assert.deepEqual(attached.warnings, [])
@@ -206,50 +221,38 @@ test('Link create：成功响应直接带派生 warnings（悬空端点，不必
   assert.deepEqual(removed.warnings, undefined)
 })
 
-test('Link create：非法刚度一次列全（负 / NaN / 全 0 / 少分量），字段路径可定位，文档不变', () => {
+test('Link create：内联 stiffness（含 null / 非法数组）一律明确拒绝，不静默清理，文档不变', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
   const before = projectV6(store)
 
-  const result = linksRequest(service, {
-    action: 'create',
-    link: {
-      kind: 'link',
-      joints,
-      // k2 是 NaN、k4 是负、其余 0：一次触发两类问题。
-      stiffness: [0, Number.NaN, 0, -1, 0, 0],
-    },
-  })
-  const issues = failedIssues(result)
-  const codes = codesOf(issues)
-  assert.ok(codes.includes('link-stiffness-nonfinite'), `实际码：${codes.join(', ')}`)
-  assert.ok(codes.includes('link-stiffness-negative'))
-  const negative = issues.find((issue) => issue.code === 'link-stiffness-negative')
-  assert.equal(negative?.field, 'link.stiffness[3]', 'field 必须指向被拒的分量')
-  assert.match(negative?.message ?? '', /k4 不能为负/)
-  assert.equal(negative?.severity, 'error')
+  for (const stiffness of [
+    [0, Number.NaN, 0, -1, 0, 0],
+    [0, 0, 0, 0, 0, 0],
+    [1e6, 0, 0],
+    null,
+  ]) {
+    const issue = expectIssue(
+      linksRequest(service, {
+        action: 'create',
+        link: { kind: 'link', joints, stiffness },
+      }),
+      'link-stiffness-not-supported',
+      `内联 stiffness=${JSON.stringify(stiffness)}`,
+    )
+    assert.equal(issue.field, 'link.stiffness', 'field 必须指向请求里的内联字段')
+    assert.equal(issue.severity, 'error')
+    assert.match(issue.message, /linkPropertyId/)
+    assert.match(issue.message, /linkProperties/)
+  }
 
-  // 全 0 是独立的可操作错误（"六个分量全为 0 等于没连"）。
-  const allZero = expectIssue(
-    linksRequest(service, {
-      action: 'create',
-      link: { kind: 'link', joints, stiffness: [0, 0, 0, 0, 0, 0] },
-    }),
-    'link-stiffness-all-zero',
-    '全零刚度',
+  const missing = expectIssue(
+    linksRequest(service, { action: 'create', link: { kind: 'link', joints } }),
+    'link-property-required',
+    '缺 linkPropertyId',
   )
-  assert.match(allZero.message, /六个刚度全为 0 等于没连/)
-  assert.equal(allZero.field, 'link.stiffness')
-
-  // 少分量也是非法定义（不是"补 0"）。
-  expectIssue(
-    linksRequest(service, {
-      action: 'create',
-      link: { kind: 'link', joints, stiffness: [1e6, 0, 0] },
-    }),
-    'link-stiffness-invalid',
-    '少分量',
-  )
+  assert.equal(missing.field, 'link.linkPropertyId')
+  assert.equal(missing.severity, 'error')
 
   assert.deepEqual(projectV6(store), before, '失败的请求不得改动文档')
 })
@@ -257,12 +260,13 @@ test('Link create：非法刚度一次列全（负 / NaN / 全 0 / 少分量）�
 test('Link create：非法 joint 一次列全（个数 / 不存在），字段路径可定位', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const before = projectV6(store)
 
   const oneJoint = failedIssues(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints: [joints[0]], stiffness: VALID_STIFFNESS },
+      link: { kind: 'link', joints: [joints[0]], linkPropertyId: propertyId },
     }),
   )
   assert.ok(codesOf(oneJoint).includes('link-joints-count-invalid'))
@@ -271,7 +275,7 @@ test('Link create：非法 joint 一次列全（个数 / 不存在），字段�
   const dangling = failedIssues(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints: [joints[0], 99], stiffness: VALID_STIFFNESS },
+      link: { kind: 'link', joints: [joints[0], 99], linkPropertyId: propertyId },
     }),
   )
   assert.ok(codesOf(dangling).includes('joint-not-found'))
@@ -283,12 +287,13 @@ test('Link create：非法 joint 一次列全（个数 / 不存在），字段�
 test('Link create：两端同一 joint（自连接）允许，warning link-self-connection 随响应带出', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
 
   // v6 文档迁移后正是 `joints:[x,x]`（同坐标端点合并成同一个 joint），编辑面
   // 与迁移 / 派生同口径：允许写入，由派生把"刚度贡献为零"作为 warning 报告。
   const result = linksRequest(service, {
     action: 'create',
-    link: { kind: 'link', joints: [joints[0], joints[0]], stiffness: VALID_STIFFNESS },
+    link: { kind: 'link', joints: [joints[0], joints[0]], linkPropertyId: propertyId },
   })
   assert.equal(result.ok, true, `自连接应允许写入：${JSON.stringify(result)}`)
   if (!result.ok) return
@@ -310,6 +315,7 @@ test('Link create：缺少 link 对象给出可照抄的请求体示例', () => 
     '缺 link',
   )
   assert.match(issue.message, /"action":"create"/)
+  assert.match(issue.message, /"linkPropertyId"/)
   assert.equal(issue.field, 'link')
 })
 
@@ -318,15 +324,16 @@ test('Link create：旧的 positions 坐标请求体显式 4xx（v6 入口已删
   expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { positions: [[6, 0, 4], [6, 0, 0]], stiffness: VALID_STIFFNESS },
+      link: { positions: [[6, 0, 4], [6, 0, 0]] },
     }),
     'legacy-v6-edit-removed',
     'v6 positions',
   )
   // 补丁里的旧 positions 同样 4xx：先建一条合法连接，再发旧的坐标补丁。
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   okResult(
-    linksRequest(service, { action: 'create', link: { kind: 'link', joints, stiffness: VALID_STIFFNESS } }),
+    linksRequest(service, { action: 'create', link: { kind: 'link', joints, linkPropertyId: propertyId } }),
   )
   const beforePatch = projectV6(store)
   expectIssue(
@@ -337,11 +344,13 @@ test('Link create：旧的 positions 坐标请求体显式 4xx（v6 入口已删
   assert.deepEqual(projectV6(store), beforePatch, '4xx 的坐标请求不得改动文档')
 })
 
-test('Link update：patch 语义（只改给出的字段），改 joint 后刚度仍有效，可撤销', () => {
+test('Link update：patch 语义（只改给出的字段），改 joint 后属性引用仍有效，可撤销', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store, '原属性')
+  const nextPropertyId = addLinearProperty(store, '新属性')
   const created = okResult(
-    linksRequest(service, { action: 'create', link: { kind: 'link', joints, stiffness: VALID_STIFFNESS } }),
+    linksRequest(service, { action: 'create', link: { kind: 'link', joints, linkPropertyId: propertyId } }),
   )
   assert.equal(created.id, 9)
 
@@ -349,7 +358,7 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
     linksRequest(service, {
       action: 'update',
       id: 9,
-      patch: { name: '改过名', stiffness: [0, 0, 2e6, 0, 0, 0] },
+      patch: { name: '改过名', linkPropertyId: nextPropertyId },
     }),
   )
   assert.equal(renamed.action, 'update')
@@ -357,7 +366,7 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
     [6, 0, 4],
     [6, 0, 0],
   ], '没给的 joints 不能动')
-  assert.deepEqual(store.memberV8(9)?.stiffness, [0, 0, 2e6, 0, 0, 0])
+  assert.equal(store.memberV8(9)?.linkPropertyId, nextPropertyId)
 
   const otherEnd = store.jointAt([0, 0, 4])
   assert.ok(otherEnd !== undefined)
@@ -368,7 +377,7 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
     [6, 0, 4],
     [0, 0, 4],
   ])
-  assert.deepEqual(store.memberV8(9)?.stiffness, [0, 0, 2e6, 0, 0, 0], '只改 joint 时刚度保留')
+  assert.equal(store.memberV8(9)?.linkPropertyId, nextPropertyId, '只改 joint 时属性引用保留')
 
   // name: null = 清除名称（显式键，而不是"留一个 undefined"）。
   okResult(linksRequest(service, { action: 'update', id: 9, patch: { name: null } }))
@@ -378,10 +387,11 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
   assert.equal(store.memberV8(9)?.name, '改过名')
 })
 
-test('Link update：未知字段 / 未知 id / 坏刚度 / 全零都拒绝且文档不变', () => {
+test('Link update：未知字段 / 未知 id / 内联 stiffness（含 null）都拒绝且文档不变', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
-  okResult(linksRequest(service, { action: 'create', link: { kind: 'link', joints, stiffness: VALID_STIFFNESS } }))
+  const propertyId = addLinearProperty(store)
+  okResult(linksRequest(service, { action: 'create', link: { kind: 'link', joints, linkPropertyId: propertyId } }))
   const before = projectV6(store)
 
   expectIssue(
@@ -394,18 +404,16 @@ test('Link update：未知字段 / 未知 id / 坏刚度 / 全零都拒绝且文
     'link-patch-empty',
     '空 patch',
   )
+  for (const stiffness of [[0, 0, NaN, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 1e6, 0, 0, 0], null]) {
+    const issue = expectIssue(
+      linksRequest(service, { action: 'update', id: 9, patch: { stiffness } }),
+      'link-stiffness-not-supported',
+      `补丁里的 stiffness=${JSON.stringify(stiffness)}`,
+    )
+    assert.equal(issue.field, 'patch.stiffness')
+  }
   expectIssue(
-    linksRequest(service, { action: 'update', id: 9, patch: { stiffness: [0, 0, NaN, 0, 0, 0] } }),
-    'link-stiffness-nonfinite',
-    'NaN 刚度',
-  )
-  expectIssue(
-    linksRequest(service, { action: 'update', id: 9, patch: { stiffness: [0, 0, 0, 0, 0, 0] } }),
-    'link-stiffness-all-zero',
-    '全零刚度',
-  )
-  expectIssue(
-    linksRequest(service, { action: 'update', id: 999, patch: { stiffness: [0, 0, 1e6, 0, 0, 0] } }),
+    linksRequest(service, { action: 'update', id: 999, patch: { name: '不存在' } }),
     'link-not-found',
     '未知 id',
   )
@@ -415,7 +423,8 @@ test('Link update：未知字段 / 未知 id / 坏刚度 / 全零都拒绝且文
 test('Link remove：删除成功可撤销；未知 id 显式失败', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
-  okResult(linksRequest(service, { action: 'create', link: { kind: 'link', joints, stiffness: VALID_STIFFNESS } }))
+  const propertyId = addLinearProperty(store)
+  okResult(linksRequest(service, { action: 'create', link: { kind: 'link', joints, linkPropertyId: propertyId } }))
   const removed = okResult(linksRequest(service, { action: 'remove', id: 9 }))
   assert.equal(removed.action, 'remove')
   assert.equal(removed.id, 9)
@@ -461,10 +470,11 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
     },
   }
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const issues = failedIssues(
     linksRequest(brokenService, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS },
+      link: { kind: 'link', joints, linkPropertyId: propertyId },
     }),
   )
   assert.ok(codesOf(issues).includes('document-invalid'), `实际码：${codesOf(issues).join(', ')}`)
@@ -474,6 +484,7 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   const document = baseDocument()
   const store = openStore(document)
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const before = projectV6(store)
   const solvingService: StructEditService = {
     document: () => store.documentV8(),
@@ -485,7 +496,7 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   const issues = failedIssues(
     linksRequest(solvingService, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS },
+      link: { kind: 'link', joints, linkPropertyId: propertyId },
     }),
   )
   assert.equal(issues[0]?.code, 'create-link-failed')
@@ -495,16 +506,7 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
 
 /* ─────────────────────── v10：Link 属性引用 / 局部轴 / 落地 ─────────────────────── */
 
-function addLinearProperty(store: StructModelStore, name = '隔震垫'): string {
-  return store.addLinkProperty({
-    id: '',
-    name,
-    type: 'linear',
-    directions: { U2: { effectiveStiffness: 1e6 } },
-  })
-}
-
-test('Link v10 create：只给 linkPropertyId（无 stiffness）、beta / linkAxes 写入并可撤销', () => {
+test('Link v10 create：只给 linkPropertyId、beta / linkAxes 写入并可撤销', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
   const propertyId = addLinearProperty(store)
@@ -525,10 +527,15 @@ test('Link v10 create：只给 linkPropertyId（无 stiffness）、beta / linkAx
   const member = store.memberV8(id)
   assert.equal(member?.kind, 'link')
   assert.equal(member?.linkPropertyId, propertyId)
-  assert.equal(member?.stiffness, undefined, '没有给 stiffness 时不应凭空写入')
+  assert.equal(
+    Object.hasOwn(member ?? {}, 'stiffness'),
+    false,
+    'v10 Link 不应再有成员级 stiffness',
+  )
   assert.equal(member?.beta, 0.25)
   assert.deepEqual(member?.linkAxes, { x: [1, 0, 0], y: [0, 1, 0] })
   assert.equal(result.member?.linkPropertyId, propertyId)
+  assert.equal(Object.hasOwn(result.member ?? {}, 'stiffness'), false)
   assert.equal(result.member?.beta, 0.25)
   assert.deepEqual(result.member?.linkAxes, { x: [1, 0, 0], y: [0, 1, 0] })
 
@@ -536,34 +543,38 @@ test('Link v10 create：只给 linkPropertyId（无 stiffness）、beta / linkAx
   assert.equal(store.memberV8(id), undefined)
 })
 
-test('Link v10 create：linkPropertyId 与 stiffness 并存 → 写入两者并带校验 warning', () => {
+test('Link v10 create：linkPropertyId 与 stiffness 并存也整条拒绝，不写 warning 兼容路径', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
   const propertyId = addLinearProperty(store)
-  const result = okResult(
+  const before = projectV6(store)
+  const issue = expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints, linkPropertyId: propertyId, stiffness: VALID_STIFFNESS },
+      link: {
+        kind: 'link',
+        joints,
+        linkPropertyId: propertyId,
+        stiffness: [0, 0, 2e6, 0, 0, 0],
+      },
     }),
+    'link-stiffness-not-supported',
+    '属性引用与内联刚度并存',
   )
-  const member = store.memberV8(resultId(result))
-  assert.equal(member?.linkPropertyId, propertyId)
-  assert.deepEqual(member?.stiffness, VALID_STIFFNESS)
-  const warning = result.issues.find(
-    (issue) => issue.code === 'member-link-property-stiffness-ignored',
-  )
-  assert.ok(warning, `成功响应应带并存 warning：${result.issues.map((issue) => issue.code).join('、')}`)
-  assert.equal(warning.severity, 'warning')
+  assert.equal(issue.field, 'link.stiffness')
+  assert.equal(issue.severity, 'error')
+  assert.deepEqual(projectV6(store), before, '拒绝时文档不变（没有遗留的 Link 或 warning 路径）')
 })
 
 test('Link v10：1-joint 落地 Link 需要 linkGround=true；2-joint 不允许 linkGround=true', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
 
   const ground = okResult(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints: [joints[0]], stiffness: VALID_STIFFNESS, linkGround: true },
+      link: { kind: 'link', joints: [joints[0]], linkPropertyId: propertyId, linkGround: true },
     }),
   )
   const groundId = resultId(ground)
@@ -574,7 +585,7 @@ test('Link v10：1-joint 落地 Link 需要 linkGround=true；2-joint 不允许 
   const notApplicable = expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, linkGround: true },
+      link: { kind: 'link', joints, linkPropertyId: propertyId, linkGround: true },
     }),
     'link-ground-not-applicable',
     '2-joint 落地',
@@ -584,7 +595,7 @@ test('Link v10：1-joint 落地 Link 需要 linkGround=true；2-joint 不允许 
   const invalidGround = expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints: [joints[0]], stiffness: VALID_STIFFNESS, linkGround: 'yes' },
+      link: { kind: 'link', joints: [joints[0]], linkPropertyId: propertyId, linkGround: 'yes' },
     }),
     'link-ground-invalid',
     'linkGround 非布尔',
@@ -604,14 +615,15 @@ test('Link v10：1-joint 落地 Link 需要 linkGround=true；2-joint 不允许 
   assert.equal(cleared.field, 'patch.linkGround')
 })
 
-test('Link v10 update：新字段补丁 + null 清除 + 只给 linkPropertyId 时清 stiffness 仍合法', () => {
+test('Link v10 update：新字段补丁 + null 清除 + linkPropertyId 不可清除', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
-  const propertyId = addLinearProperty(store)
+  const propertyId = addLinearProperty(store, '原属性')
+  const nextPropertyId = addLinearProperty(store, '新属性')
   const created = okResult(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, beta: 0.1 },
+      link: { kind: 'link', joints, linkPropertyId: propertyId, beta: 0.1 },
     }),
   )
 
@@ -620,16 +632,15 @@ test('Link v10 update：新字段补丁 + null 清除 + 只给 linkPropertyId �
       action: 'update',
       id: created.id,
       patch: {
-        linkPropertyId: propertyId,
+        linkPropertyId: nextPropertyId,
         beta: 0.3,
         linkAxes: { x: [0, 0, 1], y: [0, 1, 0] },
-        stiffness: null,
       },
     }),
   )
   let member = store.memberV8(resultId(updated))
-  assert.equal(member?.linkPropertyId, propertyId)
-  assert.equal(member?.stiffness, undefined)
+  assert.equal(member?.linkPropertyId, nextPropertyId)
+  assert.equal(Object.hasOwn(member ?? {}, 'stiffness'), false)
   assert.equal(member?.beta, 0.3)
   assert.deepEqual(member?.linkAxes, { x: [0, 0, 1], y: [0, 1, 0] })
 
@@ -650,7 +661,7 @@ test('Link v10 update：新字段补丁 + null 清除 + 只给 linkPropertyId �
       id: created.id,
       patch: { linkPropertyId: null },
     }),
-    'link-stiffness-required',
+    'link-property-required',
     '清掉唯一的 linkPropertyId',
   )
   assert.equal(required.field, 'patch.linkPropertyId')
@@ -662,6 +673,7 @@ test('Link v10 update：新字段补丁 + null 清除 + 只给 linkPropertyId �
 test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请求层拒绝且不写文档', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
   const before = projectV6(store)
 
   const unknownProperty = expectIssue(
@@ -679,10 +691,11 @@ test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请
       action: 'create',
       link: { kind: 'link', joints },
     }),
-    'link-stiffness-required',
-    '既无属性也无刚度',
+    'link-property-required',
+    '没有 linkPropertyId',
   )
   assert.equal(missingDefinition.severity, 'error')
+  assert.equal(missingDefinition.field, 'link.linkPropertyId')
 
   const parallel = expectIssue(
     linksRequest(service, {
@@ -690,7 +703,7 @@ test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请
       link: {
         kind: 'link',
         joints,
-        stiffness: VALID_STIFFNESS,
+        linkPropertyId: propertyId,
         linkAxes: { x: [1, 0, 0], y: [2, 0, 0] },
       },
     }),
@@ -705,7 +718,7 @@ test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请
       link: {
         kind: 'link',
         joints,
-        stiffness: VALID_STIFFNESS,
+        linkPropertyId: propertyId,
         linkAxes: { x: [0, 0, 0], y: [0, 1, 0] },
       },
     }),
@@ -717,7 +730,7 @@ test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请
   const badBeta = expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, beta: Number.NaN },
+      link: { kind: 'link', joints, linkPropertyId: propertyId, beta: Number.NaN },
     }),
     'link-beta-invalid',
     'NaN beta',
@@ -737,7 +750,7 @@ test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请
   const badKind = expectIssue(
     linksRequest(service, {
       action: 'create',
-      link: { kind: 'frame', joints, stiffness: VALID_STIFFNESS },
+      link: { kind: 'frame', joints, linkPropertyId: propertyId },
     }),
     'link-kind-invalid',
     'kind 非 link',

@@ -23,7 +23,7 @@
 | 支座：沉降 | ✅ | `Support.settlement` → `setConstraint`；两跨梁中支座沉降反力 `−6EIδ/L³` 误差 `1.6e-16`；时程分析下显式拒绝 |
 | 单元端部释放 | ✅（IR）/ ❌（文档层） | `addFrame3D(..., release_i, release_j)` | IR 每端 6 个独立分量（`ux/uy/uz/rx/ry/rz`，共 12），线性静力 / 模态 / 瞬态支持；禁止两端同名平动/扭转（机构），两端弯曲允许；非线性 / 阶段 / 弧长 / P-Δ 对混合释放 fail-closed。释放端力恒 0，端位移走 `elementEndDisplacements`。**文档层 `StructMember.releases` 与 UI 未落（T4）** |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
-| 线性 Link（零长度 6 自由度弹簧） | ✅ | `DocumentLink`（`positions` + `stiffness.k1..k6`）→ 派生 `link` 单元 → `addLink(id,n1,n2,k1..k6)`；全局坐标对角刚度，`k=0` = 该分量不连接 | 同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点，需把两端坐标错开 ~1 mm）；Gap/Hook 等非线性 Link 另行 |
+| Link（线性 / 非线性连接） | ✅ | v10：顶层 `linkProperties`（`LinkPropertyDef`，12 种类型）+ 构件 `linkPropertyId` → 派生 Link 单元；线性方向 `effectiveStiffness = 0` 表示该分量不连接；局部轴 / 耦合 / 质量 / P-Delta 见 [ADR-0100](adr/0100-link-properties-local-axes-and-s2k-contract.md) | 当前 v10 必须引用 Link 属性，不再有成员级六刚度 `stiffness` 简写；历史 v9 / 早期 v10 内联数据只在迁移入口转换。零长 Link 用两个不同 joint id、同坐标表达，不再按坐标合并 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现；非阶段模型派生/状态会发出 `rigid-diaphragm-unimplemented` warning（不静默），存在施工阶段且为 true 时校验报错 | |
 | 变截面构件 | ✅ | 派生细分（`taper` 桩号 + `taperSegments`）：同形状插值尺寸后按形状公式算特性；跨形状插值特性并 warning；16 段误差 0.16% |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
@@ -153,7 +153,7 @@
    - 端力 24 个全局分量，与线性壳在同一位移下相对差 4e-12；
    - 边界：**自重仍不支持**（非线性/弧长入口无重力项）、**温度不支持**（共旋壳
      NOT_IMPLEMENTED，三层显式拒绝）、梁柱 udl 仍不支持（壳的面荷载已支持）。
-5. ~~**Link 文档字段**~~ ✅ 已完成（`DocumentLink` → `link` 单元 → `addLink`）
+5. ~~**Link 文档字段**~~ ✅ 已完成（v10：`linkProperties` + `linkPropertyId` → 派生 Link 单元；更早的 `DocumentLink` 已并入 `members[kind:'link']`）
 6. ~~**导荷非均布**~~ ✅ 完成 —— 双向板（`b/a < 2`）的面荷载不再折成等效均布：
    - 在 45° 屈服线折点处把周边梁细分为 2–3 段（长边折点 `a/2`、`b−a/2`；短边跨中），
      两侧虚面加载同一根梁时折点取并集，单构件 > 8 段显式失败；

@@ -15,6 +15,7 @@
  */
 
 import { buildToolNameMap } from './agent.js'
+import { t } from './i18n.js'
 
 /** 三个角色（与服务端同一份裁决）。 */
 export const PLAN_ROLES = ['planner', 'modeler', 'reviewer']
@@ -174,7 +175,7 @@ export function normalizePlan(input, catalog = []) {
     const writes = task.writes === true
     tasks.push({
       id: textOf(task.id) ?? `T${index + 1}`,
-      title: textOf(task.title) ?? `任务 ${index + 1}`,
+      title: textOf(task.title) ?? t('ai.plan.default-task-title', { index: index + 1 }),
       objective: textOf(task.objective) ?? '',
       dependsOn: stringList(task.dependsOn),
       assignee,
@@ -248,10 +249,10 @@ export function validateClientPlan(plan, catalog = []) {
   const issues = []
   const push = (code, field, message) => issues.push({ code, field, message })
   if (textOf(plan?.goal) === undefined) {
-    push('plan-goal-missing', 'goal', '计划缺少目标（goal）：用一句话说清这次要做什么。')
+    push('plan-goal-missing', 'goal', t('ai.plan.validation.goal-missing'))
   }
   if (!Array.isArray(plan?.tasks) || plan.tasks.length === 0) {
-    push('plan-tasks-empty', 'tasks', '计划至少要有一条任务。')
+    push('plan-tasks-empty', 'tasks', t('ai.plan.validation.tasks-empty'))
   }
   const impacts = new Map()
   for (const tool of Array.isArray(catalog) ? catalog : []) {
@@ -262,15 +263,38 @@ export function validateClientPlan(plan, catalog = []) {
   const seen = new Set()
   for (const [index, task] of (plan?.tasks ?? []).entries()) {
     const field = `tasks[${index}]`
-    if (typeof task.id !== 'string' || task.id === '') push('task-id-missing', `${field}.id`, '任务缺少 id。')
-    else if (seen.has(task.id)) push('task-id-duplicate', `${field}.id`, `任务 id ${task.id} 重复。`)
+    if (typeof task.id !== 'string' || task.id === '') {
+      push('task-id-missing', `${field}.id`, t('ai.plan.validation.task-id-missing'))
+    } else if (seen.has(task.id)) {
+      push(
+        'task-id-duplicate',
+        `${field}.id`,
+        t('ai.plan.validation.task-id-duplicate', { id: task.id }),
+      )
+    }
     else seen.add(task.id)
-    if (task.title === '') push('task-title-missing', `${field}.title`, '任务缺少标题。')
-    if (task.objective === '') push('task-objective-missing', `${field}.objective`, '任务缺少目标（objective）。')
+    if (task.title === '') {
+      push('task-title-missing', `${field}.title`, t('ai.plan.validation.task-title-missing'))
+    }
+    if (task.objective === '') {
+      push(
+        'task-objective-missing',
+        `${field}.objective`,
+        t('ai.plan.validation.task-objective-missing'),
+      )
+    }
     if (!PLAN_ROLES.includes(task.assignee)) {
-      push('task-assignee-invalid', `${field}.assignee`, 'assignee 只能是 planner / modeler / reviewer。')
+      push(
+        'task-assignee-invalid',
+        `${field}.assignee`,
+        t('ai.plan.validation.task-assignee-invalid'),
+      )
     } else if (task.assignee !== 'modeler' && task.writes === true) {
-      push('task-readonly-role-writes', `${field}.writes`, `${task.assignee} 是只读角色，不能有写任务。`)
+      push(
+        'task-readonly-role-writes',
+        `${field}.writes`,
+        t('ai.plan.validation.task-readonly-role', { role: task.assignee }),
+      )
     }
     if (task.assignee === 'planner') {
       // 执行器给 planner 的系统提示是"产出计划 JSON"，拿它去跑一条普通任务
@@ -279,11 +303,15 @@ export function validateClientPlan(plan, catalog = []) {
       push(
         'task-planner-not-executable',
         `${field}.assignee`,
-        'planner 只产出计划、不执行任务：把这条改派给 modeler（独立复核由 reviewer 在计划完成后自动执行，不需要单列）。',
+        t('ai.plan.validation.task-planner-not-executable'),
       )
     }
     if (task.writes === true && (!Array.isArray(task.acceptance) || task.acceptance.length === 0)) {
-      push('task-write-needs-acceptance', `${field}.acceptance`, '写任务必须有验收标准（acceptance）。')
+      push(
+        'task-write-needs-acceptance',
+        `${field}.acceptance`,
+        t('ai.plan.validation.task-write-acceptance'),
+      )
     }
     for (const tool of task.tools) {
       // 校验同样接受模型侧下划线名：真实 provider 的计划里这是常态，
@@ -291,9 +319,21 @@ export function validateClientPlan(plan, catalog = []) {
       const realName = canonicalToolName(tool, catalog)
       const impact = impacts.get(realName)
       if (catalog.length > 0 && impact === undefined) {
-        push('task-tool-unknown', `${field}.tools`, `计划引用了不存在的工具 ${tool}。`)
+        push(
+          'task-tool-unknown',
+          `${field}.tools`,
+          t('ai.plan.validation.task-tool-unknown', { tool }),
+        )
       } else if ((task.assignee === 'planner' || task.assignee === 'reviewer') && impact !== undefined && impact !== 'read') {
-        push('task-role-tool-not-readonly', `${field}.tools`, `${task.assignee} 只能使用只读工具，${tool} 是 ${impact}。`)
+        push(
+          'task-role-tool-not-readonly',
+          `${field}.tools`,
+          t('ai.plan.validation.task-role-tool', {
+            role: task.assignee,
+            tool,
+            impact,
+          }),
+        )
       }
     }
   }
@@ -301,15 +341,32 @@ export function validateClientPlan(plan, catalog = []) {
   const known = new Set(tasks.map((task) => task.id))
   for (const [index, task] of tasks.entries()) {
     for (const dependency of task.dependsOn) {
-      if (dependency === task.id) push('task-dep-self', `tasks[${index}].dependsOn`, `任务 ${task.id} 依赖自己。`)
+      if (dependency === task.id) {
+        push(
+          'task-dep-self',
+          `tasks[${index}].dependsOn`,
+          t('ai.plan.validation.task-dep-self', { taskId: task.id }),
+        )
+      }
       else if (!known.has(dependency)) {
-        push('task-dep-missing', `tasks[${index}].dependsOn`, `任务 ${task.id} 依赖的 ${dependency} 不存在。`)
+        push(
+          'task-dep-missing',
+          `tasks[${index}].dependsOn`,
+          t('ai.plan.validation.task-dep-missing', {
+            taskId: task.id,
+            dependency,
+          }),
+        )
       }
     }
   }
   const cycle = findDependencyCycle(tasks)
   if (cycle !== null) {
-    push('task-dep-cycle', 'tasks', `任务依赖成环：${cycle.join(' → ')}。`)
+    push(
+      'task-dep-cycle',
+      'tasks',
+      t('ai.plan.validation.task-dep-cycle', { cycle: cycle.join(' → ') }),
+    )
   }
   return { ok: issues.length === 0, issues }
 }
@@ -326,8 +383,7 @@ export function parsePlanFromText(text, catalog = []) {
   if (object === null) {
     return {
       ok: false,
-      error:
-        '模型回复里没有找到计划 JSON。计划必须是一个对象（goal / assumptions / risks / tasks / budget），可以放在 markdown 的 json 代码围栏里；请重新生成，或在回复里补一个合法 JSON。',
+      error: t('ai.plan.parse.no-json'),
     }
   }
   // 模型有时会输出**别的** JSON（比如复核 verdict）。这不是"计划缺字段"，
@@ -336,7 +392,9 @@ export function parsePlanFromText(text, catalog = []) {
     const keys = Object.keys(object).slice(0, 6)
     return {
       ok: false,
-      error: `模型回复里的 JSON 不是计划对象（没有 goal / tasks；顶层字段：${keys.join('、') || '空'}）。请让它按计划 JSON 契约重新输出。`,
+      error: t('ai.plan.parse.not-plan', {
+        keys: keys.join(t('ai.list.separator')) || t('ai.plan.parse.empty-keys'),
+      }),
     }
   }
   const plan = normalizePlan(object, catalog)

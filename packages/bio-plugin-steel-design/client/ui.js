@@ -10,6 +10,7 @@
  * 圆角、阴影全部走变量；不写死色值/魔法字号。
  */
 
+import { t } from './i18n.js'
 import { FORM_STYLES } from './form-kit.js'
 
 const STYLE_ID = 'bio-steel-design.styles'
@@ -340,7 +341,7 @@ export function openDialog(api, options) {
 
   const doc = document
   const titleId = `bio-steel-dialog-title-${Date.now()}`
-  const closeButton = el('button', { class: 'bio-steel-close', type: 'button', 'aria-label': '关闭', text: '×' })
+  const closeButton = el('button', { class: 'bio-steel-close', type: 'button', 'aria-label': t('steel.ui.close'), text: '×' })
   const body = el('div', { class: 'bio-steel-body' })
   const footer = el('div', { class: 'bio-steel-foot' })
   const sizeClass = ['compact', 'standard', 'wide', 'xwide'].includes(size) ? `is-${size}` : 'is-standard'

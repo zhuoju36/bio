@@ -35,11 +35,11 @@
  */
 
 import {
-  COMMANDLINE_REPEAT_EMPTY_HINT,
+  commandLineRepeatEmptyHint,
   createRepeatState,
 } from './geo-commandline.js'
 import {
-  COMMAND_DOCK_DEFAULT_OPTIONS,
+  commandDockDefaultOptions,
   COMMAND_DOCK_MESSAGE_LIMIT,
   COMMAND_DOCK_MIN_BUSY_MS,
   commandBadgeState,
@@ -210,7 +210,7 @@ export function createCad3dCommandProvider(options = {}) {
     if (customPrompt !== null && Array.isArray(customPrompt.options)) {
       return customPrompt.options
     }
-    return COMMAND_DOCK_DEFAULT_OPTIONS
+    return commandDockDefaultOptions()
   }
 
   function inputValue() {
@@ -372,9 +372,9 @@ export function createCad3dCommandProvider(options = {}) {
     if (value === '') {
       const last = repeat.resolve('')
       if (last === null) {
-        pushMessage('hint', COMMANDLINE_REPEAT_EMPTY_HINT)
+        pushMessage('hint', commandLineRepeatEmptyHint())
         renderPrompt()
-        return { ok: false, output: COMMANDLINE_REPEAT_EMPTY_HINT, executed: false }
+        return { ok: false, output: commandLineRepeatEmptyHint(), executed: false }
       }
       echo(last)
       return runAndFinish(last)
@@ -789,11 +789,11 @@ export function createCad3dCommandProvider(options = {}) {
     repeatLastCommand() {
       const last = repeat.last()
       if (last === null || last === '') {
-        pushMessage('hint', COMMANDLINE_REPEAT_EMPTY_HINT)
+        pushMessage('hint', commandLineRepeatEmptyHint())
         renderPrompt()
         return {
           ok: false,
-          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          output: commandLineRepeatEmptyHint(),
           close: false,
           executed: false,
         }

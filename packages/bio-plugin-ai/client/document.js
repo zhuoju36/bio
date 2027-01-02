@@ -19,6 +19,8 @@
  * “本轮未修改文档”，绝不编造数量。
  */
 
+import { t } from './i18n.js'
+
 /** 对象类型 → 中文标签（与界面/提示词同一套用词；未知类型保留英文 kind）。 */
 export const KIND_LABELS = Object.freeze({
   point: '点',
@@ -55,7 +57,9 @@ export const KIND_LABELS = Object.freeze({
 /** 未知种类的兜底标签：`kind=foo` 仍然可读。 */
 function labelOfKind(kind) {
   const text = typeof kind === 'string' ? kind : ''
-  return KIND_LABELS[text] ?? (text === '' ? '未知对象' : text)
+  if (text === '') return t('ai.document.unknown-kind')
+  if (Object.hasOwn(KIND_LABELS, text)) return t(`ai.document.kind.${text}`)
+  return text
 }
 
 /** 是否是普通对象。 */
@@ -297,7 +301,9 @@ function orderedParts(map) {
 
 /** `点 2、直线 1` */
 function joinParts(parts) {
-  return parts.map((part) => `${part.label} ${part.count}`).join('、')
+  return parts
+    .map((part) => `${part.label} ${part.count}`)
+    .join(t('ai.list.separator'))
 }
 
 /**
@@ -309,17 +315,23 @@ function joinParts(parts) {
  * @returns {string}
  */
 export function formatDiffSummary(diff) {
-  if (diff === null) return '本轮未修改文档。'
+  if (diff === null) return t('ai.document.diff.none')
   const sections = []
   const created = orderedParts(diff.created)
   const modified = orderedParts(diff.modified)
   const deleted = orderedParts(diff.deleted)
-  if (created.length > 0) sections.push(`已创建：${joinParts(created)}`)
-  if (modified.length > 0) sections.push(`已修改：${joinParts(modified)}`)
-  if (deleted.length > 0) sections.push(`已删除：${joinParts(deleted)}`)
-  if (sections.length === 0) return '本轮未修改文档。'
-  const undo = diff.canUndo ? '；可用 undo 撤销。' : '。'
-  return `${sections.join('；')}${undo}`
+  if (created.length > 0) {
+    sections.push(t('ai.document.diff.created', { items: joinParts(created) }))
+  }
+  if (modified.length > 0) {
+    sections.push(t('ai.document.diff.modified', { items: joinParts(modified) }))
+  }
+  if (deleted.length > 0) {
+    sections.push(t('ai.document.diff.deleted', { items: joinParts(deleted) }))
+  }
+  if (sections.length === 0) return t('ai.document.diff.none')
+  const undo = diff.canUndo ? t('ai.document.diff.undo') : t('ai.document.diff.no-undo')
+  return `${sections.join(t('ai.list.semicolon'))}${undo}`
 }
 
 /**
@@ -338,9 +350,10 @@ export function formatDocumentBrief(snapshot) {
     counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1)
   }
   const parts = orderedParts(counts)
-  const details = parts.length === 0 ? '' : `（${joinParts(parts)}）`
+  const details =
+    parts.length === 0 ? '' : t('ai.document.brief-details', { items: joinParts(parts) })
   const layers = snapshot.layers.size
-  return `对象 ${snapshot.count}${details} · 图层 ${layers}`
+  return t('ai.document.brief', { count: snapshot.count, details, layers })
 }
 
 /**
@@ -416,7 +429,7 @@ export async function undoDocumentSteps(options = {}) {
     return {
       ok: false,
       code: 'nothing-to-undo',
-      message: '上一轮没有可撤销的修改。',
+      message: t('ai.document.undo.nothing'),
       undoneSteps: 0,
       beforeDepth: null,
       afterDepth: null,
@@ -440,7 +453,7 @@ export async function undoDocumentSteps(options = {}) {
     return {
       ok: false,
       code: 'depth-changed',
-      message: '本轮之后文档历史已发生变化，请使用 Ctrl+Z 手动撤销。',
+      message: t('ai.document.undo.depth-changed'),
       undoneSteps: 0,
       beforeDepth: currentDepth,
       afterDepth: currentDepth,
@@ -452,7 +465,7 @@ export async function undoDocumentSteps(options = {}) {
     return {
       ok: false,
       code: 'no-undo-executor',
-      message: '当前文档未暴露 undo 入口，请按 Ctrl+Z 手动撤销。',
+      message: t('ai.document.undo.no-executor'),
       undoneSteps: 0,
       beforeDepth: currentDepth,
       afterDepth: currentDepth,
@@ -482,7 +495,7 @@ export async function undoDocumentSteps(options = {}) {
             ? reply.error.message
             : typeof reply.message === 'string'
               ? reply.message
-              : '撤销失败'
+              : t('ai.document.undo.failed')
       return {
         ok: false,
         code: 'undo-failed',
@@ -500,7 +513,10 @@ export async function undoDocumentSteps(options = {}) {
     return {
       ok: false,
       code: 'depth-mismatch',
-      message: `预期回退到历史深度 ${expectedBeforeDepth}，实际为 ${afterDepth}；请检查文档状态。`,
+      message: t('ai.document.undo.depth-mismatch', {
+        expected: expectedBeforeDepth,
+        actual: afterDepth,
+      }),
       undoneSteps,
       beforeDepth: currentDepth,
       afterDepth,

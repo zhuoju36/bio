@@ -26,9 +26,9 @@ import type {
   FrameSection,
   GroupV7,
   Joint,
+  LinkPropertyDef,
   Point3,
   ProjectDocumentV8,
-  SixDof,
   StructMaterial,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
@@ -47,6 +47,13 @@ const C30: StructMaterial = {
   name: 'C30',
   kind: 'concrete',
   elastic: { E: 3e7, nu: 0.2, density: 25 },
+}
+
+const LINK_PROPERTY: LinkPropertyDef = {
+  id: 'linkprop-1',
+  name: 'L1 线性连接',
+  type: 'linear',
+  directions: { U1: { effectiveStiffness: 1e6 }, R3: { effectiveStiffness: 1e6 } },
 }
 
 const FRAME_SECTION: FrameSection = {
@@ -181,14 +188,14 @@ function fixtureDocument(): ProjectDocumentV8 {
       kind: 'link',
       name: 'L1',
       joints: [2, 3],
-      stiffness: [0, 0, 0, 0, 0, 1e6] as SixDof,
+      linkPropertyId: LINK_PROPERTY.id,
     },
     {
       id: 8,
       kind: 'link',
       name: 'L2',
       joints: [22, 23],
-      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+      linkPropertyId: LINK_PROPERTY.id,
     },
   ]
   return {
@@ -208,6 +215,7 @@ function fixtureDocument(): ProjectDocumentV8 {
     solidSections: [],
     cableSections: [],
     materials: [C30],
+    linkProperties: [LINK_PROPERTY],
     groups: GROUPS,
     patterns: [],
     loadCases: [],
@@ -467,7 +475,7 @@ test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', ()
       { id: 22, kind: 'surface', joints: [6, 7, 8, 9, 1], sectionId: 'sec-11' },
       { id: 23, kind: 'solid', joints: [10, 11, 12, 13, 14] },
       { id: 24, kind: 'beam' as DocumentMemberV8['kind'], joints: [1, 2] },
-      { id: 31, kind: 'link', joints: [1], stiffness: [1, 0, 0, 0, 0, 0] as SixDof },
+      { id: 31, kind: 'link', joints: [1], linkPropertyId: LINK_PROPERTY.id },
     ],
   }
   const result = documentToDraftJson(broken, ALL_OPTIONS)

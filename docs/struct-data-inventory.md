@@ -38,7 +38,7 @@
 | ⑤ | 分析设置 | 文档（配置） | 人 + 特化 | ✅ | ❌ |
 | ⑥ | 分析结果 | **结果层** | 求解器 | ❌ | 🔶 |
 | ⑦ | 验算与配筋 | **结果层** | 验算 / 配筋插件 | ⚠️ 见 §5 | ❌ |
-| ⑧ | 交付（计算书/图纸/材料表） | **交付层** | 由前几层生成 | ❌ | 🔶 材料表已实现（只读派生体积/质量）；计算书/图纸/修改记录未实现 |
+| ⑧ | 交付（计算书/图纸/工程量） | **交付层** | 由前几层生成 | ❌ | 🔶 工程量统计已实现（只读派生内外表面积/体积/重量/质量）；计算书/图纸/修改记录未实现 |
 | ⑨ | 元数据（约定/假设/溯源/审计） | 全层 | 系统 | ❌ | 🔶 |
 
 ---
@@ -93,7 +93,7 @@
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 支座局部坐标轴 | `Support.axes: { x, y, z }`（`Vec3 = [number, number, number]`） | 三行 = 局部 x/y/z 轴在**全局**中的方向余弦（右手单位正交基，三行单位 / 两两正交 / det = +1）；给出后该支座的 `fixed` 掩码、`springs`、`settlement` 分量改按**局部系**解释（位序仍是 `[uX,uY,uZ,rX,rY,rZ]`），`settlement` 正方向改为沿局部轴正方向；缺省 = 全局轴（[ADR-0027](adr/0027-node-local-axes.md)） | ✅ 文档字段 + 校验 `support-axes-invalid/-not-unit/-not-orthogonal/-left-handed`（容差 1e-9，与内核同口径）+ 派生原样透传 `Restraint.axes` + store CRUD（设置/替换/清除）+ `inputHash` 覆盖；内核装配与其余分析路径的 fail-closed 由内核分支实现 |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `members[kind:'link']` 可表达两个 joint 之间的弹簧（含两个同坐标 joint 的零长度连接，v7 不再按坐标合并节点）；但质量源按面荷载角点反查 joint 时坐标重合会显式失败 `v7-derivation-coincident-joints`，需错开或在节点属性 `mass` 上直接给附加质量 |
-| 线性连接（Link） | `DocumentMemberV7(kind:'link'): { id, name?, joints: [i,j], stiffness: SixDof, groupIds?: number[] }`（v6 的顶层 `links[]` 已并入 `members`） | 两结点 **joint id**；全局坐标对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad）；`groupIds` 与构件同构（P7.4） | ✅ 派生 `link` 单元 → 内核 `addLink`；视口绘制连接线并按组着色 / 高亮 |
+| 连接（Link，v10） | `DocumentMemberV8(kind:'link'): { id, name?, joints: [i,j] 或 [i], linkPropertyId, beta?, linkAxes?, linkGround?, groupIds?: number[] }`；属性定义在顶层 `linkProperties`（v6 的顶层 `links[]` 已并入 `members`） | 两结点 **joint id**（或 1 个 joint + `linkGround:true`）；当前 v10 每个 Link 都必须引用非空且存在的 `linkPropertyId`，不能使用成员级 `stiffness`。线性 / 非线性、耦合、质量、局部轴由 `LinkPropertyDef` 表达（ADR-0100）；`groupIds` 与构件同构（P7.4） | ✅ 派生 Link 单元 → 内核 `addLink` / `addLinkEx` / `addNonlinearLink`；视口绘制连接线并按组着色 / 高亮。历史 v9 / 早期 v10 内联六刚度只经迁移入口转换为属性；v6 只读投影可能仍写 `stiffness`，仅是历史视图 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
 
 ### ④ 荷载与组合
@@ -178,8 +178,7 @@
 |---|---|---|
 | 计算书 | 章节 + 公式 + 数值 + 图表 + 结论 + 溯源 | ➖ |
 | 图纸 | 平面/剖面/详图/节点图/加工图 | ➖ |
-| 材料表 | 构件清单、型号、数量、重量 | ✅ 默认内置插件 `@building-in-one/bio-plugin-struct-material-takeoff`（ADR-0086）：只读派生 `frame` / `surface` / `solid` / `cable` 的体积（m³）与质量（t，`elastic.density` kN/m³ ÷ 9.80665），按材料汇总 / 按构件×材料 part 明细，`skipped` 记录缺截面/材料/重度/非法几何；`link` 与钢筋配料、模板、连接件、造价不纳入首版。Ribbon「构件设计 → 材料统计…」、`/api/struct/material-takeoff`、CSV 与三类 AI 工具共用同一服务；不写回文档 |
-| 工程量 | 按编组的构件内外表面积、体积、重量、质量 | ✅ 默认内置插件 `@building-in-one/bio-plugin-struct-quantity-takeoff`（ADR-0105）：复用材料统计的体积/质量/未统计派生，按单个组统计 `frame` / `surface` / `solid` / `cable` 的内外表面积（m²）、体积（m³）、重量（kN）与质量（t）；组合截面的表面积显式不可用（`quantity-surface-unavailable`）。独立 Ribbon「工程量 → 工程量统计…」、`/api/struct/quantity-takeoff`、CSV 与三类 AI 工具共用同一服务；不写回文档 |
+| 工程量 | 按编组的构件内外表面积、体积、重量、质量 | ✅ 默认内置插件 `@building-in-one/bio-plugin-struct-quantity-takeoff`（ADR-0105）：内置材料派生核心（原 ADR-0086 能力已并入）按截面 part 计算体积/质量，再按单个组统计 `frame` / `surface` / `solid` / `cable` 的内外表面积（m²）、体积（m³）、重量（kN）与质量（t）；组合截面的表面积显式不可用（`quantity-surface-unavailable`）。独立 Ribbon「工程量 → 工程量统计…」、`/api/struct/quantity-takeoff`、CSV 与三类 AI 工具共用同一服务；不写回文档 |
 | 修改记录 | 谁改了什么、为什么 | ➖ |
 
 **这类数据全部由前几层生成，不单独维护。** 允许手写计算书，它立刻会和模型脱节。
@@ -284,7 +283,7 @@ interface DerivedValue<T> {
                                      ⑦ 验算 / 配筋（含人工覆盖）
                                               │
                                               ▼
-                                     ⑧ 计算书 / 图纸 / 材料表
+                                     ⑧ 计算书 / 图纸 / 工程量
 ```
 
 **阶段化（ADR-0022）不改变上面这条链**，只在「派生」与「结果」各多一层维度：

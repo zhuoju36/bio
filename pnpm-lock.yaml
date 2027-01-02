@@ -192,9 +192,6 @@ importers:
       '@building-in-one/bio-plugin-struct-drawings':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-drawings
-      '@building-in-one/bio-plugin-struct-material-takeoff':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-struct-material-takeoff
       '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-multistory
@@ -476,6 +473,9 @@ importers:
 
   packages/bio-plugin-aluminum-design:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -487,6 +487,10 @@ importers:
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
   packages/bio-plugin-arch-mass:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
     devDependencies:
       three:
         specifier: ^0.187.0
@@ -497,6 +501,9 @@ importers:
       '@building-in-one/bio-bim-view':
         specifier: workspace:*
         version: link:../bio-bim-view
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -534,6 +541,9 @@ importers:
 
   packages/bio-plugin-cad3d:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-viewport':
         specifier: workspace:*
         version: link:../bio-viewport
@@ -543,12 +553,18 @@ importers:
 
   packages/bio-plugin-command:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
   packages/bio-plugin-concrete-design:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -605,7 +621,11 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
-  packages/bio-plugin-metrics: {}
+  packages/bio-plugin-metrics:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
 
   packages/bio-plugin-norm-cn:
     dependencies:
@@ -639,6 +659,10 @@ importers:
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
   packages/bio-plugin-site:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
     devDependencies:
       three:
         specifier: ^0.187.0
@@ -655,6 +679,9 @@ importers:
 
   packages/bio-plugin-steel-design:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -701,24 +728,6 @@ importers:
         specifier: workspace:*
         version: link:../bio-i18n
 
-  packages/bio-plugin-struct-material-takeoff:
-    dependencies:
-      '@building-in-one/bio-i18n':
-        specifier: workspace:*
-        version: link:../bio-i18n
-      '@building-in-one/bio-sdk':
-        specifier: workspace:*
-        version: link:../bio-sdk
-      '@building-in-one/bio-struct-analysis':
-        specifier: workspace:*
-        version: link:../bio-struct-analysis
-      '@building-in-one/bio-struct-model':
-        specifier: workspace:*
-        version: link:../bio-struct-model
-      cordis:
-        specifier: 4.0.0-rc.13
-        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
-
   packages/bio-plugin-struct-multistory:
     dependencies:
       '@building-in-one/bio-i18n':
@@ -746,15 +755,15 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
-      '@building-in-one/bio-plugin-struct-material-takeoff':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-material-takeoff
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
       '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
+      '@building-in-one/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -824,6 +833,9 @@ importers:
 
   packages/bio-plugin-timber-design:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -1067,9 +1079,6 @@ importers:
       '@building-in-one/bio-plugin-struct-drawings':
         specifier: workspace:*
         version: link:../bio-plugin-struct-drawings
-      '@building-in-one/bio-plugin-struct-material-takeoff':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-material-takeoff
       '@building-in-one/bio-plugin-struct-quantity-takeoff':
         specifier: workspace:*
         version: link:../bio-plugin-struct-quantity-takeoff

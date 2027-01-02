@@ -23,10 +23,16 @@
  */
 import { distance, normalizeAngle } from './geometry.js'
 import { arrowHead, arrowSize, formatMeasurement, line, textOffset, unit } from './dimensions.js'
+import { t } from './i18n.js'
 
 export { formatMeasurement }
 
-/** 标注默认图层：与演示图纸的「标注」层一致；没有这个层时由视口补建。 */
+/**
+ * 标注默认图层：与演示图纸的「标注」层一致；没有这个层时由视口补建。
+ *
+ * 这是写进文档的数据值，不是界面标签——不能跟着 locale 变成 "Dimension"，
+ * 否则英文界面会给新标注换一个图层名，并与已有「标注」层对不上。
+ */
 export const ANNOTATION_LAYER = '标注'
 
 /**
@@ -301,11 +307,11 @@ export function buildText({
  * 放这里而不是 commands.js：步骤文案跟着点序走，两处分开必然漂移。
  */
 export const ANNOTATION_STEPS = Object.freeze({
-  text: Object.freeze(['指定文字插入点', '输入文字内容，回车确认']),
-  dimLinear: Object.freeze(['指定第一条尺寸界线原点', '指定第二条尺寸界线原点', '指定尺寸线位置']),
-  dimAligned: Object.freeze(['指定第一条尺寸界线原点', '指定第二条尺寸界线原点', '指定尺寸线位置']),
-  dimRadius: Object.freeze(['点击要标注的圆或圆弧']),
-  dimDiameter: Object.freeze(['点击要标注的圆或圆弧']),
-  dimAngular: Object.freeze(['指定角的顶点', '指定第一条边的方向点', '指定第二条边的方向点']),
-  leader: Object.freeze(['指定引线起点', '指定引线转折点', '指定文字位置', '输入文字内容，回车确认']),
+  get text() { return Object.freeze([t("cad.annotate.specify-text-insertion-point"), t("cad.annotate.enter-text-content-and-press-enter-to-confirm")]) },
+  get dimLinear() { return Object.freeze([t("cad.annotate.specifies-the-origin-of-the-first-extension-line"), t("cad.annotate.specify-the-origin-of-the-second-extension-line"), t("cad.annotate.specify-dimension-line-location")]) },
+  get dimAligned() { return Object.freeze([t("cad.annotate.specifies-the-origin-of-the-first-extension-line"), t("cad.annotate.specify-the-origin-of-the-second-extension-line"), t("cad.annotate.specify-dimension-line-location")]) },
+  get dimRadius() { return Object.freeze([t("cad.annotate.click-on-the-circle-or-arc-you-want-to-label")]) },
+  get dimDiameter() { return Object.freeze([t("cad.annotate.click-on-the-circle-or-arc-you-want-to-label")]) },
+  get dimAngular() { return Object.freeze([t("cad.annotate.specify-angle-vertex"), t("cad.annotate.specify-the-direction-point-of-the-first-edge"), t("cad.annotate.specify-the-direction-point-of-the-second-edge")]) },
+  get leader() { return Object.freeze([t("cad.annotate.specify-leader-start-point"), t("cad.annotate.specify-leader-bend-point"), t("cad.annotate.specify-text-position"), t("cad.annotate.enter-text-content-and-press-enter-to-confirm")]) },
 })

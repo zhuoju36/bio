@@ -112,6 +112,11 @@ function cadCommands() {
   ]
 }
 
+/** 词条接入后 title/groupLabel 可能是函数（语言切换时重新求值）。 */
+function labelOf(value) {
+  return typeof value === 'function' ? value() : value
+}
+
 /** 布局里某页的组（按组内最小 order 排序，与 `bio-ui` 的 orderedGroups 同口径）。 */
 function groupsOf(tab) {
   const groups = new Map()
@@ -121,7 +126,7 @@ function groupsOf(tab) {
     if (group === undefined) {
       groups.set(entry.group, {
         id: entry.group,
-        label: entry.groupLabel,
+        label: labelOf(entry.groupLabel),
         rank: entry.order,
         ids: [entry.id],
       })
@@ -181,7 +186,7 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
   assert.ok(meshIndex < sdfIndex && sdfIndex < annotateIndex)
 
   const annotate = CAD_RIBBON_TABS.find((tab) => tab.id === 'annotate')
-  assert.equal(annotate?.title, '注释')
+  assert.equal(labelOf(annotate?.title), '注释')
   // P217：注释页不再声明 empty（真实命令页），0 条时也不该显示空态。
   assert.equal(annotate?.empty, undefined)
   assert.deepEqual(
@@ -205,7 +210,7 @@ test('布局：全部命令全局唯一，每条只属于一个组', () => {
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
-    assert.equal(typeof entry.groupLabel, 'string', id)
+    assert.ok(typeof entry.groupLabel === 'string' || typeof entry.groupLabel === 'function', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
   // CAD 插件实际注册 225 条；其余 3 条是宿主（文件/系统组）命令。
@@ -723,7 +728,7 @@ test('曲面页 Ribbon 收口：冗余旧入口与未绑定占位默认 hidden�
   const visibleSurface = laidOut
     .filter((c) => c.tab === 'surface' && c.hidden !== true)
     .sort((a, b) => a.order - b.order)
-  const visibleGroups = [...new Set(visibleSurface.map((c) => c.groupLabel))]
+  const visibleGroups = [...new Set(visibleSurface.map((c) => labelOf(c.groupLabel)))]
   assert.deepEqual(visibleGroups, ['创建', '编辑', '过渡与控制', '分析'])
 
   const visibleIds = new Set(visibleSurface.map((c) => c.id))

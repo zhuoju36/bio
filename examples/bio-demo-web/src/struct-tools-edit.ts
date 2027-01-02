@@ -740,7 +740,7 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       '读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）' +
       '；joints 是构件引用的节点身份（有序，frame 2 / surface 3|4 / solid 4|6|8 / link 2，' +
       '落地 Link 1 个且 linkGround=true），' +
-      'link 另有 linkPropertyId / 属性类型 / stiffness / beta / linkAxes / linkGround；' +
+      'link 另有 linkPropertyId / 属性类型 / beta / linkAxes / linkGround；' +
       'jointCoords 附带这些节点的当前坐标；面构件另有 surface（面刚度行为）。' +
       '以及它当前被哪些样式荷载 / 时程荷载引用（支座是节点属性，不再引用构件）。' +
       '改构件前先用它确认旧值；删除前用它看会连带影响什么。只读，可安全重试。',
@@ -762,11 +762,6 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
               material: { type: 'string' },
               linkPropertyId: { type: 'string' },
               linkPropertyType: { type: 'string' },
-              stiffness: {
-                type: 'array',
-                items: { type: 'number' },
-                description: '兼容简写 6 个全局对角刚度（仅在没有 linkPropertyId 时生效）',
-              },
               linkAxes: {
                 type: 'object',
                 properties: {
@@ -916,9 +911,6 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
                   )
                   return property === undefined ? {} : { linkPropertyType: property.type }
                 })(),
-                ...(member.stiffness === undefined
-                  ? {}
-                  : { stiffness: [...member.stiffness] }),
                 ...(member.linkAxes === undefined
                   ? {}
                   : { linkAxes: { x: [...member.linkAxes.x], y: [...member.linkAxes.y] } }),
@@ -1975,19 +1967,18 @@ const LINK_AXES_PARAM = {
   },
 } as const
 
-/** Link 创建定义（v10：linkPropertyId 引用属性库，或 stiffness 兼容简写）。 */
+/** Link 创建定义（v10：必须用 linkPropertyId 引用属性库）。 */
 const LINK_DEFINITION_PARAM = {
   type: 'object' as const,
   required: true as const,
   description:
-    '完整 Link 定义：{"joints":[1,2],"linkPropertyId":"linkprop-1"} 或 ' +
-    '{"joints":[1,2],"stiffness":[0,0,1e6,0,0,0]}。' +
+    '完整 Link 定义：{"joints":[1,2],"linkPropertyId":"linkprop-1"}。' +
     'v7 的 Link 是 members 的 kind:"link"，两端按 **joint id** 引用（顺序有意义：Δ = u₂ − u₁）；' +
-    'linkPropertyId 与 stiffness 至少给一个；并存时以 linkPropertyId 为准并给 warning。' +
-    'stiffness 是**全局坐标** 6 个对角兼容简写，0 = 该分量不连接（不是无穷大）。' +
+    'v10 的 Link 必须提供 linkPropertyId（引用 linkProperties 中的连接属性）；' +
+    '内联六刚度 stiffness 已移除，传入会被拒绝，不会静默清理。' +
     'linkGround=true 时只给 1 个 joint（i 端，j 端接地）。零长 / 落地 Link 可用 linkAxes 定局部轴，' +
     'beta 是绕局部 1 轴的转角（弧度）。' +
-    '真正的非线性（只压/只拉/摩擦/滞回/隔震）请用 linkPropertyId 引用 Link 属性库；' +
+    '线性 / 非线性（只压、只拉、摩擦、滞回、隔震）刚度都写在 Link 属性库里，由 linkPropertyId 引用；' +
     '普通线性 Link 仍不承受分布荷载、无质量，大刚度冒充刚接会恶化条件数。',
   properties: {
     name: { type: 'string' as const, description: '可选名称（显示用；空串会被拒绝）' },
@@ -2000,14 +1991,10 @@ const LINK_DEFINITION_PARAM = {
     },
     linkPropertyId: {
       type: 'string' as const,
+      required: true as const,
       description:
-        '引用 Link 属性库（struct.list_link_properties 查 id / name）；与 stiffness 至少给一个，' +
-        '并存时 linkPropertyId 生效。',
+        '引用 Link 属性库（struct.list_link_properties 查 id / name）；必填，不能用内联刚度代替。',
     },
-    stiffness: SIX_DOF_PARAM(
-      '6 个兼容简写刚度 [kX,kY,kZ,kθX,kθY,kθZ]：平动 N/m、转动 N·m/rad；顺序是全局 X/Y/Z / 绕 X/Y/Z；' +
-        '0 = 该分量不连接，六个全 0 会被拒绝（等于没连）。有 linkPropertyId 时可省略。',
-    ),
     beta: {
       type: 'number' as const,
       description: 'Link Angle（弧度）：绕局部 1 轴的转角；90° 写 1.5707963267948966；省略 = 0',
@@ -2025,9 +2012,10 @@ const LINK_PATCH_PARAM = {
   type: 'object' as const,
   required: true as const,
   description:
-    'Link 补丁（只给要改的字段）：name / joints / stiffness / linkPropertyId / beta / linkAxes / linkGround。' +
-    '省略的键保持原值；要清除可选字段用 clear:["name","linkPropertyId","beta","linkAxes",' +
-    '"linkGround","stiffness"]。合并后的整条定义会重新校验。',
+    'Link 补丁（只给要改的字段）：name / joints / linkPropertyId / beta / linkAxes / linkGround。' +
+    '省略的键保持原值；要清除可选字段用 clear:["name","beta","linkAxes","linkGround"]。' +
+    'linkPropertyId 是 Link 的必需引用，不能用 clear 清除，只能通过 patch 换成另一条属性。' +
+    '内联六刚度 stiffness 已移除，传入会被拒绝。合并后的整条定义会重新校验。',
   properties: {
     name: { type: 'string' as const, description: '新名称（非空字符串）；省略 = 不改' },
     joints: {
@@ -2035,7 +2023,6 @@ const LINK_PATCH_PARAM = {
       items: { type: 'number' as const, integer: true },
       description: '新的端点 joint id [i,j]（落地 Link 只给 [i] 且 linkGround=true）；省略 = 不改',
     },
-    stiffness: SIX_DOF_PARAM('新的 6 个刚度（N/m、N·m/rad，非负、不能全 0）；省略 = 不改'),
     linkPropertyId: {
       type: 'string' as const,
       description: '改引用到另一条 Link 属性（struct.list_link_properties 查 id）；省略 = 不改',
@@ -2053,11 +2040,11 @@ const LINK_CLEAR_PARAM = {
   type: 'array' as const,
   items: {
     type: 'string' as const,
-    enum: ['name', 'stiffness', 'linkPropertyId', 'beta', 'linkAxes', 'linkGround'] as const,
+    enum: ['name', 'beta', 'linkAxes', 'linkGround'] as const,
   },
   description:
-    '要清除的可选字段（等价于 patch.<字段> = null）：name / stiffness / linkPropertyId / beta / ' +
-    'linkAxes / linkGround；清除后合并结果仍须有 linkPropertyId 或 stiffness 之一。',
+    '要清除的可选字段（等价于 patch.<字段> = null）：name / beta / linkAxes / linkGround。' +
+    'linkPropertyId 是必需引用，不能清除；要换属性请用 patch.linkPropertyId。',
 } as const
 
 /** 刚性连接创建定义（两点 MPC；dofs 是 6 位掩码）。 */
@@ -2992,11 +2979,11 @@ function addLinkTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.add_link',
     impact: 'reversible',
     description:
-      '新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库）' +
-      '或 6 个**全局坐标**兼容对角刚度 stiffness 之一。' +
+      '新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库，必填）。' +
       '先用 struct.list_joints 查节点；顺序有意义（Δ = u₂ − u₁）。' +
       'linkGround=true 时只给 1 个 joint（j 端接地）；零长 / 落地 Link 可用 linkAxes + beta 定局部轴。' +
-      '刚度 0 = 该分量不连接（不是无穷大），六个全 0 会被拒绝；' +
+      '线性 / 非线性刚度都写在 Link 属性里（内容由 linkProperties 定义），' +
+      '内联 stiffness 不再接受；' +
       '大刚度冒充刚接会恶化条件数，真正的刚接请共用节点或使用 struct.add_rigid_link。' +
       '成功响应带派生 warning（端点悬空会立即提示，不要等求解报错）。一条命令 = 一步撤销。',
     parameters: {
@@ -3026,10 +3013,10 @@ function updateLinkTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.update_link',
     impact: 'reversible',
     description:
-      '**补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness / linkPropertyId / beta / ' +
-      'linkAxes / linkGround），省略的键保持原值；要清除可选字段用 clear（如 clear:["stiffness"]）。' +
-      '合并后的整条定义会重新校验（joint 个数、linkGround 与 joint 数匹配、至少 linkPropertyId 或 ' +
-      'stiffness 之一、刚度非负且不全 0）。' +
+      '**补丁式**修改一条 Link：只给要改的字段（name / joints / linkPropertyId / beta / ' +
+      'linkAxes / linkGround），省略的键保持原值；要清除可选字段用 clear（如 clear:["beta"]）。' +
+      'linkPropertyId 是必需引用，不能清除，只能换成另一条 Link 属性；内联 stiffness 不再接受。' +
+      '合并后的整条定义会重新校验（joint 个数、linkGround 与 joint 数匹配、linkPropertyId 必须存在）。' +
       '改端点是按 joint id 引用；成功响应带派生 warning。一条命令 = 一步撤销。',
     parameters: {
       id: ENTITY_ID_PARAM,

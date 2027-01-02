@@ -9,6 +9,8 @@
  * 原始字节通过 `GET /api/ai/images/:id` 加载，base64 只在服务端供应商请求里出现。
  */
 
+import { t } from './i18n.js'
+
 /** 图片 id 的形状：`<sha256>.<png|jpg|webp|gif>`。与服务端同源。 */
 export const AI_IMAGE_ID_PATTERN = /^[0-9a-f]{64}\.(?:png|jpg|webp|gif)$/u
 
@@ -232,7 +234,7 @@ export function validateImageFile(file, limits = {}) {
       ? limits.maxBytes
       : AI_IMAGE_DEFAULT_LIMITS.maxBytes
   if (file === null || typeof file !== 'object') {
-    return { ok: false, code: 'invalid-file', message: '没有选择有效的图片文件。' }
+    return { ok: false, code: 'invalid-file', message: t('ai.image.invalid-file') }
   }
   const name = cleanName(file.name)
   const fileType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : ''
@@ -242,19 +244,19 @@ export function validateImageFile(file, limits = {}) {
     return {
       ok: false,
       code: 'unsupported-type',
-      message: '只支持 PNG / JPEG / WebP / GIF 图片。',
+      message: t('ai.image.error.type'),
     }
   }
   const size = typeof file.size === 'number' ? file.size : 0
   if (!(size > 0)) {
-    return { ok: false, code: 'empty', message: '图片文件为空。' }
+    return { ok: false, code: 'empty', message: t('ai.image.error.empty') }
   }
   if (size > maxBytes) {
     const mb = Math.round((maxBytes / (1024 * 1024)) * 10) / 10
     return {
       ok: false,
       code: 'too-large',
-      message: `单张图片不能超过 ${mb} MB。`,
+      message: t('ai.image.error.too-large-file', { mb }),
     }
   }
   return { ok: true, mime, name, size }
@@ -269,7 +271,10 @@ function uploadErrorOf(payload, status) {
     const message = typeof error.message === 'string' ? error.message : ''
     if (message !== '') return { code, message }
   }
-  return { code: 'upload-failed', message: `上传图片失败（HTTP ${status}）。` }
+  return {
+    code: 'upload-failed',
+    message: t('ai.image.upload.http-failed', { status }),
+  }
 }
 
 /**
@@ -282,7 +287,7 @@ function uploadErrorOf(payload, status) {
 export async function uploadImageFile(file, options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   if (typeof fetchImpl !== 'function') {
-    return { ok: false, code: 'unsupported', message: '当前环境不支持图片上传。' }
+    return { ok: false, code: 'unsupported', message: t('ai.image.upload.unsupported') }
   }
   const name = cleanName(options.name ?? file?.name)
   const projectId =
@@ -303,7 +308,7 @@ export async function uploadImageFile(file, options = {}) {
     })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
-    return { ok: false, code: 'network', message: '上传图片失败：网络或代理不可达。' }
+    return { ok: false, code: 'network', message: t('ai.image.upload.network') }
   }
   let payload = null
   try {
@@ -314,7 +319,7 @@ export async function uploadImageFile(file, options = {}) {
   if (response.ok && payload !== null && typeof payload === 'object' && payload.ok === true) {
     const image = normalizeImageAttachment(payload.image)
     if (image !== null) return { ok: true, image }
-    return { ok: false, code: 'upload-failed', message: '服务端返回的图片信息不完整。' }
+    return { ok: false, code: 'upload-failed', message: t('ai.image.upload.incomplete') }
   }
   return { ok: false, ...uploadErrorOf(payload, response.status) }
 }

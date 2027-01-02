@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 图层面板（P314：**左栏**；P316：行内编辑）。
  *
@@ -278,8 +279,8 @@ function createLayerSwatch(api, layer, index, doc = document) {
     const swatch = ui.ColorSwatch({
       tone,
       size: 'sm',
-      label: `${layer.name} 图层颜色`,
-      title: '图层颜色（按图层序号着色）',
+      label: t("cad.layers.p0-layer-color", { p0: String(layer.name) }),
+      title: t("cad.layers.layer-color-color-by-layer-number"),
     })
     return swatch.element
   }
@@ -294,12 +295,12 @@ export function layerColorIndex(index) {
 
 /** 色板预设：读当前主题的 token 值（不写死色值，深浅色自动跟随）。 */
 const PALETTE_TOKENS = [
-  ['--bio-accent', '强调'],
-  ['--bio-ok', '绿'],
-  ['--bio-warn', '黄'],
-  ['--bio-error', '红'],
-  ['--bio-text-dim', '深灰'],
-  ['--bio-muted', '灰'],
+  ['--bio-accent', t("cad.layers.accent")],
+  ['--bio-ok', t("cad.layers.green")],
+  ['--bio-warn', t("cad.layers.yellow")],
+  ['--bio-error', t("cad.layers.red")],
+  ['--bio-text-dim', t("cad.layers.dark-gray")],
+  ['--bio-muted', t("cad.layers.gray")],
 ]
 
 /**
@@ -310,7 +311,7 @@ const PALETTE_TOKENS = [
 export function createDraftLayersPanel(api = null) {
   return {
     id: 'bio-plugin-cad.layers',
-    title: '图层',
+    title: t("cad.commands.layer"),
     slot: 'left',
     order: 10,
     icon: '≡',
@@ -324,12 +325,12 @@ export function createDraftLayersPanel(api = null) {
       createRow.className = 'bio-cad-layers-create'
       const input = document.createElement('input')
       input.className = 'bio-cad-layers-input'
-      input.placeholder = '新图层名'
-      input.setAttribute('aria-label', '新图层名')
+      input.placeholder = t("cad.layers.new-layer-name")
+      input.setAttribute('aria-label', t("cad.layers.new-layer-name"))
       const createButton = document.createElement('button')
       createButton.type = 'button'
       createButton.className = 'bio-cad-layers-button'
-      createButton.textContent = '新建图层'
+      createButton.textContent = t("cad.commands.new-layer")
       createRow.append(input, createButton)
       const errorLine = document.createElement('p')
       errorLine.className = 'bio-cad-layers-error'
@@ -340,9 +341,9 @@ export function createDraftLayersPanel(api = null) {
       const note = document.createElement('p')
       note.className = 'bio-cad-layers-note'
       note.textContent =
-        '双击图层名重命名（Enter 提交、Esc 取消）；点色块改显示色；' +
-        '点击图层名或 ◎ 设为当前图层。各专业按图层取用自己关心的部分——' +
-        '这是"提取规则归专业"的入口。'
+        t("cad.layers.double-click-the-layer-name-to-rename-enter-to-s") +
+        t("cad.layers.click-the-layer-name-or-to-set-it-as-the-current") +
+        t("cad.layers.this-is-the-entrance-to-extracting-rules-to-prof")
       root.append(createRow, errorLine, listBox, note)
       container.append(root)
 
@@ -412,7 +413,7 @@ export function createDraftLayersPanel(api = null) {
           listBox.textContent = ''
           const waiting = document.createElement('p')
           waiting.className = 'bio-cad-layers-note'
-          waiting.textContent = '等待图纸…'
+          waiting.textContent = t("cad.properties.waiting-for-drawings")
           listBox.append(waiting)
           return
         }
@@ -437,8 +438,8 @@ export function createDraftLayersPanel(api = null) {
           eye.className = 'bio-cad-layer-eye'
           eye.setAttribute('data-layer-toggle', 'visible')
           eye.setAttribute('aria-pressed', layer.visible !== false ? 'true' : 'false')
-          eye.setAttribute('aria-label', layer.visible !== false ? '隐藏图层' : '显示图层')
-          eye.title = layer.visible !== false ? '隐藏图层' : '显示图层'
+          eye.setAttribute('aria-label', layer.visible !== false ? t("cad.layers.hide-layer") : t("cad.layers.show-layers"))
+          eye.title = layer.visible !== false ? t("cad.layers.hide-layer") : t("cad.layers.show-layers")
           eye.textContent = layer.visible !== false ? '◉' : '○'
           eye.addEventListener('click', () => {
             view.setLayerVisible?.(layer.name, layer.visible === false)
@@ -448,7 +449,7 @@ export function createDraftLayersPanel(api = null) {
           swatch.type = 'button'
           swatch.className = 'bio-cad-layer-swatch'
           swatch.setAttribute('data-layer-action', 'color')
-          swatch.title = `${layer.name}（点击改显示色）`
+          swatch.title = t("cad.layers.p0-click-to-change-the-display-color", { p0: String(layer.name) })
           if (typeof layer.color === 'string' && layer.color !== '') {
             swatch.style.setProperty('--bio-layer-color', layer.color)
           } else {
@@ -466,7 +467,7 @@ export function createDraftLayersPanel(api = null) {
           name.className = 'bio-cad-layer-name'
           name.dataset.layerNameText = ''
           name.textContent = layer.name
-          name.title = `${layer.name}（单击设为当前图层，双击重命名）`
+          name.title = t("cad.layers.p0-click-to-set-as-current-layer-double-click-to", { p0: String(layer.name) })
           name.addEventListener('click', () => {
             if (editing !== null) return
             view.setCurrentLayer?.(layer.name)
@@ -487,8 +488,8 @@ export function createDraftLayersPanel(api = null) {
           current.type = 'button'
           current.className = 'bio-cad-layer-current'
           current.setAttribute('data-layer-action', 'current')
-          current.setAttribute('aria-label', isCurrent ? '当前图层' : '设为当前图层')
-          current.title = isCurrent ? '当前图层' : '设为当前图层'
+          current.setAttribute('aria-label', isCurrent ? t("cad.commands.current-layer") : t("cad.layers.set-as-current-layer"))
+          current.title = isCurrent ? t("cad.commands.current-layer") : t("cad.layers.set-as-current-layer")
           current.textContent = '◎'
           current.disabled = isCurrent
           current.addEventListener('click', () => {
@@ -561,19 +562,19 @@ export function createDraftLayersPanel(api = null) {
               option.type = 'button'
               option.className = 'bio-cad-palette-swatch'
               option.title = label
-              option.setAttribute('aria-label', `${label}（${color}）`)
+              option.setAttribute('aria-label', t('cad.list.pair-paren', { left: String(label), right: String(color) }))
               option.style.setProperty('--bio-swatch-color', color)
               option.addEventListener('click', () => commitColor(color))
               palette.append(option)
             }
             const label = document.createElement('span')
             label.className = 'bio-cad-palette-label'
-            label.textContent = '自定义颜色'
+            label.textContent = t("cad.layers.custom-color")
             const custom = document.createElement('input')
             custom.type = 'color'
             custom.className = 'bio-cad-palette-custom'
             custom.setAttribute('data-layer-inline-color', layer.name)
-            custom.title = '选择图层显示色'
+            custom.title = t("cad.layers.select-layer-display-color")
             const fallback = typeof layer.color === 'string' && layer.color !== '' ? layer.color : tokenValue('--bio-accent')
             if (/^#[0-9a-fA-F]{6}$/.test(fallback)) custom.value = fallback
             custom.addEventListener('change', () => commitColor(custom.value))
@@ -595,7 +596,7 @@ export function createDraftLayersPanel(api = null) {
         if (state.layers.length === 0) {
           const empty = document.createElement('p')
           empty.className = 'bio-cad-layers-note'
-          empty.textContent = '还没有图层。新建一个图层开始画图。'
+          empty.textContent = t("cad.layers.there-are-no-layers-yet-create-a-new-layer-and-s")
           listBox.append(empty)
         }
         root.scrollTop = scrollTop
@@ -615,24 +616,24 @@ export function createDraftLayersPanel(api = null) {
         }
         const view = viewport()
         if (view === null) {
-          showInlineError('图纸视口尚未就绪')
+          showInlineError(t("cad.layers.drawing-viewport-is-not-ready"))
           return
         }
         if (name === '') {
-          showInlineError('图层名不能为空')
+          showInlineError(t("cad.layers.layer-name-cannot-be-empty"))
           return
         }
         if (name.length > 64) {
-          showInlineError('图层名最多 64 个字符')
+          showInlineError(t("cad.layers.layer-name-can-be-up-to-64-characters"))
           return
         }
         if (typeof view.renameLayer !== 'function') {
-          showInlineError('当前视口不支持重命名图层')
+          showInlineError(t("cad.layers.the-current-viewport-does-not-support-renaming-l"))
           return
         }
         const result = view.renameLayer(editing.name, name)
         if (result?.ok !== true) {
-          showInlineError(result?.message ?? '重命名图层失败')
+          showInlineError(result?.message ?? t("cad.layers.failed-to-rename-layer"))
           return
         }
         endEditing()
@@ -643,12 +644,12 @@ export function createDraftLayersPanel(api = null) {
         if (editing === null || editing.kind !== 'color') return
         const view = viewport()
         if (view === null || typeof view.setLayerColor !== 'function') {
-          showInlineError('当前视口不支持改图层颜色')
+          showInlineError(t("cad.layers.the-current-viewport-does-not-support-changing-t"))
           return
         }
         const result = view.setLayerColor(editing.name, color)
         if (result?.ok !== true) {
-          showInlineError(result?.message ?? '修改图层颜色失败')
+          showInlineError(result?.message ?? t("cad.layers.failed-to-modify-layer-color"))
           return
         }
         endEditing()
@@ -657,17 +658,17 @@ export function createDraftLayersPanel(api = null) {
       const createFromInput = () => {
         const view = viewport()
         if (view === null) {
-          showCreateError('图纸视口尚未就绪：请先打开一张图纸')
+          showCreateError(t("cad.tooltable.the-drawing-viewport-is-not-ready-yet-please-ope"))
           return
         }
         const name = input.value.trim()
         if (name === '') {
-          showCreateError('图层名不能为空')
+          showCreateError(t("cad.layers.layer-name-cannot-be-empty"))
           return
         }
         const result = view.createLayer?.(name)
         if (result?.ok === false) {
-          showCreateError(result.message ?? '新建图层失败')
+          showCreateError(result.message ?? t("cad.commands.failed-to-create-layer"))
           return
         }
         showCreateError(null)

@@ -79,6 +79,163 @@
  * 排查"为什么面板是空的"时要猜是哪一条生效了。
  */
 
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
+
+/** 桥接层错误/状态文案（生成、撤销、求解流都走这里，必须能中英切换）。 */
+export const STRUCT_BRIDGE_MESSAGES = {
+  'zh-CN': {
+    'bridge.snapshot-read-failed': '读取结构工作台快照失败：{message}',
+    'bridge.snapshot-not-loaded':
+      '结构工作台快照尚未载入（宿主正在读取 /api/struct/state）。',
+    'bridge.no-document': '尚未打开项目文档。',
+    'bridge.combination-name-required': '计算组合需要非空组合名。',
+    'bridge.combination-unsupported': '当前宿主不支持计算组合（缺 fetchCombination）。',
+    'bridge.combination-empty': '计算组合 {name} 返回了空结果。',
+    'bridge.combination-other-model':
+      '组合 {name} 的计算结果对应另一份模型（结果可能已更新），请重新选择。',
+    'bridge.combination-no-results': '当前没有可用的求解结果，无法加载组合。',
+    'bridge.no-fetch-generate':
+      '当前环境没有 fetch，{label} 必须在服务端完成（公式只有一份）。',
+    'bridge.request-failed': '{label}请求失败：{message}',
+    'bridge.request-http-failed': '{label}失败（HTTP {status}）',
+    'bridge.label.preview': '生成预演',
+    'bridge.label.generate': '生成',
+    'bridge.label.open-generated': '载入生成结果',
+    'bridge.label.combination': '计算荷载组合',
+    'bridge.label.undo': '撤销',
+    'bridge.label.redo': '重做',
+    'bridge.preview-missing':
+      '生成预演响应缺少 preview 字段：服务端与客户端版本可能不一致。请确认演示服务已更新（POST /api/struct/preview-generate）。',
+    'bridge.report-missing':
+      '生成响应缺少 report 字段：服务端与客户端版本可能不一致。请确认演示服务已更新（POST /api/struct/generate）。',
+    'bridge.document-missing':
+      '生成响应缺少 document 字段，无法交给工作台打开；请检查服务端版本。',
+    'bridge.generated-open-failed': '模型已生成，但载入工作台失败：{message}',
+    'bridge.generated-refused': '模型已生成，但工作台拒绝了这份文档。',
+    'bridge.action-rejected': '{verb}被服务端拒绝，但没有给出原因。',
+    'bridge.no-fetch-definitions': '当前环境没有 fetch，无法调用定义接口。',
+    'bridge.read-path-failed': '读取 {path} 失败：{message}',
+    'bridge.http-no-reason': '{path} 返回 HTTP {status}，但没有可读的错误原因。',
+    'bridge.generator-id-missing': '缺少组合生成器 id：请先在生成器清单里选一个。',
+    'bridge.case-name-missing': '缺少工况名。',
+    'bridge.lock-invalid': '模型锁只接受 true / false；缺字段或非布尔值一律拒绝。',
+    'bridge.no-fetch-snapshot': '当前环境没有 fetch，无法读取结构工作台快照',
+    'bridge.no-eventsource':
+      '浏览器不支持 EventSource：只能显示首屏快照，收不到结构变更事件。',
+    'bridge.combination-incomplete': '计算组合 {name} 的响应不完整。',
+    'bridge.stream-no-body':
+      '求解流没有响应体：宿主或浏览器不支持流式读取，请回退到 /api/solve。',
+    'bridge.stream-not-readable':
+      '求解流响应体不是可读流（缺 getReader）：请回退到 /api/solve。',
+    'bridge.stream-invalid-json':
+      '求解流第 {line} 行不是合法 JSON：{text}（服务端与客户端版本可能不一致）。',
+    'bridge.stream-not-object': '求解流第 {line} 行不是对象：{text}。',
+    'bridge.stream-missing-result': '求解流第 {line} 行是 result，但缺少 result 对象。',
+    'bridge.solve-failed-no-reason': '求解失败（服务端未给出原因）。',
+    'bridge.stream-unknown-event':
+      '求解流第 {line} 行了未知事件类型 {type}：只接受 start / log / result / cancelled / error。',
+    'bridge.solve-cancelled':
+      '已取消求解：服务端已终止后台 worker，本次没有产生结果。',
+    'bridge.stream-ended':
+      '求解流在返回结果前结束（没有 {type:"result"} 行）：服务端可能中途崩溃或连接被中断。请重试；若反复出现，刷新页面后重试。',
+    'bridge.no-fetch-solve-stream': '当前环境没有 fetch：无法发起求解流请求。',
+    'bridge.solve-stream-request-failed': '求解流请求失败：{message}',
+    'bridge.solve-stream-http-failed':
+      '求解流失败（HTTP {status}）：服务端没有返回可读原因。',
+    'bridge.unknown': '未知',
+    'bridge.no-fetch-cancel': '当前环境没有 fetch：无法发起取消请求。',
+    'bridge.cancel-needs-id':
+      '取消求解需要 solveId：它来自求解流首行 {type:"start", solveId}；还没有拿到 id 说明求解尚未真正开始。',
+    'bridge.cancel-request-failed':
+      '取消请求失败：{message}。求解可能仍在进行；请等待结果，或刷新页面后重试。',
+    'bridge.cancel-http-failed':
+      '取消失败（HTTP {status}）：服务端没有返回可读原因。',
+  },
+  'en-US': {
+    'bridge.snapshot-read-failed':
+      'Failed to read the struct workbench snapshot: {message}',
+    'bridge.snapshot-not-loaded':
+      'The struct workbench snapshot is not loaded yet (the host is reading /api/struct/state).',
+    'bridge.no-document': 'No project document is open yet.',
+    'bridge.combination-name-required': 'Combination calculation needs a non-empty name.',
+    'bridge.combination-unsupported':
+      'This host does not support combination calculation (fetchCombination is missing).',
+    'bridge.combination-empty': 'Combination calculation {name} returned an empty result.',
+    'bridge.combination-other-model':
+      'The result for combination {name} was computed for another model (results may have changed); select it again.',
+    'bridge.combination-no-results':
+      'No solve results are available; the combination cannot be loaded.',
+    'bridge.no-fetch-generate':
+      'This environment has no fetch; {label} must run on the server (there is only one formula).',
+    'bridge.request-failed': '{label} request failed: {message}',
+    'bridge.request-http-failed': '{label} failed (HTTP {status})',
+    'bridge.label.preview': 'Generation preview',
+    'bridge.label.generate': 'Generation',
+    'bridge.label.open-generated': 'Loading the generated result',
+    'bridge.label.combination': 'Load combination calculation',
+    'bridge.label.undo': 'Undo',
+    'bridge.label.redo': 'Redo',
+    'bridge.preview-missing':
+      'The generation preview response lacks a preview field: the server and client versions may be out of sync. Make sure the demo service is up to date (POST /api/struct/preview-generate).',
+    'bridge.report-missing':
+      'The generation response lacks a report field: the server and client versions may be out of sync. Make sure the demo service is up to date (POST /api/struct/generate).',
+    'bridge.document-missing':
+      'The generation response lacks a document field, so it cannot be opened in the workbench; check the server version.',
+    'bridge.generated-open-failed':
+      'The model was generated, but loading it into the workbench failed: {message}',
+    'bridge.generated-refused':
+      'The model was generated, but the workbench rejected the document.',
+    'bridge.action-rejected': 'The server rejected {verb} without giving a reason.',
+    'bridge.no-fetch-definitions':
+      'This environment has no fetch; the definition API cannot be called.',
+    'bridge.read-path-failed': 'Failed to read {path}: {message}',
+    'bridge.http-no-reason': '{path} returned HTTP {status} without a readable error reason.',
+    'bridge.generator-id-missing':
+      'Missing combination generator id: choose one from the generator list first.',
+    'bridge.case-name-missing': 'Missing case name.',
+    'bridge.lock-invalid':
+      'The model lock accepts only true / false; missing or non-boolean values are rejected.',
+    'bridge.no-fetch-snapshot':
+      'This environment has no fetch; the struct workbench snapshot cannot be read',
+    'bridge.no-eventsource':
+      'The browser does not support EventSource: only the initial snapshot can be shown and struct change events cannot be received.',
+    'bridge.combination-incomplete': 'The response for combination {name} is incomplete.',
+    'bridge.stream-no-body':
+      'The solve stream has no response body: the host or browser does not support streaming; fall back to /api/solve.',
+    'bridge.stream-not-readable':
+      'The solve stream response body is not a readable stream (getReader is missing); fall back to /api/solve.',
+    'bridge.stream-invalid-json':
+      'Line {line} of the solve stream is not valid JSON: {text} (the server and client versions may be out of sync).',
+    'bridge.stream-not-object':
+      'Line {line} of the solve stream is not an object: {text}.',
+    'bridge.stream-missing-result':
+      'Line {line} of the solve stream is a result but lacks the result object.',
+    'bridge.solve-failed-no-reason': 'Solve failed (the server gave no reason).',
+    'bridge.stream-unknown-event':
+      'Line {line} of the solve stream has unknown event type {type}: only start / log / result / cancelled / error are accepted.',
+    'bridge.solve-cancelled':
+      'Solve cancelled: the server terminated the background worker and produced no result.',
+    'bridge.stream-ended':
+      'The solve stream ended before returning a result (no {type:"result"} line): the server may have crashed or the connection was interrupted. Try again; if it keeps happening, refresh the page and retry.',
+    'bridge.no-fetch-solve-stream':
+      'This environment has no fetch; the solve stream request cannot be started.',
+    'bridge.solve-stream-request-failed': 'Solve stream request failed: {message}',
+    'bridge.solve-stream-http-failed':
+      'Solve stream failed (HTTP {status}): the server returned no readable reason.',
+    'bridge.unknown': 'unknown',
+    'bridge.no-fetch-cancel':
+      'This environment has no fetch; the cancel request cannot be started.',
+    'bridge.cancel-needs-id':
+      'Cancelling a solve requires a solveId, which comes from the first solve-stream line {type:"start", solveId}; not having an id yet means the solve has not really started.',
+    'bridge.cancel-request-failed':
+      'Cancel request failed: {message}. The solve may still be running; wait for the result or refresh the page and try again.',
+    'bridge.cancel-http-failed':
+      'Cancel failed (HTTP {status}): the server returned no readable reason.',
+  },
+}
+
+registerCatalog('demo-struct-bridge', STRUCT_BRIDGE_MESSAGES)
+
 /**
  * 三条结构事件名。与 `STRUCT_EVENTS` / 客户端 `store.js` / 服务端
  * `src/struct-events.ts` 同名。
@@ -338,10 +495,10 @@ export function createStructWorkbenchSource(options) {
 
   function requireSnapshot() {
     if (loadError !== null) {
-      throw new Error(`读取结构工作台快照失败：${messageOf(loadError)}`)
+      throw new Error(t('bridge.snapshot-read-failed', { message: messageOf(loadError) }))
     }
     if (snapshot === null) {
-      throw new Error('结构工作台快照尚未载入（宿主正在读取 /api/struct/state）。')
+      throw new Error(t('bridge.snapshot-not-loaded'))
     }
     return snapshot
   }
@@ -517,7 +674,7 @@ export function createStructWorkbenchSource(options) {
       throw new Error(
         typeof current.documentError === 'string' && current.documentError.length > 0
           ? current.documentError
-          : '尚未打开项目文档。',
+          : t('bridge.no-document'),
       )
     }
     return current.document
@@ -606,7 +763,7 @@ export function createStructWorkbenchSource(options) {
    */
   async function combinationResult(name) {
     if (typeof name !== 'string' || name === '') {
-      throw new Error('计算组合需要非空组合名。')
+      throw new Error(t('bridge.combination-name-required'))
     }
     const current = requireSnapshot()
     const run = current.run
@@ -619,7 +776,7 @@ export function createStructWorkbenchSource(options) {
         : {}
     if (Object.hasOwn(combos, name)) return combos[name]
     if (fetchCombination === undefined) {
-      throw new Error('当前宿主不支持计算组合（缺 fetchCombination）。')
+      throw new Error(t('bridge.combination-unsupported'))
     }
     const loaded = await fetchCombination(name)
     if (
@@ -628,7 +785,7 @@ export function createStructWorkbenchSource(options) {
       loaded.result === null ||
       typeof loaded.result !== 'object'
     ) {
-      throw new Error(`计算组合 ${JSON.stringify(name)} 返回了空结果。`)
+      throw new Error(t('bridge.combination-empty', { name: JSON.stringify(name) }))
     }
     const latest = requireSnapshot()
     if (
@@ -636,12 +793,10 @@ export function createStructWorkbenchSource(options) {
       loaded.inputHash !== '' &&
       latest.run?.inputHash !== loaded.inputHash
     ) {
-      throw new Error(
-        `组合 ${JSON.stringify(name)} 的计算结果对应另一份模型（结果可能已更新），请重新选择。`,
-      )
+      throw new Error(t('bridge.combination-other-model', { name: JSON.stringify(name) }))
     }
     if (!noteCombinationResult(name, loaded.result)) {
-      throw new Error('当前没有可用的求解结果，无法加载组合。')
+      throw new Error(t('bridge.combination-no-results'))
     }
     broadcastCombinationResult(name, loaded.result)
     return loaded.result
@@ -1039,7 +1194,7 @@ async function postJson(fetchImpl, url, body, label) {
       ok: false,
       error: {
         code: 'no-fetch',
-        message: `当前环境没有 fetch，无法${label}：生成必须在服务端做（公式只有一份）。`,
+        message: t('bridge.no-fetch-generate', { label }),
         field: 'options',
       },
     }
@@ -1056,7 +1211,7 @@ async function postJson(fetchImpl, url, body, label) {
       ok: false,
       error: {
         code: 'network-error',
-        message: `${label}请求失败：${messageOf(error)}`,
+        message: t('bridge.request-failed', { label, message: messageOf(error) }),
         field: 'options',
       },
     }
@@ -1072,7 +1227,10 @@ async function postJson(fetchImpl, url, body, label) {
   if (response.ok !== true) {
     return {
       ok: false,
-      error: parseGenerateError(payload, `${label}失败（HTTP ${response.status}）`),
+      error: parseGenerateError(
+        payload,
+        t('bridge.request-http-failed', { label, status: response.status }),
+      ),
     }
   }
   return { ok: true, payload }
@@ -1136,7 +1294,7 @@ export function createStructGenerationClient(options = {}) {
       fetchImpl,
       `${baseUrl}${endpoints.preview}`,
       { options: options_ },
-      '生成预演',
+      t('bridge.label.preview'),
     )
     if (!posted.ok) return posted
 
@@ -1146,9 +1304,7 @@ export function createStructGenerationClient(options = {}) {
         ok: false,
         error: {
           code: 'invalid-response',
-          message:
-            '生成预演响应缺少 preview 字段：服务端与客户端版本可能不一致。' +
-            '请确认演示服务已更新（POST /api/struct/preview-generate）。',
+          message: t('bridge.preview-missing'),
           field: 'options',
         },
       }
@@ -1167,7 +1323,7 @@ export function createStructGenerationClient(options = {}) {
       fetchImpl,
       `${baseUrl}${endpoints.generate}`,
       { options: options_ },
-      '生成',
+      t('bridge.label.generate'),
     )
     if (!posted.ok) return posted
 
@@ -1178,9 +1334,7 @@ export function createStructGenerationClient(options = {}) {
         ok: false,
         error: {
           code: 'invalid-response',
-          message:
-            '生成响应缺少 report 字段：服务端与客户端版本可能不一致。' +
-            '请确认演示服务已更新（POST /api/struct/generate）。',
+          message: t('bridge.report-missing'),
           field: 'options',
         },
       }
@@ -1191,7 +1345,7 @@ export function createStructGenerationClient(options = {}) {
         ok: false,
         error: {
           code: 'invalid-response',
-          message: '生成响应缺少 document 字段，无法交给工作台打开；请检查服务端版本。',
+          message: t('bridge.document-missing'),
           field: 'document',
         },
       }
@@ -1203,14 +1357,14 @@ export function createStructGenerationClient(options = {}) {
       fetchImpl,
       `${baseUrl}${endpoints.open}`,
       { document, mode: 'editable' },
-      '载入生成结果',
+      t('bridge.label.open-generated'),
     )
     if (!opened.ok) {
       return {
         ok: false,
         error: {
           ...opened.error,
-          message: `模型已生成，但载入工作台失败：${opened.error.message}`,
+          message: t('bridge.generated-open-failed', { message: opened.error.message }),
         },
       }
     }
@@ -1219,7 +1373,7 @@ export function createStructGenerationClient(options = {}) {
     if (opened.payload?.ok === false) {
       return {
         ok: false,
-        error: parseGenerateError(opened.payload, '模型已生成，但工作台拒绝了这份文档。'),
+        error: parseGenerateError(opened.payload, t('bridge.generated-refused')),
       }
     }
 
@@ -1289,7 +1443,7 @@ export function createStructUndoClient(options = {}) {
    *       canUndo?: boolean, canRedo?: boolean }>}
    */
   async function run(direction) {
-    const verb = direction === 'undo' ? '撤销' : '重做'
+    const verb = direction === 'undo' ? t('bridge.label.undo') : t('bridge.label.redo')
     const posted = await postJson(fetchImpl, `${baseUrl}${endpoints[direction]}`, {}, verb)
     if (!posted.ok) {
       // postJson 已经把 409 的服务端原因折进 error；保留两栈状态供按钮更新。
@@ -1309,7 +1463,7 @@ export function createStructUndoClient(options = {}) {
           message:
             typeof payload?.error === 'string' && payload.error !== ''
               ? payload.error
-              : `${verb}被服务端拒绝，但没有给出原因。`,
+              : t('bridge.action-rejected', { verb }),
           field: 'document',
         },
         ...historyFieldsOf(payload),
@@ -1399,7 +1553,7 @@ function createJsonRequester(baseUrl, fetchImpl, options = {}) {
         ok: false,
         error: {
           code: 'fetch-unavailable',
-          message: '当前环境没有 fetch，无法调用定义接口。',
+          message: t('bridge.no-fetch-definitions'),
           field: 'environment',
         },
       }
@@ -1412,7 +1566,10 @@ function createJsonRequester(baseUrl, fetchImpl, options = {}) {
         ok: false,
         error: {
           code: 'network-error',
-          message: `读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`,
+          message: t('bridge.read-path-failed', {
+            path,
+            message: error instanceof Error ? error.message : String(error),
+          }),
           field: 'network',
         },
       }
@@ -1445,7 +1602,7 @@ function createJsonRequester(baseUrl, fetchImpl, options = {}) {
         ok: false,
         error: {
           code: 'http-error',
-          message: `${path} 返回 HTTP ${response.status}，但没有可读的错误原因。`,
+          message: t('bridge.http-no-reason', { path, status: response.status }),
           field: 'body',
         },
         ...carried,
@@ -1639,7 +1796,7 @@ export function attachLoadCommands(source, options = {}) {
         ok: false,
         error: {
           code: 'generator-id-missing',
-          message: '缺少组合生成器 id：请先在生成器清单里选一个。',
+          message: t('bridge.generator-id-missing'),
         },
       }
     }
@@ -1666,7 +1823,14 @@ export function attachLoadCommands(source, options = {}) {
    */
   async function deleteCaseResult(caseName) {
     if (typeof caseName !== 'string' || caseName === '') {
-      return { ok: false, error: { code: 'case-name-missing', message: '缺少工况名。', field: 'caseName' } }
+      return {
+        ok: false,
+        error: {
+          code: 'case-name-missing',
+          message: t('bridge.case-name-missing'),
+          field: 'caseName',
+        },
+      }
     }
     const result = await postJson('/api/struct/case-results', {
       action: 'remove',
@@ -2187,7 +2351,7 @@ export function attachLockCommands(source, options = {}) {
         ok: false,
         error: {
           code: 'lock-invalid',
-          message: '模型锁只接受 true / false；缺字段或非布尔值一律拒绝。',
+          message: t('bridge.lock-invalid'),
           field: 'locked',
         },
       }
@@ -2230,7 +2394,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
 
   async function load() {
     if (typeof fetchImpl !== 'function') {
-      throw new Error('当前环境没有 fetch，无法读取结构工作台快照')
+      throw new Error(t('bridge.no-fetch-snapshot'))
     }
     const response = await fetchImpl(`${baseUrl}/api/struct/state`, {
       headers: { accept: 'application/json' },
@@ -2251,7 +2415,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
   function subscribe(handlers) {
     if (typeof EventSourceImpl !== 'function') {
       handlers.onError?.(
-        new Error('浏览器不支持 EventSource：只能显示首屏快照，收不到结构变更事件。'),
+        new Error(t('bridge.no-eventsource')),
       )
       return () => {}
     }
@@ -2290,7 +2454,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
       fetchImpl,
       `${baseUrl}/api/struct/combinations/result`,
       { name, fields: [...COMBINATION_VIEW_FIELDS] },
-      '计算荷载组合',
+      t('bridge.label.combination'),
     )
     if (!result.ok) throw new Error(result.error.message)
     const payload = result.payload
@@ -2302,7 +2466,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
       payload.result === null ||
       typeof payload.result !== 'object'
     ) {
-      throw new Error(`计算组合 ${JSON.stringify(name)} 的响应不完整。`)
+      throw new Error(t('bridge.combination-incomplete', { name: JSON.stringify(name) }))
     }
     return {
       ...(typeof payload.inputHash === 'string' && payload.inputHash !== ''
@@ -2407,10 +2571,10 @@ export async function readSolveStream(response, options = {}) {
   const onLog = typeof options.onLog === 'function' ? options.onLog : undefined
   const onStart = typeof options.onStart === 'function' ? options.onStart : undefined
   if (response?.body === null || response?.body === undefined) {
-    throw new Error('求解流没有响应体：宿主或浏览器不支持流式读取，请回退到 /api/solve。')
+    throw new Error(t('bridge.stream-no-body'))
   }
   if (typeof response.body.getReader !== 'function') {
-    throw new Error('求解流响应体不是可读流（缺 getReader）：请回退到 /api/solve。')
+    throw new Error(t('bridge.stream-not-readable'))
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -2431,12 +2595,13 @@ export async function readSolveStream(response, options = {}) {
       event = JSON.parse(line)
     } catch {
       throw new Error(
-        `求解流第 ${lineNumber} 行不是合法 JSON：${line.slice(0, 120)}` +
-          '（服务端与客户端版本可能不一致）。',
+        t('bridge.stream-invalid-json', { line: lineNumber, text: line.slice(0, 120) }),
       )
     }
     if (event === null || typeof event !== 'object') {
-      throw new Error(`求解流第 ${lineNumber} 行不是对象：${line.slice(0, 120)}。`)
+      throw new Error(
+        t('bridge.stream-not-object', { line: lineNumber, text: line.slice(0, 120) }),
+      )
     }
     if (event.type === 'start') {
       // 只有第一行才是 start；重复出现说明服务端契约坏了，但不必因此让求解失败
@@ -2466,7 +2631,7 @@ export async function readSolveStream(response, options = {}) {
     }
     if (event.type === 'result') {
       if (event.result === null || typeof event.result !== 'object') {
-        throw new Error(`求解流第 ${lineNumber} 行是 result，但缺少 result 对象。`)
+        throw new Error(t('bridge.stream-missing-result', { line: lineNumber }))
       }
       result = event.result
       sawResult = true
@@ -2481,15 +2646,17 @@ export async function readSolveStream(response, options = {}) {
       const message =
         typeof event.error?.message === 'string' && event.error.message !== ''
           ? event.error.message
-          : '求解失败（服务端未给出原因）。'
+          : t('bridge.solve-failed-no-reason')
       const error = new Error(message)
       if (typeof event.error?.code === 'string') error.code = event.error.code
       streamError = error
       return
     }
     throw new Error(
-      `求解流第 ${lineNumber} 行了未知事件类型 ${JSON.stringify(event.type)}：` +
-        '只接受 start / log / result / cancelled / error。',
+      t('bridge.stream-unknown-event', {
+        line: lineNumber,
+        type: JSON.stringify(event.type),
+      }),
     )
   }
 
@@ -2509,15 +2676,12 @@ export async function readSolveStream(response, options = {}) {
   if (buffer !== '') handleLine(buffer)
   if (streamError !== undefined) throw streamError
   if (cancelled && !sawResult) {
-    const error = new Error('已取消求解：服务端已终止后台 worker，本次没有产生结果。')
+    const error = new Error(t('bridge.solve-cancelled'))
     error.code = 'solve-cancelled'
     throw error
   }
   if (!sawResult) {
-    throw new Error(
-      '求解流在返回结果前结束（没有 {type:"result"} 行）：服务端可能中途崩溃或连接被中断。' +
-        '请重试；若反复出现，刷新页面后重试。',
-    )
+    throw new Error(t('bridge.stream-ended'))
   }
   return result
 }
@@ -2559,7 +2723,7 @@ export async function runSolveStream(options = {}) {
         ? globalThis.fetch
         : undefined
   if (fetchImpl === undefined) {
-    throw new Error('当前环境没有 fetch：无法发起求解流请求。')
+    throw new Error(t('bridge.no-fetch-solve-stream'))
   }
   let response
   try {
@@ -2574,14 +2738,20 @@ export async function runSolveStream(options = {}) {
     })
   } catch (error) {
     if (isAbortError(error)) throw error
-    throw new Error(`求解流请求失败：${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(
+      t('bridge.solve-stream-request-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    )
   }
   if (response.ok !== true) {
     const text = await readErrorText(response)
     const error = new Error(
       text !== ''
         ? text
-        : `求解流失败（HTTP ${response.status ?? '未知'}）：服务端没有返回可读原因。`,
+        : t('bridge.solve-stream-http-failed', {
+            status: response.status ?? t('bridge.unknown'),
+          }),
     )
     // 404/405 = 这个宿主还没有流式端点：调用方可以据此**明确回退**旧 run，
     // 而不是把"路由不存在"当成一次求解失败。
@@ -2618,13 +2788,10 @@ export async function cancelSolveRequest(options = {}) {
         ? globalThis.fetch
         : undefined
   if (fetchImpl === undefined) {
-    throw new Error('当前环境没有 fetch：无法发起取消请求。')
+    throw new Error(t('bridge.no-fetch-cancel'))
   }
   if (typeof options.solveId !== 'string' || options.solveId === '') {
-    throw new Error(
-      '取消求解需要 solveId：它来自求解流首行 {type:"start", solveId}；' +
-        '还没有拿到 id 说明求解尚未真正开始。',
-    )
+    throw new Error(t('bridge.cancel-needs-id'))
   }
   let response
   try {
@@ -2635,8 +2802,9 @@ export async function cancelSolveRequest(options = {}) {
     })
   } catch (error) {
     throw new Error(
-      `取消请求失败：${error instanceof Error ? error.message : String(error)}。` +
-        '求解可能仍在进行；请等待结果，或刷新页面后重试。',
+      t('bridge.cancel-request-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
     )
   }
   let payload = null
@@ -2651,7 +2819,9 @@ export async function cancelSolveRequest(options = {}) {
         ? payload.error.message
         : typeof payload?.error === 'string' && payload.error !== ''
           ? payload.error
-          : `取消失败（HTTP ${response.status ?? '未知'}）：服务端没有返回可读原因。`
+          : t('bridge.cancel-http-failed', {
+              status: response.status ?? t('bridge.unknown'),
+            })
     const error = new Error(message)
     if (typeof payload?.error?.code === 'string') error.code = payload.error.code
     throw error

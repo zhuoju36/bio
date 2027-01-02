@@ -29,7 +29,7 @@
 | 非线性 / 减隔震 / Pushover | 已有共旋杆壳、Crisfield 弧长、小位移 `frame3d-plastic`（4 个独立标量铰，无 P-M/My-Mz 相关、不支持共旋）、`hex8-j2`（仅 hex8）；**缺**成品 Pushover（`displacement-control` 抛错，内核仅有暖启动积木 `solveNonlinearIncremental` 未接）、非线性时程积分（`transient.rs` 为常刚度线性且时程结果无构件内力/反力历程）、滞回减隔震支座、gap/hook、非线性 F-D 曲线、6×6 耦合 Link、纤维梁单元进整体求解（fem-rs `ROADMAP` Non-Goals 列有“接触/摩擦”） | 线性抗震直接复用；非线性抗震与减隔震属**后期内核专项**，不能靠 TS 插件硬凑 |
 | 构件验算与规范 | `CheckSpec`/`ctx.structChecks` 样板仅 3 条（ADR-0018 三态契约，非 `CheckSpec` 的四材料设计插件各自 `ctx.provide('xxxDesign')` 独立运行）。混插件仅放行单 `rect` 梁柱（无预应力/箱梁/裂缝宽度/受扭，C20–C60）；钢插件限双轴对称 `h/box/ring` 且拒 `taper`（纯弯 φb 未做，无抗剪/抗扭/疲劳/节点）；铝/木与桥无关；无任何 JTG/TB 组合与条文 | **JTG 构件验算主体新建独立包**；设计插件工程外壳抽共享库复用 |
 | 截面 M-φ / P-M | 已有 `fiber-section.ts`（支持多 part + `rebar-layer` 点筋）、`moment-curvature.ts`（`momentCurvature`、`pmInteraction`）及工作台“截面分析…”对话框（UI 写死 `angle=0`、只单向标量力臂扫描、无钢绞线本构） | **增强底座现有模块**，不另造孤立 GSD 插件 |
-| 出图与工程量 | `bio-plugin-struct-drawings` 只做显式组轴测构成图与三视图 2×2（只画 `frame`、外接矩形盒棱未消隐、版面只有 line/circle/text、自写 DXF 只含 LINE/CIRCLE/TEXT、导出 SVG/DXF/PNG，无 PDF/DIMENSION）；底层 `draft-rs` 有 DXF 读写、DWG 读（acadrust sidecar）、线性/对齐 DIMENSION 写出。`material-takeoff` 只按材料汇总体积/质量并导 CSV/JSON | 新建桥梁出图插件，纸张/图框/下载辅助可借，DXF 导出接 `draft-rs`；工程量扩展分跨/节段/钢束统计 |
+| 出图与工程量 | `bio-plugin-struct-drawings` 只做显式组轴测构成图与三视图 2×2（只画 `frame`、外接矩形盒棱未消隐、版面只有 line/circle/text、自写 DXF 只含 LINE/CIRCLE/TEXT、导出 SVG/DXF/PNG，无 PDF/DIMENSION）；底层 `draft-rs` 有 DXF 读写、DWG 读（acadrust sidecar）、线性/对齐 DIMENSION 写出。`quantity-takeoff` 按编组汇总体积/重量/质量与内外表面积并导 CSV/JSON | 新建桥梁出图插件，纸张/图框/下载辅助可借，DXF 导出接 `draft-rs`；工程量扩展分跨/节段/钢束统计 |
 | 外部接口 | `.s2k` 导入导出硬编码在宿主（非插件扩展点，导出恒 `IsCurved=No` 且丢 `link`/弹簧/温度/初应变）；DXF 线/面导入有 `planDxfImport`；无 `.mct` 导入器；无 Revit/Tekla/YJK/PKPM/STAAD 真实接口 | 自建 MCT 文本导入工具用于商业软件对拍与存量迁移 |
 
 ---
@@ -89,7 +89,7 @@
 ### 3.4 底座直接增强（不新建插件）
 
 1. **截面分析与任意截面编辑器**：扩展 `fiber-section.ts` 支持多边形外轮廓与孔洞（含 `general` 明确排除的语义保持），`constitutive.ts` 增加预应力钢绞线本构（含张拉初应变与松弛/有效应力水平），`moment-curvature.ts` 提供真正耦合 `My–Mz` 的 PMM 包络面，工作台 `section-analysis-dialog.js` 暴露 `directionAngle`/`angles` 与多边形绘制、任意 `rebar-layer.positions` 布点（底层 `positions` 已支持任意坐标，只缺交互画布）。
-2. **文档材料库与钢绞线 `kind`**：若 `StructMaterialKind` 需要新增 `'strand'`/`'tendon'` 枚举或复用 `'rebar'`/`'steel'` 加子类型，按 v9 向后兼容规则评审并同步文档校验、显示映射与材料统计归类。
+2. **文档材料库与钢绞线 `kind`**：若 `StructMaterialKind` 需要新增 `'strand'`/`'tendon'` 枚举或复用 `'rebar'`/`'steel'` 加子类型，按 v9 向后兼容规则评审并同步文档校验、显示映射与工程量统计归类。
 3. **通用 `fileImporters` 注册槽与插件写路由锁包装**：把宿主现在硬编码的 `/api/struct/multistory` 锁包装、S2K 专用端点泛化为按前缀声明 `requiresModelLock` / `recordsHistory` 的机制，消除“加一个专业就往 `server.ts` 写硬编码特判”的坏味道。
 
 ---

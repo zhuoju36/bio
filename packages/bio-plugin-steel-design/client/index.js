@@ -12,13 +12,13 @@
  * | `steel.run-combinations` | **选择组合验算**（只由用户点击；先选组合，再按所选组合运行） |
  * | `steel.results` | 打开结果对话框（默认控制项；点「查询」才取数） |
  * | `steel.cloud` | 三维视口 D/C 云图（P331；无 provider/旧宿主给回退提示） |
- * | `steel.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**（P308 用户裁决）：结果只在对话框里看，右栏不出现
  * 「钢结构设计」标签。禁用插件后这些命令、对话框与「构件设计」页签里的钢结构
  * 分组一起消失（客户端模块不加载），基础结构插件完全不受影响。
  */
 
+import { t } from './i18n.js'
 import { steelApi } from './api.js'
 import { switchToCloudView } from './cloud-view.js'
 import {
@@ -27,7 +27,6 @@ import {
   runDisabledReasonOf,
 } from './command-state.js'
 import {
-  openExportDialog,
   openGroupsDialog,
   openMemberPickerDialog,
   openPreferencesDialog,
@@ -61,9 +60,6 @@ const ICON_RESULT =
 const ICON_CLOUD =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12M17 6v12" stroke-dasharray="2 4"/></svg>'
-const ICON_EXPORT =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 19h16"/></svg>'
 
 /**
  * 打开结果对话框。失败不抛给功能区：错误原因写进对话框/通知。
@@ -75,7 +71,7 @@ function showResults(api, tab) {
   try {
     openSteelResultsDialog(api, { tab })
   } catch (error) {
-    api.notify?.(`打开钢结构结果失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    api.notify?.(t('steel.ui.could-not-open-steel-results-message', { message: error instanceof Error ? error.message : String(error) }), 'error')
   }
 }
 
@@ -137,58 +133,58 @@ export default {
     void designState.refresh()
     command({
       id: 'steel.preferences',
-      title: '首选项',
+      title: () => t('steel.ui.preferences'),
       group: 'member-steel',
-      groupLabel: '钢结构',
+      groupLabel: () => t('steel.ui.steel'),
       // 同材料 8 个命令共享一个分组；order 同时决定组内顺序和「构件设计」页签内
       // 四个材料分组的排列（钢结构 10s → 混凝土 20s → 铝合金 30s → 木结构 40s）。
       order: 10,
       size: 'small',
       icon: ICON_PREFERENCES,
-      hint: '规范版本、结构体系、抗震、默认 K/L/Cb/β、截面分类、D/C 限值',
+      hint: t('steel.ui.code-version-structural-system-seismic-default-k-l-cb-section-class-d'),
       run: () => {
         openPreferencesDialog(api).catch((error) =>
-          api.notify?.(`打开首选项失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('steel.ui.could-not-open-preferences-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'steel.groups',
-      title: '设计组',
+      title: () => t('steel.ui.design-group'),
       group: 'member-steel',
       order: 11,
       size: 'small',
       icon: ICON_GROUP,
-      hint: '组名 + 构件集合 + 组级覆盖项（一个构件只属于一个组）',
+      hint: t('steel.ui.group-name-member-set-group-overrides-a-member-belongs-to-one-group'),
       run: () => {
         openGroupsDialog(api).catch((error) =>
-          api.notify?.(`打开设计组失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('steel.ui.could-not-open-design-groups-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'steel.overrides',
-      title: '构件覆盖项',
+      title: () => t('steel.ui.member-overrides'),
       group: 'member-steel',
       order: 12,
       size: 'small',
       icon: ICON_OVERRIDE,
-      hint: 'K/L、Cb/Cm、β、截面分类、设计截面、抗震等级、D/C 限值（优先级最高）',
+      hint: t('steel.ui.k-l-cb-cm-section-class-design-section-seismic-grade-d-c-limit'),
       run: () => {
         openMemberPickerDialog(api).catch((error) =>
-          api.notify?.(`打开覆盖项失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
+          api.notify?.(t('steel.ui.could-not-open-overrides-message', { message: error instanceof Error ? error.message : String(error) }), 'error'),
         )
       },
     })
     command({
       id: 'steel.run',
-      title: '运行验算',
+      title: () => t('steel.ui.run-design-check'),
       group: 'member-steel',
-      groupLabel: '钢结构',
+      groupLabel: () => t('steel.ui.steel'),
       order: 13,
       size: 'large',
       icon: ICON_RUN,
-      hint: '用户点击触发；读最近一次成功求解结果，不做求解',
+      hint: t('steel.ui.triggered-by-user-click-reads-the-latest-successful-analysis-result'),
       // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
@@ -210,13 +206,13 @@ export default {
     })
     command({
       id: 'steel.run-combinations',
-      title: '选择组合验算…',
+      title: () => t('steel.ui.check-selected-combinations'),
       group: 'member-steel',
-      groupLabel: '钢结构',
+      groupLabel: () => t('steel.ui.steel'),
       order: 14,
       size: 'small',
       icon: ICON_COMBINATIONS,
-      hint: '选择本次要验算的组合（可多选）；未选组合不参与结果与 D/C 汇总',
+      hint: t('steel.ui.choose-combinations-for-this-run-multiple-allowed-unselected'),
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
       run: async () => {
@@ -224,7 +220,7 @@ export default {
           const state = await steelApi.state()
           const combinations = Array.isArray(state.combinations) ? state.combinations : []
           if (combinations.length === 0) {
-            api.notify?.('当前没有可用的荷载组合：请先在文档中定义组合，并确保组合引用的工况都已完成求解。', 'info')
+            api.notify?.(t('steel.ui.no-load-combinations-are-available-define-combinations-in-the'), 'info')
             return
           }
           const selected = await openRunCombinationsDialog(api, { combinations })
@@ -239,7 +235,7 @@ export default {
           void designState.refresh()
         } catch (error) {
           api.notify?.(
-            `选择验算组合失败：${error instanceof Error ? error.message : String(error)}`,
+            t('steel.ui.could-not-choose-check-combinations-message', { message: error instanceof Error ? error.message : String(error) }),
             'error',
           )
         }
@@ -247,19 +243,19 @@ export default {
     })
     command({
       id: 'steel.results',
-      title: '结果',
+      title: () => t('steel.ui.results'),
       group: 'member-steel',
-      groupLabel: '钢结构',
+      groupLabel: () => t('steel.ui.steel'),
       order: 15,
       size: 'small',
       icon: ICON_RESULT,
-      hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
+      hint: t('steel.ui.governing-items-result-table-d-c-statistics-system-limits-the-dialog'),
       // P333：默认停在「控制项」；打开时不加载构件/结果表数据。
       run: () => showResults(api),
     })
     command({
       id: 'steel.cloud',
-      title: 'D/C 云图',
+      title: () => t('steel.ui.d-c-cloud-map'),
       group: 'member-steel',
       order: 16,
       size: 'small',
@@ -270,28 +266,14 @@ export default {
       // P331：优先在三维视口里按 D/C 着色（与位移结果同一套色阶/色条）。
       // P333：结果对话框不再有 D/C 云图页签，因此旧宿主/无 provider 时只给
       // **可操作提示**（不偷偷退回另一个窗口里的第二入口）。
-      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主提示不支持',
+      hint: t('steel.ui.colors-members-in-the-3d-view-by-governing-d-c-with-color-bar-older'),
       run: () => {
         if (!switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)) {
           api.notify?.(
-            '当前宿主不支持三维 D/C 云图（缺 api.structResultView）；请在结果对话框「D/C 统计」查看分布。',
+            t('steel.ui.this-host-does-not-support-the-3d-d-c-cloud-map-missing-api'),
             'warn',
           )
         }
-      },
-    })
-    command({
-      id: 'steel.export',
-      title: '导出报告',
-      group: 'member-steel',
-      order: 17,
-      size: 'small',
-      icon: ICON_EXPORT,
-      hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果）',
-      run: () => {
-        openExportDialog(api).catch((error) =>
-          api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
-        )
       },
     })
     return () => {

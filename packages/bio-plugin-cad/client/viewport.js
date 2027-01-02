@@ -76,10 +76,11 @@ import {
   validateStyleName,
 } from './styles.js'
 import { TOOLS, createToolSession } from './tools.js'
+import { t } from './i18n.js'
 
 export const draftViewportPanel = {
   id: 'draft-viewport',
-  title: '图纸',
+  title: t("cad.viewport.drawing"),
   slot: 'main',
   order: 20,
   icon: '▱',
@@ -271,7 +272,7 @@ export const draftViewportPanel = {
     let dimStyleCurrent = resolveStyleName(null, dimStyles)
     let textStyleCurrent = resolveStyleName(null, textStyles)
     /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
-    let currentLayer = '梁'
+    let currentLayer = t("cad.editor.beam")
     /** 布局页（DXF LAYOUT；随保存写出，见 layouts.js）。 */
     let layouts = []
     /** 当前空间：'model' 或布局 id。 */
@@ -408,7 +409,7 @@ export const draftViewportPanel = {
         const annotationTool = pendingText.tool
         if (pendingText.step === 'height') {
           return {
-            text: '文字高度（Enter 使用默认）（Esc 取消）',
+            text: t("cad.viewport.text-height-enter-uses-default-esc-cancels"),
             active: true,
             tool: annotationTool,
             step: 'height',
@@ -419,7 +420,7 @@ export const draftViewportPanel = {
         }
         if (pendingText.step === 'angle') {
           return {
-            text: '旋转角度（度，Enter 使用 0）（Esc 取消）',
+            text: t("cad.viewport.rotation-angle-degrees-enter-uses-0-esc-cancels"),
             active: true,
             tool: annotationTool,
             step: 'angle',
@@ -429,7 +430,7 @@ export const draftViewportPanel = {
           }
         }
         return {
-          text: '输入文字内容，回车确认（Esc 取消）',
+          text: t("cad.viewport.enter-the-text-content-and-press-enter-to-confir"),
           active: true,
           tool: annotationTool,
           step: 'text',
@@ -441,8 +442,8 @@ export const draftViewportPanel = {
       if (space === 'layout') {
         return {
           text: selectedViewportId === null
-            ? '布局空间：点击视口查看/修改；拖拽移动、右下角改大小（模型几何只读）'
-            : `布局空间：视口 #${selectedViewportId} 已选中（Del 删除，拖拽移动）`,
+            ? t("cad.viewport.layout-space-click-on-the-viewport-to-view-modif")
+            : t("cad.viewport.layout-space-viewport-p0-selected-del-to-delete", { p0: String(selectedViewportId) }),
           active: true,
           step: 'layout',
         }
@@ -450,7 +451,7 @@ export const draftViewportPanel = {
       // AutoCAD 点击-点击框选：第一点落下后提示"指定对角点"。
       if ((tool === 'select' || modifySession?.awaitingSelection) && boxAnchor !== null) {
         return {
-          text: '指定对角点（Esc/右键取消，Enter 完成）',
+          text: t("cad.viewport.specify-the-diagonal-point-esc-right-click-to-ca"),
           active: true,
           tool,
           step: 'box',
@@ -467,7 +468,7 @@ export const draftViewportPanel = {
       // dimLinear / dimAligned：初始无点按 Enter 进入「点选单条线段」模式。
       if (session.segmentPick === true) {
         return {
-          text: `${info.label}：点击一条线段（Enter 返回手动指定两点，Esc 取消）`,
+          text: t("cad.viewport.p0-click-on-a-line-enter-returns-to-manually-spe", { p0: String(info.label) }),
           active: true,
           tool,
           step: 'segment',
@@ -484,21 +485,21 @@ export const draftViewportPanel = {
           ? steps[Math.min(placed, steps.length - 1)]
           : info.hint ?? ''
       if ((tool === 'dimLinear' || tool === 'dimAligned') && placed === 0) {
-        stepText = `${stepText}（Enter 点选单条线段）`
+        stepText = t("cad.viewport.p0-enter-to-select-a-single-line", { p0: String(stepText) })
       }
       if (tool === 'circle' && session.started && session.mode === 'diameter') {
-        stepText = '指定圆的直径或 [半径(R)]'
+        stepText = t("cad.viewport.specify-the-diameter-or-radius-r-of-the-circle")
       } else if (tool === 'rectangle' && session.started && session.mode === 'dimensions') {
         stepText = session.rectLength === null
-          ? '指定矩形的长度或输入 长度,宽度'
-          : `指定矩形的宽度（已定长度 ${session.rectLength}）`
+          ? t("cad.viewport.specify-the-length-of-the-rectangle-or-enter-len")
+          : t("cad.viewport.specify-the-width-of-the-rectangle-definite-leng", { p0: String(session.rectLength) })
       }
       const toolOptions = typeof session.toolOptions === 'function' ? session.toolOptions() : []
       const canFinish =
         (tool === 'polyline' && session.started && session.pending.length >= 2) ||
         (tool === 'break' && session.started)
       return {
-        text: `${info.label}：${stepText}`,
+        text: t('cad.list.colon-pair', { left: String(info.label), right: String(stepText) }),
         active: true,
         tool,
         step: placed,
@@ -524,16 +525,16 @@ export const draftViewportPanel = {
       // 明确拒绝并说明去哪做，而不是在纸面坐标系里画出一堆模型坐标图元。
       if (space !== 'model' && next !== 'select') {
         const label = TOOLS[next]?.label ?? next
-        flashStatus(`布局空间不支持「${label}」：请先切到模型空间（状态栏或布局页签）`)
-        emitMessage('error', `布局空间不支持「${label}」：请先切到模型空间（状态栏或布局页签）`)
+        flashStatus(t("cad.viewport.the-layout-space-does-not-support-p0-please-swit", { p0: String(label) }))
+        emitMessage('error', t("cad.viewport.the-layout-space-does-not-support-p0-please-swit", { p0: String(label) }))
         return
       }
       tool = next
       const commandId = `tool:${next}`
       // 注释类工具落「标注」层（没有该层才退回当前层）；其余落当前层。
       const sessionLayer =
-        TOOLS[next]?.annotation === true && layerNames.includes('标注')
-          ? '标注'
+        TOOLS[next]?.annotation === true && layerNames.includes(t("cad.commands.dimension"))
+          ? t("cad.commands.dimension")
           : editor.inkLayer
       // 只有引导式修改命令走 modifySession；其余 session / points 走 createToolSession
       modifySession = GUIDED_MODIFY_TOOLS.has(next)
@@ -563,7 +564,7 @@ export const draftViewportPanel = {
       selectionBox = null
       selectionCrossing = false
       if (next !== 'select') {
-        emitMessage('echo', `命令: ${TOOLS[next]?.label ?? next}`)
+        emitMessage('echo', t("cad.viewport.command-p0", { p0: String(TOOLS[next]?.label ?? next) }))
       }
       // 已有预选时 ERASE/EXPLODE 跳过"选择对象"并立即执行（AutoCAD Verb-Noun）。
       if (modifySession !== null && modifySession.stage === 'apply') {
@@ -595,7 +596,7 @@ export const draftViewportPanel = {
       if (entry.kind === 'toggle') {
         const active = !entry.get(commandContext())
         entry.set(commandContext(), active)
-        emitMessage('info', `${entry.label}：${active ? '开' : '关'}`)
+        emitMessage('info', t('cad.list.colon-pair', { left: String(entry.label), right: String(active ? t("cad.tooltable.on") : t("cad.tooltable.off")) }))
         refresh()
         return
       }
@@ -604,7 +605,7 @@ export const draftViewportPanel = {
         setTool(command.slice('tool:'.length))
         return
       }
-      emitMessage('echo', `命令: ${entry.label}`)
+      emitMessage('echo', t("cad.viewport.command-p0", { p0: String(entry.label) }))
       void Promise.resolve(entry.run(commandContext())).then((result) => {
         if (result === undefined) return
         flashStatus(resultText(result))
@@ -838,14 +839,14 @@ export const draftViewportPanel = {
         refreshPrompt()
         emitMessage(
           'hint',
-          `请输入${pendingText.tool === 'leader' ? '引线文字' : '文字'}高度（Enter 使用默认 ${pendingText.defaultHeight}）`,
+          t("cad.viewport.please-enter-p0-height-enter-uses-default-p1", { p0: String(pendingText.tool === 'leader' ? t("cad.viewport.leader-text") : t("cad.commands.text")), p1: String(pendingText.defaultHeight) }),
         )
         refresh()
         return
       }
       if (result.entities.length > 0) {
         const ids = editor.addEntities(result.entities, TOOLS[tool].label)
-        emitMessage('info', `${TOOLS[tool]?.label ?? tool}：已创建 ${ids.length} 个图元`)
+        emitMessage('info', t("cad.viewport.p0-p1-entities-created", { p0: String(TOOLS[tool]?.label ?? tool), p1: String(ids.length) }))
       }
       if (result.points !== undefined && result.points.length > 0) {
         const commandId = `tool:${tool}`
@@ -863,7 +864,7 @@ export const draftViewportPanel = {
       if (session.started) return false
       const next = session.toggleSegmentPick()
       if (next === null) return false
-      emitMessage('hint', next ? '点选单条线段模式：请点击一条线段（Esc 取消）' : '已返回手动指定尺寸界线原点')
+      emitMessage('hint', next ? t("cad.viewport.click-single-line-mode-please-click-a-line-esc-t") : t("cad.viewport.returned-to-manually-specifying-extension-line-o"))
       refresh()
       return true
     }
@@ -913,19 +914,19 @@ export const draftViewportPanel = {
         emitMessage(
           'hint',
           entity === null
-            ? '未点中线段：请点击一条直线（Esc 取消）'
-            : '只能选择直线段（当前图元不是线段）：请重新点击（Esc 取消）',
+            ? t("cad.viewport.unpointed-midline-please-click-a-line-esc-to-can")
+            : t("cad.viewport.only-lines-can-be-selected-the-current-entity-is"),
         )
         refresh()
         return
       }
       const result = session.pickSegment(segment)
       if (result?.handled !== true) {
-        emitMessage('hint', result?.message ?? '无法使用该线段：请重新点击（Esc 取消）')
+        emitMessage('hint', result?.message ?? t("cad.viewport.the-line-cannot-be-used-please-click-again-esc-t"))
         refresh()
         return
       }
-      emitMessage('hint', '已选择线段：请指定尺寸线位置')
+      emitMessage('hint', t("cad.viewport.line-segment-selected-please-specify-the-dimensi"))
       refresh()
     }
 
@@ -1153,7 +1154,7 @@ export const draftViewportPanel = {
       if (samePoint) {
         if (!anchor.additive) {
           editor.clearSelection()
-          flashStatus('已取消选择')
+          flashStatus(t("cad.viewport.selection-cleared"))
         }
         refresh()
         return
@@ -1167,12 +1168,12 @@ export const draftViewportPanel = {
           if (anchor.additive) {
             // Shift + 框选：从当前选择集移除（AutoCAD 习惯）。
             const removed = editor.removeSelection(ids)
-            flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
+            flashStatus(t("cad.viewport.p0remove-p1-entities", { p0: String(mode === 'window' ? t("cad.viewport.window") : t("cad.viewport.crossing")), p1: String(removed) }))
           } else {
             const merged = new Set(editor.selection)
             for (const id of ids) merged.add(id)
             editor.setSelection([...merged])
-            flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 已选 ${merged.size} 个图元`)
+            flashStatus(t("cad.viewport.p0-p1-entities-selected", { p0: String(mode === 'window' ? t("cad.viewport.window-selection") : t("cad.viewport.crossing-selection")), p1: String(merged.size) }))
           }
         }
         refreshPrompt()
@@ -1182,11 +1183,11 @@ export const draftViewportPanel = {
       if (anchor.additive) {
         // Shift + 框选：从选择集里移除（AutoCAD 习惯）
         const removed = editor.removeSelection(ids)
-        flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
+        flashStatus(t("cad.viewport.p0remove-p1-entities", { p0: String(mode === 'window' ? t("cad.viewport.window") : t("cad.viewport.crossing")), p1: String(removed) }))
       } else {
         editor.setSelection(ids)
         flashStatus(
-          `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
+          t("cad.viewport.p0-select-p1-entities", { p0: String(mode === 'window' ? t("cad.viewport.window-selection") : t("cad.viewport.crossing-selection")), p1: String(ids.length) }),
         )
       }
       refresh()
@@ -1229,7 +1230,7 @@ export const draftViewportPanel = {
         // 功能区/状态栏/属性面板只关心"是不是布局"，拿 id 去比会永远不相等。
         space: space === 'model' ? 'model' : 'layout',
         spaceId: space === 'model' ? null : space,
-        spaceName: layout?.name ?? '模型空间',
+        spaceName: layout?.name ?? t("cad.commands.model-space"),
         fileName: currentFile?.name ?? null,
         filePath: currentFile?.path ?? null,
         /** 2D 的「● 未保存」：命令栈深度与上次保存/打开的基线不同。 */
@@ -1293,7 +1294,7 @@ export const draftViewportPanel = {
       const missingText =
         missingNow.length === 0
           ? ''
-          : `${formatCount(missingNow.length)} 个块未加载：点此打开块管理器按需加载`
+          : t("cad.viewport.p0-chunks-not-loaded-click-here-to-open-the-chun", { p0: String(formatCount(missingNow.length)) })
       if (missingNotice.textContent !== missingText) missingNotice.textContent = missingText
       missingNotice.style.display = missingText === '' ? 'none' : 'block'
       draw()
@@ -1508,10 +1509,10 @@ export const draftViewportPanel = {
         emitMessage(
           'hint',
           step === 'height'
-            ? '请在命令栏输入文字高度（Enter 使用默认，Esc 取消）'
+            ? t("cad.viewport.please-enter-the-text-height-in-the-command-bar")
             : step === 'angle'
-              ? '请在命令栏输入旋转角度（Enter 使用 0，Esc 取消）'
-              : '请在命令栏输入文字内容（Esc 取消）',
+              ? t("cad.viewport.please-enter-the-rotation-angle-in-the-command-b")
+              : t("cad.viewport.please-enter-text-in-the-command-bar-esc-to-canc"),
         )
         refresh()
         return
@@ -1747,7 +1748,7 @@ export const draftViewportPanel = {
         hoverGrip = null
         if (moved) {
           const changed = editor.stretchGrip(grip, worldX, worldY)
-          flashStatus(changed > 0 ? `夹点拉伸 ${changed} 个图元` : '夹点没有产生有效几何')
+          flashStatus(changed > 0 ? t("cad.viewport.grip-extrude-p0-entities", { p0: String(changed) }) : t("cad.viewport.grips-do-not-produce-valid-geometry"))
         }
         refresh()
         return
@@ -1920,7 +1921,7 @@ export const draftViewportPanel = {
         // 空闲时 Enter / 空格重复上一个命令（AutoCAD 习惯）
         if (lastCommand !== null) {
           event.preventDefault()
-          emitMessage('echo', `命令: ${COMMANDS[lastCommand]?.label ?? lastCommand}`)
+          emitMessage('echo', t("cad.viewport.command-p0", { p0: String(COMMANDS[lastCommand]?.label ?? lastCommand) }))
           handleCommand(lastCommand)
         }
         return
@@ -2057,7 +2058,7 @@ export const draftViewportPanel = {
           body: JSON.stringify(drawingPayload()),
         })
         const payload = await response.json()
-        if (!response.ok) throw new Error(payload.error ?? `导出失败（HTTP ${response.status}）`)
+        if (!response.ok) throw new Error(payload.error ?? t("cad.viewport.export-failed-http-p0", { p0: String(response.status) }))
         const binary = atob(payload.data)
         const bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
@@ -2067,16 +2068,16 @@ export const draftViewportPanel = {
         link.download = 'bio-export.dxf'
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-        return ok(`已导出 ${payload.bytes} 字节`)
+        return ok(t("cad.viewport.p0-bytes-exported", { p0: String(payload.bytes) }))
       } catch (failure) {
-        return noChange(`导出失败：${failure.message}`)
+        return noChange(t("cad.viewport.export-failed-p0", { p0: String(failure.message) }))
       }
     }
 
     /** 导出布局：把当前图纸（含 LAYOUT/VIEWPORT）写成 DXF 并下载。 */
     async function exportLayout() {
       const layout = activeLayout() ?? layouts[0] ?? null
-      if (layout === null) return { ok: false, message: '还没有布局：先点布局页签的「+」新建一个' }
+      if (layout === null) return { ok: false, message: t("cad.viewport.there-is-no-layout-yet-first-click-the-on-the-la") }
       resolveAutoFit(layout)
       try {
         const response = await fetch('/api/draft/save', {
@@ -2085,7 +2086,7 @@ export const draftViewportPanel = {
           body: JSON.stringify(drawingPayload()),
         })
         const payload = await response.json()
-        if (!response.ok) throw new Error(payload.error ?? `导出布局失败（HTTP ${response.status}）`)
+        if (!response.ok) throw new Error(payload.error ?? t("cad.viewport.failed-to-export-layout-http-p0", { p0: String(response.status) }))
         const binary = atob(payload.data)
         const bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
@@ -2098,10 +2099,10 @@ export const draftViewportPanel = {
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
         return {
           ok: true,
-          message: `已导出布局「${layout.name}」（${layout.viewports.length} 个视口，${payload.bytes} 字节）`,
+          message: t("cad.viewport.exported-layout-p0-p1-viewports-p2-bytes", { p0: String(layout.name), p1: String(layout.viewports.length), p2: String(payload.bytes) }),
         }
       } catch (failure) {
-        return { ok: false, message: `导出布局失败：${failure.message}` }
+        return { ok: false, message: t("cad.viewport.failed-to-export-layout-p0", { p0: String(failure.message) }) }
       }
     }
 
@@ -2154,11 +2155,11 @@ export const draftViewportPanel = {
     /** 名称合法性：空、过长、重名都拒绝并给可操作原因。 */
     function validateLayerName(name) {
       const trimmed = typeof name === 'string' ? name.trim() : ''
-      if (trimmed === '') return { ok: false, message: '图层名不能为空' }
-      if (trimmed.length > 64) return { ok: false, message: '图层名最多 64 个字符' }
+      if (trimmed === '') return { ok: false, message: t("cad.layers.layer-name-cannot-be-empty") }
+      if (trimmed.length > 64) return { ok: false, message: t("cad.layers.layer-name-can-be-up-to-64-characters") }
       syncLayerNames()
       if (layerNames.includes(trimmed)) {
-        return { ok: false, message: `图层「${trimmed}」已存在` }
+        return { ok: false, message: t("cad.viewport.layer-p0-already-exists", { p0: String(trimmed) }) }
       }
       return { ok: true, name: trimmed }
     }
@@ -2170,14 +2171,14 @@ export const draftViewportPanel = {
       layerNames = [...new Set(layerNames)]
       currentLayer = checked.name
       editor.inkLayer = currentLayer
-      emitMessage('info', `已新建图层「${currentLayer}」并设为当前层`)
+      emitMessage('info', t("cad.viewport.layer-p0-has-been-created-and-set-as-the-current", { p0: String(currentLayer) }))
       refresh()
-      return { ok: true, message: `已新建图层「${currentLayer}」并设为当前层` }
+      return { ok: true, message: t("cad.viewport.layer-p0-has-been-created-and-set-as-the-current", { p0: String(currentLayer) }) }
     }
 
     function setLayerVisible(name, visible) {
       syncLayerNames()
-      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      if (!layerNames.includes(name)) return { ok: false, message: t("cad.viewport.layer-p0-does-not-exist", { p0: String(name) }) }
       if (visible === true) editor.hiddenLayers.delete(name)
       else editor.hiddenLayers.add(name)
       // 隐藏的层不参与选择/捕捉：清掉该层上的选中项，避免"看不见却能动"。
@@ -2188,17 +2189,17 @@ export const draftViewportPanel = {
         if (ids.length > 0) editor.removeSelection(ids)
       }
       refresh()
-      return { ok: true, message: `图层「${name}」已${visible === true ? '显示' : '隐藏'}` }
+      return { ok: true, message: t("cad.viewport.layer-p0-has-been-p1", { p0: String(name), p1: String(visible === true ? t("cad.viewport.show") : t("cad.viewport.hide")) }) }
     }
 
     function setCurrentLayer(name) {
       syncLayerNames()
-      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      if (!layerNames.includes(name)) return { ok: false, message: t("cad.viewport.layer-p0-does-not-exist", { p0: String(name) }) }
       currentLayer = name
       editor.inkLayer = name
-      emitMessage('info', `当前图层：${name}`)
+      emitMessage('info', t("cad.viewport.current-layer-p0", { p0: String(name) }))
       refresh()
-      return { ok: true, message: `当前图层：${name}` }
+      return { ok: true, message: t("cad.viewport.current-layer-p0", { p0: String(name) }) }
     }
 
     /**
@@ -2212,10 +2213,10 @@ export const draftViewportPanel = {
       syncLayerNames()
       const previous = typeof from === 'string' ? from.trim() : ''
       if (!layerNames.includes(previous)) {
-        return { ok: false, message: `图层「${previous}」不存在` }
+        return { ok: false, message: t("cad.viewport.layer-p0-does-not-exist", { p0: String(previous) }) }
       }
       const next = typeof to === 'string' ? to.trim() : ''
-      if (next === previous) return { ok: true, message: `图层名未变：「${previous}」` }
+      if (next === previous) return { ok: true, message: t("cad.viewport.the-layer-name-remains-unchanged-p0", { p0: String(previous) }) }
       const checked = validateLayerName(next)
       if (checked.ok !== true) return checked
       const named = checked.name
@@ -2246,9 +2247,9 @@ export const draftViewportPanel = {
       if (drawing !== null && Array.isArray(drawing.layers)) {
         drawing.layers = [...layerNames]
       }
-      emitMessage('info', `图层「${previous}」已重命名为「${named}」`)
+      emitMessage('info', t("cad.viewport.layer-p0-has-been-renamed-p1", { p0: String(previous), p1: String(named) }))
       refresh()
-      return { ok: true, message: `图层「${previous}」已重命名为「${named}」` }
+      return { ok: true, message: t("cad.viewport.layer-p0-has-been-renamed-p1", { p0: String(previous), p1: String(named) }) }
     }
 
     /**
@@ -2260,10 +2261,10 @@ export const draftViewportPanel = {
      */
     function setLayerColor(name, color) {
       syncLayerNames()
-      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      if (!layerNames.includes(name)) return { ok: false, message: t("cad.viewport.layer-p0-does-not-exist", { p0: String(name) }) }
       const value = typeof color === 'string' ? color.trim().toLowerCase() : ''
       if (!/^#[0-9a-f]{6}$/.test(value)) {
-        return { ok: false, message: '图层颜色需要 #rrggbb 格式' }
+        return { ok: false, message: t("cad.viewport.layer-color-requires-rrggbb-format") }
       }
       layerColors.set(name, value)
       if (drawing !== null) {
@@ -2273,19 +2274,19 @@ export const draftViewportPanel = {
         drawing.layerColors = next
       }
       refresh()
-      return { ok: true, message: `图层「${name}」颜色：${value}` }
+      return { ok: true, message: t("cad.viewport.layer-p0-color-p1", { p0: String(name), p1: String(value) }) }
     }
 
     function setSelectedLayer(layer) {
       syncLayerNames()
-      if (!layerNames.includes(layer)) return { ok: false, message: `图层「${layer}」不存在` }
+      if (!layerNames.includes(layer)) return { ok: false, message: t("cad.viewport.layer-p0-does-not-exist", { p0: String(layer) }) }
       const result = editor.setLayerForSelected(layer)
       if (result.changed === true) {
         syncLayerNames()
         refresh()
-        return { ok: true, message: `已把 ${result.touched} 个图元改到图层「${layer}」` }
+        return { ok: true, message: t("cad.viewport.p0-entities-have-been-changed-to-layer-p1", { p0: String(result.touched), p1: String(layer) }) }
       }
-      return { ok: false, message: result.reason ?? '更改图层失败' }
+      return { ok: false, message: result.reason ?? t("cad.commands.failed-to-change-layer") }
     }
 
     /** 显示/隐藏选中图元所在图层（未选中时：全部隐藏则全显，否则全隐）。 */
@@ -2296,7 +2297,7 @@ export const draftViewportPanel = {
         selected.length > 0
           ? [...new Set(selected.map((entity) => entity.layer))]
           : layerNames
-      if (targets.length === 0) return { ok: false, message: '没有可切换的图层' }
+      if (targets.length === 0) return { ok: false, message: t("cad.viewport.no-layers-to-toggle") }
       const allHidden = targets.every((name) => editor.hiddenLayers.has(name))
       for (const name of targets) {
         if (allHidden) editor.hiddenLayers.delete(name)
@@ -2305,7 +2306,7 @@ export const draftViewportPanel = {
       refresh()
       return {
         ok: true,
-        message: `${targets.length} 个图层已${allHidden ? '显示' : '隐藏'}`,
+        message: t("cad.viewport.p0-layers-have-been-p1", { p0: String(targets.length), p1: String(allHidden ? t("cad.viewport.show") : t("cad.viewport.hide")) }),
       }
     }
 
@@ -2348,11 +2349,11 @@ export const draftViewportPanel = {
       if (blockEdit !== null) {
         return {
           ok: false,
-          message: `正在编辑块「${blockEdit.name}」：请先保存或取消，再切换布局（块编辑只在模型空间）`,
+          message: t("cad.viewport.editing-block-p0-please-save-or-cancel-first-the", { p0: String(blockEdit.name) }),
         }
       }
       const layout = layouts.find((page) => page.id === id)
-      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      if (layout === undefined) return { ok: false, message: t("cad.viewport.the-layout-does-not-exist-may-have-been-deleted") }
       ensureViewport(layout)
       space = layout.id
       selectedViewportId = null
@@ -2366,9 +2367,9 @@ export const draftViewportPanel = {
       session = null
       tool = 'select'
       fitLayoutView()
-      emitMessage('info', `已切换到布局「${layout.name}」`)
+      emitMessage('info', t("cad.viewport.switched-to-layout-p0", { p0: String(layout.name) }))
       refresh()
-      return { ok: true, message: `已切换到布局「${layout.name}」` }
+      return { ok: true, message: t("cad.viewport.switched-to-layout-p0", { p0: String(layout.name) }) }
     }
 
     function setSpaceTo(id) {
@@ -2381,9 +2382,9 @@ export const draftViewportPanel = {
         selectionBox = null
         selectionCrossing = false
         fit()
-        emitMessage('info', '已切换到模型空间')
+        emitMessage('info', t("cad.viewport.switched-to-model-space"))
         refresh()
-        return { ok: true, message: '已切换到模型空间' }
+        return { ok: true, message: t("cad.viewport.switched-to-model-space") }
       }
       return enterSpace(id)
     }
@@ -2391,7 +2392,7 @@ export const draftViewportPanel = {
     function toggleSpace() {
       if (space === 'model') {
         if (layouts.length === 0) {
-          const created = createLayout('布局1', DEFAULT_PAGE)
+          const created = createLayout(t("cad.tooltable.layout1"), DEFAULT_PAGE)
           layouts.push(created)
         }
         const target = layouts[0]
@@ -2426,7 +2427,7 @@ export const draftViewportPanel = {
           : layout.viewports.find((viewport) => viewport.id === selectedViewportId) ?? null
       return {
         space,
-        spaceName: layout?.name ?? '模型空间',
+        spaceName: layout?.name ?? t("cad.commands.model-space"),
         layouts: layouts.map(layoutSummary),
         layout: layout === null ? null : layoutSummary(layout),
         selectedViewport:
@@ -2446,39 +2447,39 @@ export const draftViewportPanel = {
     }
 
     function createLayoutPage(name) {
-      const normalized = normalizeLayoutName(name) ?? `布局${layouts.length + 1}`
+      const normalized = normalizeLayoutName(name) ?? t("cad.layouts.layoutp0", { p0: String(layouts.length + 1) })
       if (layouts.some((layout) => layout.name.toLowerCase() === normalized.toLowerCase())) {
-        return { ok: false, message: `布局「${normalized}」已存在` }
+        return { ok: false, message: t("cad.viewport.layout-p0-already-exists", { p0: String(normalized) }) }
       }
       const layout = createLayout(normalized, DEFAULT_PAGE)
       ensureViewport(layout)
       layouts.push(layout)
       const entered = enterSpace(layout.id)
       return entered.ok === true
-        ? { ok: true, message: `已新建布局「${layout.name}」` }
+        ? { ok: true, message: t("cad.viewport.new-layout-p0-has-been-created", { p0: String(layout.name) }) }
         : entered
     }
 
     function renameLayoutPage(id, name) {
       const layout = layouts.find((page) => page.id === id)
-      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      if (layout === undefined) return { ok: false, message: t("cad.viewport.the-layout-does-not-exist-may-have-been-deleted") }
       const normalized = normalizeLayoutName(name)
-      if (normalized === null) return { ok: false, message: '布局名不能为空' }
+      if (normalized === null) return { ok: false, message: t("cad.viewport.layout-name-cannot-be-empty") }
       if (
         layouts.some(
           (page) => page.id !== id && page.name.toLowerCase() === normalized.toLowerCase(),
         )
       ) {
-        return { ok: false, message: `布局「${normalized}」已存在` }
+        return { ok: false, message: t("cad.viewport.layout-p0-already-exists", { p0: String(normalized) }) }
       }
       layout.name = normalized
       refresh()
-      return { ok: true, message: `布局已重命名为「${normalized}」` }
+      return { ok: true, message: t("cad.viewport.layout-has-been-renamed-p0", { p0: String(normalized) }) }
     }
 
     function deleteLayoutPage(id) {
       const layout = layouts.find((page) => page.id === id)
-      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      if (layout === undefined) return { ok: false, message: t("cad.viewport.the-layout-does-not-exist-may-have-been-deleted") }
       layouts = layouts.filter((page) => page.id !== id)
       if (space === id) {
         space = 'model'
@@ -2486,15 +2487,15 @@ export const draftViewportPanel = {
         fit()
       }
       // 布局不写盘（draft-rs 无 LAYOUT 表）：删除即不可恢复，说明白。
-      emitMessage('hint', `已删除布局「${layout.name}」（布局只在当前会话，删除不可恢复）`)
+      emitMessage('hint', t("cad.viewport.layout-p0-has-been-deleted-the-layout-is-only-in", { p0: String(layout.name) }))
       refresh()
-      return { ok: true, message: `已删除布局「${layout.name}」` }
+      return { ok: true, message: t("cad.viewport.layout-p0-deleted", { p0: String(layout.name) }) }
     }
 
     function createViewportForLayout() {
       const layout = activeLayout()
       if (layout === null) {
-        return { ok: false, message: '请先切换到布局空间（状态栏或「布局」页签）' }
+        return { ok: false, message: t("cad.viewport.please-switch-to-the-layout-space-first-status-b") }
       }
       const offset = (layout.viewports.length % 5) * 12
       const viewport = createLayoutViewport(layout, {
@@ -2507,82 +2508,82 @@ export const draftViewportPanel = {
       layout.viewports = [...layout.viewports, viewport]
       resolveAutoFit(layout)
       selectedViewportId = viewport.id
-      emitMessage('info', `已新建视口 #${viewport.id}`)
+      emitMessage('info', t("cad.viewport.viewport-p0-created", { p0: String(viewport.id) }))
       refresh()
-      return { ok: true, message: `已新建视口 #${viewport.id}` }
+      return { ok: true, message: t("cad.viewport.viewport-p0-created", { p0: String(viewport.id) }) }
     }
 
     function updateViewportById(id, patch) {
       const layout = activeLayout()
-      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      if (layout === null) return { ok: false, message: t("cad.viewport.please-switch-to-the-layout-space-first") }
       const viewportId = id ?? selectedViewportId
       if (viewportId === null || viewportId === undefined) {
-        return { ok: false, message: '请先在布局里选中一个视口' }
+        return { ok: false, message: t("cad.viewport.please-select-a-viewport-in-the-layout-first") }
       }
       const changes = {}
       for (const key of ['x', 'y', 'width', 'height']) {
         if (patch[key] === undefined) continue
         const value = Number(patch[key])
         if (!Number.isFinite(value)) {
-          return { ok: false, message: `${key} 不是有效数字` }
+          return { ok: false, message: t("cad.viewport.p0-is-not-a-valid-number", { p0: String(key) }) }
         }
         changes[key] = value
       }
       if (patch.scaleText !== undefined) {
         const scale = parseViewportScale(String(patch.scaleText))
         if (scale === null) {
-          return { ok: false, message: `比例「${patch.scaleText}」无效：请输入 1:100 或 0.01` }
+          return { ok: false, message: t("cad.viewport.invalid-scale-p0-please-enter-1-100-or-0-01", { p0: String(patch.scaleText) }) }
         }
         changes.scale = scale
         changes.autoFit = false
       }
       const updated = updateLayoutViewport(layout, viewportId, changes)
-      if (updated === null) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      if (updated === null) return { ok: false, message: t("cad.viewport.viewport-p0-does-not-exist", { p0: String(viewportId) }) }
       layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
       selectedViewportId = viewportId
       refresh()
-      return { ok: true, message: `已更新视口 #${viewportId}` }
+      return { ok: true, message: t("cad.viewport.viewport-updated-p0", { p0: String(viewportId) }) }
     }
 
     function deleteViewportById(id) {
       const layout = activeLayout()
-      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      if (layout === null) return { ok: false, message: t("cad.viewport.please-switch-to-the-layout-space-first") }
       const viewportId = id ?? selectedViewportId
       if (viewportId === null || viewportId === undefined) {
-        return { ok: false, message: '请先在布局里选中一个视口' }
+        return { ok: false, message: t("cad.viewport.please-select-a-viewport-in-the-layout-first") }
       }
       const updated = removeLayoutViewport(layout, viewportId)
-      if (updated === null) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      if (updated === null) return { ok: false, message: t("cad.viewport.viewport-p0-does-not-exist", { p0: String(viewportId) }) }
       layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
       if (selectedViewportId === viewportId) selectedViewportId = null
       refresh()
-      return { ok: true, message: `已删除视口 #${viewportId}` }
+      return { ok: true, message: t("cad.viewport.viewport-p0-deleted", { p0: String(viewportId) }) }
     }
 
     function selectViewportById(id) {
       const layout = activeLayout()
-      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      if (layout === null) return { ok: false, message: t("cad.viewport.please-switch-to-the-layout-space-first") }
       if (!layout.viewports.some((viewport) => viewport.id === id)) {
-        return { ok: false, message: `视口 #${id} 不存在` }
+        return { ok: false, message: t("cad.viewport.viewport-p0-does-not-exist", { p0: String(id) }) }
       }
       selectedViewportId = id
       refresh()
-      return { ok: true, message: `已选中视口 #${id}` }
+      return { ok: true, message: t("cad.viewport.viewport-p0-selected", { p0: String(id) }) }
     }
 
     function fitSelectedViewport() {
       const layout = activeLayout()
-      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      if (layout === null) return { ok: false, message: t("cad.viewport.please-switch-to-the-layout-space-first") }
       const viewportId = selectedViewportId
-      if (viewportId === null) return { ok: false, message: '请先在布局里选中一个视口' }
+      if (viewportId === null) return { ok: false, message: t("cad.viewport.please-select-a-viewport-in-the-layout-first") }
       const viewport = layout.viewports.find((item) => item.id === viewportId)
-      if (viewport === undefined) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      if (viewport === undefined) return { ok: false, message: t("cad.viewport.viewport-p0-does-not-exist", { p0: String(viewportId) }) }
       const fitted = fitViewportToBounds(layout, viewport, modelBounds())
       layout.viewports = layout.viewports.map((item) =>
         item.id === viewportId ? fitted : item,
       )
       refresh()
-      return { ok: true, message: `视口 #${viewportId} 已适应模型范围` }
+      return { ok: true, message: t("cad.viewport.viewport-p0-has-been-fited-to-model-extents", { p0: String(viewportId) }) }
     }
 
     /* ── 外部参照（真实文件引用） ─────────────────────────── */
@@ -2607,11 +2608,11 @@ export const draftViewportPanel = {
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
-          return { ok: false, message: payload.error ?? `读取外部参照失败（HTTP ${response.status}）` }
+          return { ok: false, message: payload.error ?? t("cad.viewport.failed-to-read-xref-http-p0", { p0: String(response.status) }) }
         }
         return { ok: true, payload }
       } catch (failure) {
-        return { ok: false, message: `读取外部参照失败：${failure.message}` }
+        return { ok: false, message: t("cad.viewport.failed-to-read-xref-p0", { p0: String(failure.message) }) }
       }
     }
 
@@ -2648,7 +2649,7 @@ export const draftViewportPanel = {
       const payload = fetched.payload
       const existing = xrefs.find((ref) => ref.path === payload.path)
       if (existing !== undefined) {
-        return { ok: false, message: `外部参照「${name}」已经附着过了` }
+        return { ok: false, message: t("cad.viewport.the-external-reference-p0-is-already-attached", { p0: String(name) }) }
       }
       const format = draftFileFormat(payload.name ?? name)
       const ref = {
@@ -2672,20 +2673,18 @@ export const draftViewportPanel = {
       }
       applyXrefPayload(ref, payload)
       xrefs.push(ref)
-      const summary = `${formatCount(ref.emittedEntities ?? ref.entities.length)} 个图元${
-        ref.truncated ? `（共 ${formatCount(ref.totalEntities)}，已截断）` : ''
-      }`
-      emitMessage(ref.truncated ? 'warn' : 'info', `已附着外部参照「${name}」：${summary}`)
+      const summary = t("cad.viewport.p0-entitiesp1", { p0: String(formatCount(ref.emittedEntities ?? ref.entities.length)), p1: String(ref.truncated ? t("cad.viewport.total-p0-truncated", { p0: String(formatCount(ref.totalEntities)) }) : '') })
+      emitMessage(ref.truncated ? 'warn' : 'info', t("cad.viewport.attached-xref-p0-p1", { p0: String(name), p1: String(summary) }))
       refresh()
       return {
         ok: true,
-        message: `已附着外部参照「${name}」：${summary}（${payload.path}）`,
+        message: t("cad.viewport.attached-xref-p0-p1-p2", { p0: String(name), p1: String(summary), p2: String(payload.path) }),
       }
     }
 
     async function reloadXref(name) {
       const ref = xrefs.find((item) => item.name === name)
-      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      if (ref === undefined) return { ok: false, message: t("cad.viewport.external-reference-p0-does-not-exist", { p0: String(name) }) }
       // 按当初的层过滤重载：否则截断后的参照重载会换一批实体，用户看到"东西变了"。
       const fetched = await fetchXref(
         name,
@@ -2700,62 +2699,60 @@ export const draftViewportPanel = {
         refresh()
         return {
           ok: false,
-          message: `${fetched.message}。文件：${ref.path ?? name}；请确认文件未被移动/删除，或重新附着。`,
+          message: t("cad.viewport.p0-file-p1-please-confirm-that-the-file-has-not", { p0: String(fetched.message), p1: String(ref.path ?? name) }),
         }
       }
       applyXrefPayload(ref, fetched.payload)
-      const summary = `${formatCount(ref.emittedEntities ?? ref.entities.length)} 个图元${
-        ref.truncated ? `（共 ${formatCount(ref.totalEntities)}，已截断）` : ''
-      }`
-      emitMessage(ref.truncated ? 'warn' : 'info', `已重载外部参照「${name}」：${summary}`)
+      const summary = t("cad.viewport.p0-entitiesp1", { p0: String(formatCount(ref.emittedEntities ?? ref.entities.length)), p1: String(ref.truncated ? t("cad.viewport.total-p0-truncated", { p0: String(formatCount(ref.totalEntities)) }) : '') })
+      emitMessage(ref.truncated ? 'warn' : 'info', t("cad.viewport.overloaded-xref-p0-p1", { p0: String(name), p1: String(summary) }))
       refresh()
-      return { ok: true, message: `已重载外部参照「${name}」：${summary}` }
+      return { ok: true, message: t("cad.viewport.overloaded-xref-p0-p1", { p0: String(name), p1: String(summary) }) }
     }
 
     async function reloadAllXrefs() {
-      if (xrefs.length === 0) return { ok: false, message: '还没有外部参照' }
+      if (xrefs.length === 0) return { ok: false, message: t("cad.tooltable.no-external-references-yet") }
       const failures = []
       for (const ref of xrefs) {
         const result = await reloadXref(ref.name)
         if (result.ok !== true) failures.push(result.message)
       }
-      if (failures.length > 0) return { ok: false, message: failures.join('；') }
-      return { ok: true, message: `已重载 ${xrefs.length} 个外部参照` }
+      if (failures.length > 0) return { ok: false, message: failures.join(t('cad.list.semicolon')) }
+      return { ok: true, message: t("cad.dialogs.p0-xrefs-have-been-reloaded", { p0: String(xrefs.length) }) }
     }
 
     function setXrefVisible(name, visible) {
       const ref = xrefs.find((item) => item.name === name)
-      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      if (ref === undefined) return { ok: false, message: t("cad.viewport.external-reference-p0-does-not-exist", { p0: String(name) }) }
       ref.visible = visible === true
       if (ref.visible) ref.missing = false
       refresh()
-      return { ok: true, message: `外部参照「${name}」已${ref.visible ? '启用' : '卸载'}` }
+      return { ok: true, message: t("cad.viewport.the-external-reference-p0-has-been-p1", { p0: String(name), p1: String(ref.visible ? t("cad.dialogs.enable") : t("cad.dialogs.unload")) }) }
     }
 
     function setAllXrefsVisible(visible) {
-      if (xrefs.length === 0) return { ok: false, message: '还没有外部参照' }
+      if (xrefs.length === 0) return { ok: false, message: t("cad.tooltable.no-external-references-yet") }
       for (const ref of xrefs) {
         ref.visible = visible === true
         if (ref.visible) ref.missing = false
       }
       refresh()
-      return { ok: true, message: `${xrefs.length} 个外部参照已${visible ? '启用' : '卸载'}` }
+      return { ok: true, message: t("cad.viewport.p0-xrefs-have-been-p1", { p0: String(xrefs.length), p1: String(visible ? t("cad.dialogs.enable") : t("cad.dialogs.unload")) }) }
     }
 
     function detachXref(name) {
       const ref = xrefs.find((item) => item.name === name)
-      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      if (ref === undefined) return { ok: false, message: t("cad.viewport.external-reference-p0-does-not-exist", { p0: String(name) }) }
       xrefs = xrefs.filter((item) => item.name !== name)
       refresh()
-      return { ok: true, message: `已移除外部参照「${name}」` }
+      return { ok: true, message: t("cad.viewport.external-reference-p0-removed", { p0: String(name) }) }
     }
 
     /** 绑定：把参照图元变成普通图元（一次撤销）。参照记录随即移除。 */
     function bindXref(name) {
       const ref = xrefs.find((item) => item.name === name)
-      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      if (ref === undefined) return { ok: false, message: t("cad.viewport.external-reference-p0-does-not-exist", { p0: String(name) }) }
       if (ref.missing === true) {
-        return { ok: false, message: `外部参照「${name}」文件缺失，无法绑定；请先重载或重新附着` }
+        return { ok: false, message: t("cad.viewport.the-external-reference-p0-file-is-missing-and-ca", { p0: String(name) }) }
       }
       // 参照里的块插入展开成普通图元；其余图元保留全部字段（含标注/布局）。
       const inputs = []
@@ -2766,11 +2763,11 @@ export const draftViewportPanel = {
         }
         inputs.push(entityPayload(entity))
       }
-      const ids = editor.addEntities(inputs, `绑定参照 ${ref.name}`)
+      const ids = editor.addEntities(inputs, t("cad.viewport.binding-reference-p0", { p0: String(ref.name) }))
       xrefs = xrefs.filter((item) => item.name !== name)
-      emitMessage('info', `已绑定外部参照「${name}」：${ids.length} 个图元成为普通图元`)
+      emitMessage('info', t("cad.viewport.binded-external-reference-p0-p1-entities-become", { p0: String(name), p1: String(ids.length) }))
       refresh()
-      return { ok: true, message: `已绑定「${name}」：${ids.length} 个图元（现在可编辑/保存）` }
+      return { ok: true, message: t("cad.viewport.bound-p0-p1-entities-can-now-be-edited-saved", { p0: String(name), p1: String(ids.length) }) }
     }
 
     function xrefSummaries() {
@@ -2819,33 +2816,33 @@ export const draftViewportPanel = {
 
     function clipboardCopy() {
       const selected = editor.selectedEntities()
-      if (selected.length === 0) return { ok: false, message: '没有选中的图元' }
+      if (selected.length === 0) return { ok: false, message: t("cad.viewport.no-entity-selected") }
       clipboard = toInputsOf(selected)
-      return { ok: true, message: `已复制 ${clipboard.length} 个图元到剪贴板` }
+      return { ok: true, message: t("cad.viewport.p0-entities-copied-to-clipboard", { p0: String(clipboard.length) }) }
     }
 
     function clipboardCut() {
       const selected = editor.selectedEntities()
-      if (selected.length === 0) return { ok: false, message: '没有选中的图元' }
+      if (selected.length === 0) return { ok: false, message: t("cad.viewport.no-entity-selected") }
       clipboard = toInputsOf(selected)
       editor.deleteSelected()
-      return { ok: true, message: `已剪切 ${clipboard.length} 个图元` }
+      return { ok: true, message: t("cad.viewport.p0-entities-clipped", { p0: String(clipboard.length) }) }
     }
 
     /** 粘贴偏移：每次粘贴都再偏一点，连续粘贴不会完全重叠。 */
     const PASTE_STEP = 300
     let pasteCount = 0
     function clipboardPaste() {
-      if (clipboard.length === 0) return { ok: false, message: '剪贴板为空' }
+      if (clipboard.length === 0) return { ok: false, message: t("cad.commands.clipboard-is-empty") }
       pasteCount += 1
       const offset = PASTE_STEP * pasteCount
       // 粘贴偏移：整条图元平移（文字的对齐点也要跟着走，否则居中文字会留在原处）。
       const inputs = clipboard.map((entity) =>
         translateEntity({ ...entity, points: entity.points }, offset, -offset),
       )
-      const ids = editor.addEntities(inputs, '粘贴')
+      const ids = editor.addEntities(inputs, t("cad.commands.paste"))
       editor.setSelection(ids)
-      return { ok: true, message: `已粘贴 ${ids.length} 个图元（偏移 ${offset}）` }
+      return { ok: true, message: t("cad.viewport.p0-entities-pasted-offset-p1", { p0: String(ids.length), p1: String(offset) }) }
     }
 
     /* ── 编组（DXF GROUP；随保存写出） ─────────────────────── */
@@ -2859,30 +2856,30 @@ export const draftViewportPanel = {
 
     function createGroup(name) {
       const selected = editor.selection.size
-      if (selected === 0) return { ok: false, message: '请先选中要编组的图元' }
-      const trimmed = typeof name === 'string' && name.trim() !== '' ? name.trim() : `编组${++groupSequence}`
+      if (selected === 0) return { ok: false, message: t("cad.commands.please-select-the-entities-to-be-grouped-first") }
+      const trimmed = typeof name === 'string' && name.trim() !== '' ? name.trim() : t("cad.commands.groupp0", { p0: String(++groupSequence) })
       if (groups.some((group) => group.name === trimmed)) {
-        return { ok: false, message: `编组「${trimmed}」已存在` }
+        return { ok: false, message: t("cad.viewport.group-p0-already-exists", { p0: String(trimmed) }) }
       }
       groups.push({ name: trimmed, ids: [...editor.selection] })
-      return { ok: true, message: `已创建编组「${trimmed}」（${selected} 个图元）` }
+      return { ok: true, message: t("cad.viewport.group-p0-created-p1-entities", { p0: String(trimmed), p1: String(selected) }) }
     }
 
     function selectGroup(name) {
       const group = groups.find((item) => item.name === name)
-      if (group === undefined) return { ok: false, message: `编组「${name}」不存在` }
+      if (group === undefined) return { ok: false, message: t("cad.viewport.group-p0-does-not-exist", { p0: String(name) }) }
       const known = new Set(editor.entities.map((entity) => entity.id))
       const ids = group.ids.filter((id) => known.has(id))
       editor.setSelection(ids)
       refresh()
-      return { ok: true, message: `已选择编组「${name}」（${ids.length} 个图元）` }
+      return { ok: true, message: t("cad.viewport.group-p0-selected-p1-entities", { p0: String(name), p1: String(ids.length) }) }
     }
 
     function ungroup(name) {
       const group = groups.find((item) => item.name === name)
-      if (group === undefined) return { ok: false, message: `编组「${name}」不存在` }
+      if (group === undefined) return { ok: false, message: t("cad.viewport.group-p0-does-not-exist", { p0: String(name) }) }
       groups = groups.filter((item) => item.name !== name)
-      return { ok: true, message: `已解除编组「${name}」（图元不变）` }
+      return { ok: true, message: t("cad.viewport.p0-has-been-ungrouped-the-entity-remains-unchang", { p0: String(name) }) }
     }
 
     /* ── 块（DXF BLOCK / INSERT / 炸开） ───────────────────── */
@@ -3029,25 +3026,25 @@ export const draftViewportPanel = {
       const importInfo = groupImport
       if (importInfo !== null) {
         if (importInfo.duplicateNames.length > 0) {
-          const names = importInfo.duplicateNames.slice(0, 5).join('、')
+          const names = importInfo.duplicateNames.slice(0, 5).join(t('cad.list.separator'))
           warnings.push(
-            `编组名冲突：${names}${importInfo.duplicateNames.length > 5 ? '…' : ''}` +
-              '（DXF 组名不区分大小写，同名组只保留第一个）',
+            t("cad.viewport.group-name-conflict-p0p1", { p0: String(names), p1: String(importInfo.duplicateNames.length > 5 ? '…' : '') }) +
+              t("cad.viewport.dxf-group-names-are-not-case-sensitive-only-the"),
           )
         }
         if (importInfo.dangling > 0) {
           warnings.push(
-            `${importInfo.dangling} 个编组成员在本次加载的顶层图元里找不到（已跳过该成员，组保留）`,
+            t("cad.viewport.p0-group-members-cannot-be-found-in-the-top-leve", { p0: String(importInfo.dangling) }),
           )
         }
         if (importInfo.empty > 0) {
-          warnings.push(`${importInfo.empty} 个编组没有可显示的成员（组仍保留）`)
+          warnings.push(t("cad.viewport.p0-groups-have-no-members-to-display-groups-rema", { p0: String(importInfo.empty) }))
         }
       }
       const missing = getMissingBlocks()
       if (missing.length > 0) {
         warnings.push(
-          `${missing.length} 个块未加载：可在「块管理器 → 未加载的块」按需加载`,
+          t("cad.viewport.p0-blocks-are-not-loaded-they-can-be-loaded-on-d", { p0: String(missing.length) }),
         )
       }
       return warnings
@@ -3058,7 +3055,7 @@ export const draftViewportPanel = {
       if (blockEdit === null) return null
       return {
         ok: false,
-        message: `正在编辑块「${blockEdit.name}」：请先保存或取消，再执行块管理操作`,
+        message: t("cad.viewport.editing-block-p0-please-save-or-cancel-before-pe", { p0: String(blockEdit.name) }),
       }
     }
 
@@ -3078,18 +3075,18 @@ export const draftViewportPanel = {
       const list = (Array.isArray(names) ? names : [names])
         .map((name) => (typeof name === 'string' ? name.trim() : ''))
         .filter((name) => name !== '')
-      if (list.length === 0) return { ok: false, message: '没有指定要加载的块名' }
+      if (list.length === 0) return { ok: false, message: t("cad.viewport.no-block-name-specified-to-load") }
       if (currentFile === null || typeof currentFile.name !== 'string') {
         return {
           ok: false,
-          message: '当前图纸没有文件名：按需加载块需要从图纸目录里的文件打开',
+          message: t("cad.viewport.the-current-drawing-does-not-have-a-file-name-th"),
         }
       }
       let payload
       try {
         payload = await postJson('/api/draft/blocks', { name: currentFile.name, blocks: list })
       } catch (failure) {
-        return { ok: false, message: `加载块失败：${failure.message}` }
+        return { ok: false, message: t("cad.viewport.failed-to-load-block-p0", { p0: String(failure.message) }) }
       }
       const incoming = Array.isArray(payload?.blocks) ? payload.blocks : []
       const normalized = incoming
@@ -3107,9 +3104,9 @@ export const draftViewportPanel = {
           entities: Array.isArray(raw.entities) ? raw.entities : [],
         }))
       if (normalized.length === 0) {
-        return { ok: false, message: payload?.error ?? '服务端没有返回块定义' }
+        return { ok: false, message: payload?.error ?? t("cad.viewport.the-server-does-not-return-a-block-definition") }
       }
-      editor.transaction(`加载块定义（${normalized.length} 个）`, () => {
+      editor.transaction(t("cad.viewport.load-block-definitions-p0", { p0: String(normalized.length) }), () => {
         const previous = blocks.slice()
         for (const block of normalized) {
           const index = blocks.findIndex(
@@ -3128,12 +3125,12 @@ export const draftViewportPanel = {
       const missing = Array.isArray(payload?.missing)
         ? payload.missing.filter((name) => typeof name === 'string')
         : []
-      const loadedText = normalized.map((block) => block.name).join('、')
+      const loadedText = normalized.map((block) => block.name).join(t('cad.list.separator'))
       return {
         ok: true,
         message:
-          `已加载 ${normalized.length} 个块定义：${loadedText}` +
-          (missing.length === 0 ? '' : `；未找到：${missing.join('、')}`),
+          t("cad.viewport.p0-block-definitions-loaded-p1", { p0: String(normalized.length), p1: String(loadedText) }) +
+          (missing.length === 0 ? '' : t("cad.viewport.not-found-p0", { p0: String(missing.join(t('cad.list.separator'))) })),
         blocks: normalized,
         missing,
       }
@@ -3144,12 +3141,12 @@ export const draftViewportPanel = {
       const busy = blockEditBusy()
       if (busy !== null) return busy
       const selected = editor.selectedEntities()
-      if (selected.length === 0) return { ok: false, message: '请先选中要定义成块的图元' }
+      if (selected.length === 0) return { ok: false, message: t("cad.commands.please-select-the-entities-you-want-to-define-as") }
       const trimmed =
-        typeof name === 'string' && name.trim() !== '' ? name.trim() : `块${blocks.length + 1}`
-      if (trimmed.length > 64) return { ok: false, message: '块名最多 64 个字符' }
+        typeof name === 'string' && name.trim() !== '' ? name.trim() : t("cad.commands.blockp0", { p0: String(blocks.length + 1) })
+      if (trimmed.length > 64) return { ok: false, message: t("cad.viewport.block-name-can-be-up-to-64-characters") }
       if (blocks.some((block) => block.name.toLowerCase() === trimmed.toLowerCase())) {
-        return { ok: false, message: `块「${trimmed}」已存在` }
+        return { ok: false, message: t("cad.viewport.block-p0-already-exists", { p0: String(trimmed) }) }
       }
       // 插入基点取选中集的包围盒中心（不弹点：块创建不打断用户当前操作）。
       let minX = Infinity
@@ -3185,13 +3182,13 @@ export const draftViewportPanel = {
             points3d: [base[0], base[1], 0],
           },
         ],
-        `插入块 ${trimmed}`,
+        t("cad.viewport.insert-block-p0", { p0: String(trimmed) }),
       )
       editor.setSelection(ids)
       refreshInsertPreviews()
       return {
         ok: true,
-        message: `已创建块「${trimmed}」（${blocks[blocks.length - 1].entities.length} 个图元）并插入`,
+        message: t("cad.viewport.block-p0-p1-entities-created-and-inserted", { p0: String(trimmed), p1: String(blocks[blocks.length - 1].entities.length) }),
       }
     }
 
@@ -3206,8 +3203,8 @@ export const draftViewportPanel = {
           ok: false,
           message:
             available.length === 0
-              ? `块「${name}」不存在：还没有块定义（先选中图元用「创建块」）`
-              : `块「${name}」不存在；已有：${available.join('、')}`,
+              ? t("cad.viewport.block-p0-does-not-exist-there-is-no-block-defini", { p0: String(name) })
+              : t("cad.viewport.block-p0-does-not-exist-existing-p1", { p0: String(name), p1: String(available.join(t('cad.list.separator'))) }),
         }
       }
       const ids = editor.addEntities(
@@ -3220,11 +3217,11 @@ export const draftViewportPanel = {
             points3d: [x, y, 0],
           },
         ],
-        `插入块 ${block.name}`,
+        t("cad.viewport.insert-block-p0", { p0: String(block.name) }),
       )
       editor.setSelection(ids)
       refreshInsertPreviews()
-      return { ok: true, message: `已插入块「${block.name}」（${ids.length} 个实例）` }
+      return { ok: true, message: t("cad.viewport.block-p0-inserted-p1-instances", { p0: String(block.name), p1: String(ids.length) }) }
     }
 
     /**
@@ -3264,22 +3261,22 @@ export const draftViewportPanel = {
       const busy = blockEditBusy()
       if (busy !== null) return busy
       const block = findBlock(blocks, name)
-      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      if (block === null) return { ok: false, message: t("cad.viewport.block-p0-does-not-exist", { p0: String(name) }) }
       const trimmed = typeof nextName === 'string' ? nextName.trim() : ''
-      if (trimmed === '') return { ok: false, message: '块名不能为空' }
-      if (trimmed.length > 64) return { ok: false, message: '块名最多 64 个字符' }
-      if (trimmed === block.name) return { ok: false, message: '块名没有变化' }
+      if (trimmed === '') return { ok: false, message: t("cad.viewport.block-name-cannot-be-empty") }
+      if (trimmed.length > 64) return { ok: false, message: t("cad.viewport.block-name-can-be-up-to-64-characters") }
+      if (trimmed === block.name) return { ok: false, message: t("cad.viewport.the-block-name-has-not-changed") }
       if (
         blocks.some(
           (candidate) =>
             candidate !== block && candidate.name.toLowerCase() === trimmed.toLowerCase(),
         )
       ) {
-        return { ok: false, message: `块「${trimmed}」已存在（块名不区分大小写）` }
+        return { ok: false, message: t("cad.viewport.block-p0-already-exists-block-names-are-not-case", { p0: String(trimmed) }) }
       }
       const references = insertEntitiesReferencing(block.name)
       const previous = references.map((entity) => [entity, entity.blockName])
-      editor.transaction(`重命名块 ${block.name}`, () => {
+      editor.transaction(t("cad.viewport.rename-block-p0", { p0: String(block.name) }), () => {
         block.name = trimmed
         for (const entity of references) entity.blockName = trimmed
         return () => {
@@ -3290,7 +3287,7 @@ export const draftViewportPanel = {
       refresh()
       return {
         ok: true,
-        message: `已将块「${name}」重命名为「${trimmed}」（${references.length} 个引用同步更新）`,
+        message: t("cad.viewport.renamed-block-p0-to-p1-p2-refs-updated-simultane", { p0: String(name), p1: String(trimmed), p2: String(references.length) }),
       }
     }
 
@@ -3299,26 +3296,26 @@ export const draftViewportPanel = {
       const busy = blockEditBusy()
       if (busy !== null) return busy
       const block = findBlock(blocks, name)
-      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      if (block === null) return { ok: false, message: t("cad.viewport.block-p0-does-not-exist", { p0: String(name) }) }
       const row = blockRowsState().find((item) => item.name === name)
       if (row !== undefined && row.referenced) {
         const parts = []
-        if (row.insertCount > 0) parts.push(`${row.insertCount} 个插入实例`)
-        if (row.nestedCount > 0) parts.push(`${row.nestedCount} 处嵌套引用`)
+        if (row.insertCount > 0) parts.push(t("cad.viewport.p0-insert-instances", { p0: String(row.insertCount) }))
+        if (row.nestedCount > 0) parts.push(t("cad.dialogs.nested-reference-at-p0", { p0: String(row.nestedCount) }))
         return {
           ok: false,
           message:
-            `块「${name}」仍被引用（${parts.join('、') || '存在引用'}），不能删除。` +
-            '请先删除/炸开这些插入，或先重命名块再重建定义。',
+            t("cad.viewport.block-p0-is-still-referenced-p1-and-cannot-be-de", { p0: String(name), p1: String(parts.join(t('cad.list.separator')) || t("cad.viewport.reference-exists")) }) +
+            t("cad.viewport.please-delete-explode-these-inserts-first-or-ren"),
         }
       }
       const index = blocks.indexOf(block)
-      editor.transaction(`删除块 ${name}`, () => {
+      editor.transaction(t("cad.viewport.delete-block-p0", { p0: String(name) }), () => {
         blocks.splice(index, 1)
         return () => blocks.splice(index, 0, block)
       })
       refresh()
-      return { ok: true, message: `已删除块「${name}」（可撤销）` }
+      return { ok: true, message: t("cad.viewport.block-p0-deleted-undoable", { p0: String(name) }) }
     }
 
     /**
@@ -3332,10 +3329,10 @@ export const draftViewportPanel = {
       const busy = blockEditBusy()
       if (busy !== null) return busy
       const block = findBlock(blocks, name)
-      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      if (block === null) return { ok: false, message: t("cad.viewport.block-p0-does-not-exist", { p0: String(name) }) }
       const selected = editor.selectedEntities()
       if (selected.length === 0) {
-        return { ok: false, message: '请先在画布上选中要作为新定义的图元，再重建块定义' }
+        return { ok: false, message: t("cad.viewport.please-select-the-entity-you-want-to-define-as-a") }
       }
       const base = Array.isArray(block.basePoint) ? block.basePoint : [0, 0, 0]
       const definition = entitiesRelativeTo(selected, [base[0] ?? 0, base[1] ?? 0]).map(
@@ -3354,7 +3351,7 @@ export const draftViewportPanel = {
         points: [base[0] ?? 0, base[1] ?? 0],
         points3d: [base[0] ?? 0, base[1] ?? 0, 0],
       }
-      editor.transaction(`重建块 ${name}`, () => {
+      editor.transaction(t("cad.viewport.rebuild-block-p0", { p0: String(name) }), () => {
         block.entities = definition
         editor.entities = [...previousEntities.filter((entity) => !removed.has(entity.id)), insert]
         editor.selection = new Set([insertId])
@@ -3367,7 +3364,7 @@ export const draftViewportPanel = {
       refresh()
       return {
         ok: true,
-        message: `已用当前选择重建块「${name}」（${definition.length} 个图元；可撤销）`,
+        message: t("cad.viewport.block-p0-has-been-reconstructed-using-the-curren", { p0: String(name), p1: String(definition.length) }),
       }
     }
 
@@ -3383,15 +3380,15 @@ export const draftViewportPanel = {
           ok: false,
           message:
             referenced > 0
-              ? `没有可清理的匿名块：${referenced} 个匿名块仍被引用`
-              : '没有可清理的匿名块（当前没有未引用的匿名块）',
+              ? t("cad.viewport.no-anonymous-blocks-to-clean-p0-anonymous-blocks", { p0: String(referenced) })
+              : t("cad.viewport.there-are-no-anonymous-blocks-to-clean-there-are"),
         }
       }
       const names = new Set(purged.map((row) => row.name))
       const removed = blocks
         .map((block, index) => ({ block, index }))
         .filter((item) => names.has(item.block.name))
-      editor.transaction(`清理 ${removed.length} 个匿名块`, () => {
+      editor.transaction(t("cad.viewport.clean-p0-anonymous-blocks", { p0: String(removed.length) }), () => {
         blocks = blocks.filter((block) => !names.has(block.name))
         return () => {
           const restored = [...blocks]
@@ -3404,7 +3401,7 @@ export const draftViewportPanel = {
       refresh()
       return {
         ok: true,
-        message: `已清理 ${removed.length} 个未引用的匿名块（可撤销）`,
+        message: t("cad.viewport.p0-unreferenced-anonymous-blocks-cleaned-undoabl", { p0: String(removed.length) }),
       }
     }
 
@@ -3414,12 +3411,12 @@ export const draftViewportPanel = {
         (entity) => entity.kind === 'insert' && entity.blockName === name,
       )
       if (targets.length === 0) {
-        return { ok: false, message: `块「${name}」在当前图纸中没有插入实例` }
+        return { ok: false, message: t("cad.viewport.block-p0-has-no-instance-inserted-in-the-current", { p0: String(name) }) }
       }
       editor.setSelection(targets.map((entity) => entity.id))
       fitToEntities(targets)
       refresh()
-      return { ok: true, message: `已选择块「${name}」的 ${targets.length} 个插入` }
+      return { ok: true, message: t("cad.viewport.p1-insertions-of-block-p0-selected", { p0: String(name), p1: String(targets.length) }) }
     }
 
     /** 把视图缩放到给定图元的包围盒（定位插入时用）。 */
@@ -3435,18 +3432,18 @@ export const draftViewportPanel = {
       if (blockEdit !== null) {
         return {
           ok: false,
-          message: `正在编辑块「${blockEdit.name}」：只支持编辑一层，请先保存或取消`,
+          message: t("cad.viewport.editing-block-p0-only-supports-editing-one-layer", { p0: String(blockEdit.name) }),
         }
       }
       const selectedInserts = editor.entities.filter(
         (entity) => entity.kind === 'insert' && editor.selection.has(entity.id),
       )
       if (selectedInserts.length === 0) {
-        return { ok: false, message: '请先选中一个块插入（或从块管理器点「编辑」）' }
+        return { ok: false, message: t("cad.viewport.please-select-a-block-to-insert-first-or-click-e") }
       }
       const names = [...new Set(selectedInserts.map((entity) => entity.blockName))]
       if (names.length > 1) {
-        return { ok: false, message: '选中的插入属于多个块：请只选中一个块插入再编辑' }
+        return { ok: false, message: t("cad.viewport.the-selected-insertion-belongs-to-multiple-block") }
       }
       return enterBlockEdit(names[0])
     }
@@ -3463,15 +3460,15 @@ export const draftViewportPanel = {
         return {
           ok: false,
           message:
-            `正在编辑块「${blockEdit.name}」：只支持编辑一层，` +
-            '请先保存或取消（深层块保持只读）',
+            t("cad.viewport.editing-block-p0-only-supports-editing-one-layer-2", { p0: String(blockEdit.name) }) +
+            t("cad.viewport.please-save-or-cancel-first-deep-blocks-remain-r"),
         }
       }
       if (space !== 'model') {
-        return { ok: false, message: '块编辑只在模型空间可用：请先切到模型空间' }
+        return { ok: false, message: t("cad.viewport.block-editing-is-only-available-in-model-space-p") }
       }
       const block = findBlock(blocks, name)
-      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      if (block === null) return { ok: false, message: t("cad.viewport.block-p0-does-not-exist", { p0: String(name) }) }
       blockEdit = {
         name: block.name,
         block,
@@ -3495,18 +3492,18 @@ export const draftViewportPanel = {
       refresh()
       emitMessage(
         'info',
-        `块编辑：已隔离块「${block.name}」（${block.entities.length} 个图元）；保存后所有插入联动更新`,
+        t("cad.viewport.block-editing-isolated-block-p0-p1-entities-all", { p0: String(block.name), p1: String(block.entities.length) }),
       )
       return {
         ok: true,
-        message: `正在编辑块「${block.name}」：保存后所有插入实例联动更新`,
+        message: t("cad.viewport.editing-block-p0-all-inserted-instances-will-be", { p0: String(block.name) }),
         editingBlock: block.name,
       }
     }
 
     /** 保存块编辑：把当前图元写成新定义，一次 undo 回退整次编辑。 */
     function saveBlockEdit() {
-      if (blockEdit === null) return { ok: false, message: '当前没有正在编辑的块' }
+      if (blockEdit === null) return { ok: false, message: t("cad.viewport.there-are-currently-no-blocks-being-edited") }
       const session = blockEdit
       const edited = editor.entities.map((entity) => entityPayload(entity))
       blockEdit = null
@@ -3515,7 +3512,7 @@ export const draftViewportPanel = {
       editor.entities = session.documentEntities
       editor.selection = new Set(session.documentSelection)
       editor.stack = session.documentStack
-      editor.transaction(`编辑块 ${session.name}`, () => {
+      editor.transaction(t("cad.viewport.edit-block-p0", { p0: String(session.name) }), () => {
         const previous = session.block.entities
         session.block.entities = edited
         return () => {
@@ -3528,18 +3525,18 @@ export const draftViewportPanel = {
       refresh()
       emitMessage(
         'info',
-        `块「${session.name}」已保存（${edited.length} 个图元）；全部插入实例已联动更新`,
+        t("cad.viewport.block-p0-has-been-saved-p1-entities-all-inserted", { p0: String(session.name), p1: String(edited.length) }),
       )
       return {
         ok: true,
-        message: `块「${session.name}」已保存，所有插入实例已更新（可撤销）`,
+        message: t("cad.viewport.block-p0-saved-all-inserted-instances-updated-un", { p0: String(session.name) }),
         entityCount: edited.length,
       }
     }
 
     /** 取消块编辑：还原文档图元与撤销栈，块定义一个字节都不改。 */
     function cancelBlockEdit() {
-      if (blockEdit === null) return { ok: false, message: '当前没有正在编辑的块' }
+      if (blockEdit === null) return { ok: false, message: t("cad.viewport.there-are-currently-no-blocks-being-edited") }
       const session = blockEdit
       blockEdit = null
       editor.hiddenLayers = session.hiddenLayers
@@ -3550,8 +3547,8 @@ export const draftViewportPanel = {
       editor.replaceEntities(session.documentEntities, session.documentSelection)
       fit()
       refresh()
-      emitMessage('hint', `已取消块「${session.name}」的编辑：文档未改动`)
-      return { ok: true, message: `已取消块「${session.name}」的编辑（文档未改动）` }
+      emitMessage('hint', t("cad.viewport.editing-of-block-p0-cancelled-document-unchanged", { p0: String(session.name) }))
+      return { ok: true, message: t("cad.viewport.editing-of-block-p0-cancelled-document-unchanged-2", { p0: String(session.name) }) }
     }
 
     /** 炸开选中的块插入：块定义里的图元按插入变换展开成普通图元。 */
@@ -3559,7 +3556,7 @@ export const draftViewportPanel = {
       const targets = editor.entities.filter(
         (entity) => entity.kind === 'insert' && editor.selection.has(entity.id),
       )
-      if (targets.length === 0) return { ok: false, message: '请先选中要炸开的块插入' }
+      if (targets.length === 0) return { ok: false, message: t("cad.viewport.please-select-the-block-you-want-to-explode-firs") }
       let total = 0
       let missing = 0
       for (const insert of targets) {
@@ -3569,7 +3566,7 @@ export const draftViewportPanel = {
           continue
         }
         // 展开出的图元沿用块定义里的图层；插入本身被替换掉（一条撤销）。
-        editor.addEntities(pieces, `炸开块 ${insert.blockName}`)
+        editor.addEntities(pieces, t("cad.viewport.explode-block-p0", { p0: String(insert.blockName) }))
         total += pieces.length
         editor.setSelection([insert.id])
         editor.deleteSelected()
@@ -3580,14 +3577,14 @@ export const draftViewportPanel = {
           ok: false,
           message:
             missing > 0
-              ? '块定义不存在（悬空引用）：无法炸开，请重新定义或删除该插入'
-              : '选中的块插入没有可炸开的几何',
+              ? t("cad.viewport.block-definition-does-not-exist-dangling-referen")
+              : t("cad.viewport.the-selected-block-insert-has-no-explodable-geom"),
         }
       }
       return {
         ok: true,
-        message: `已炸开 ${targets.length - missing} 个块插入：${total} 个图元` +
-          (missing > 0 ? `（${missing} 个因块定义缺失跳过）` : ''),
+        message: t("cad.viewport.exploded-p0-blocks-inserted-p1-entities", { p0: String(targets.length - missing), p1: String(total) }) +
+          (missing > 0 ? t("cad.viewport.p0-skipped-due-to-missing-block-definition", { p0: String(missing) }) : ''),
       }
     }
 
@@ -3625,8 +3622,8 @@ export const draftViewportPanel = {
       const style = { ...findDimStyle(dimStyles, dimStyleCurrent), name: checked.name }
       dimStyles = [...dimStyles, style]
       refresh()
-      emitMessage('info', `已新建标注样式「${style.name}」（复制自 ${dimStyleCurrent}）`)
-      return { ok: true, message: `已新建标注样式「${style.name}」`, name: style.name }
+      emitMessage('info', t("cad.viewport.new-dimension-style-p0-has-been-created-copied-f", { p0: String(style.name), p1: String(dimStyleCurrent) }))
+      return { ok: true, message: t("cad.viewport.new-dimension-style-p0-has-been-created", { p0: String(style.name) }), name: style.name }
     }
 
     function createTextStyle(name) {
@@ -3639,8 +3636,8 @@ export const draftViewportPanel = {
       const style = { ...findTextStyle(textStyles, textStyleCurrent), name: checked.name }
       textStyles = [...textStyles, style]
       refresh()
-      emitMessage('info', `已新建文字样式「${style.name}」（复制自 ${textStyleCurrent}）`)
-      return { ok: true, message: `已新建文字样式「${style.name}」`, name: style.name }
+      emitMessage('info', t("cad.viewport.new-text-style-p0-has-been-created-copied-from-p", { p0: String(style.name), p1: String(textStyleCurrent) }))
+      return { ok: true, message: t("cad.viewport.new-text-style-p0-has-been-created", { p0: String(style.name) }), name: style.name }
     }
 
     /** 改标注样式参数（数值/颜色/文字样式引用）。 */
@@ -3648,7 +3645,7 @@ export const draftViewportPanel = {
       const index = dimStyles.findIndex(
         (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (index < 0) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (index < 0) return { ok: false, message: t("cad.viewport.dimension-style-p0-does-not-exist", { p0: String(name) }) }
       const current = dimStyles[index]
       const next = { ...current }
       for (const field of [
@@ -3671,7 +3668,7 @@ export const draftViewportPanel = {
           (style) => style.name.toLowerCase() === candidate.toLowerCase(),
         )
         if (found === undefined) {
-          return { ok: false, message: `文字样式「${candidate}」不存在：请先在文字样式管理器里创建` }
+          return { ok: false, message: t("cad.viewport.text-style-p0-does-not-exist-please-create-it-in", { p0: String(candidate) }) }
         }
         next.textStyle = found.name
       }
@@ -3679,11 +3676,11 @@ export const draftViewportPanel = {
         if (patch.color === null || patch.color === '') delete next.color
         else if (typeof patch.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.color)) {
           next.color = patch.color.toLowerCase()
-        } else return { ok: false, message: '颜色格式应为 #rrggbb' }
+        } else return { ok: false, message: t("cad.viewport.color-format-should-be-rrggbb") }
       }
       dimStyles = dimStyles.map((style, position) => (position === index ? next : style))
       refresh()
-      return { ok: true, message: `已修改标注样式「${next.name}」` }
+      return { ok: true, message: t("cad.viewport.label-style-p0-has-been-modified", { p0: String(next.name) }) }
     }
 
     /** 改文字样式参数（字体/大字体/高度/宽高比/倾斜）。 */
@@ -3691,12 +3688,12 @@ export const draftViewportPanel = {
       const index = textStyles.findIndex(
         (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (index < 0) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (index < 0) return { ok: false, message: t("cad.viewport.text-style-p0-does-not-exist", { p0: String(name) }) }
       const current = textStyles[index]
       const next = { ...current }
       if (patch?.fontFamily !== undefined) {
         const font = typeof patch.fontFamily === 'string' ? patch.fontFamily.trim() : ''
-        if (font === '') return { ok: false, message: '字体族不能为空' }
+        if (font === '') return { ok: false, message: t("cad.viewport.font-family-cannot-be-empty") }
         next.fontFamily = font
       }
       if (patch?.bigFont !== undefined) {
@@ -3706,25 +3703,25 @@ export const draftViewportPanel = {
       if (patch?.height !== undefined) {
         const value = Number(patch.height)
         if (!Number.isFinite(value) || value < 0) {
-          return { ok: false, message: '固定高度不能为负' }
+          return { ok: false, message: t("cad.viewport.fixed-height-cannot-be-negative") }
         }
         next.height = value
       }
       if (patch?.widthFactor !== undefined) {
         const value = Number(patch.widthFactor)
         if (!Number.isFinite(value) || !(value > 0)) {
-          return { ok: false, message: '宽高比必须大于 0' }
+          return { ok: false, message: t("cad.viewport.aspect-ratio-must-be-greater-than-0") }
         }
         next.widthFactor = value
       }
       if (patch?.oblique !== undefined) {
         const value = Number(patch.oblique)
-        if (!Number.isFinite(value)) return { ok: false, message: '倾斜角必须是数字' }
+        if (!Number.isFinite(value)) return { ok: false, message: t("cad.viewport.tilt-angle-must-be-a-number") }
         next.oblique = value
       }
       textStyles = textStyles.map((style, position) => (position === index ? next : style))
       refresh()
-      return { ok: true, message: `已修改文字样式「${next.name}」` }
+      return { ok: true, message: t("cad.viewport.text-style-p0-has-been-modified", { p0: String(next.name) }) }
     }
 
     /** 重命名标注样式（Standard 不可改名；引用它的标注同步改）。 */
@@ -3732,14 +3729,14 @@ export const draftViewportPanel = {
       const current = dimStyles.find(
         (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (current === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (current === undefined) return { ok: false, message: t("cad.viewport.dimension-style-p0-does-not-exist", { p0: String(name) }) }
       if (current.name.toLowerCase() === 'standard') {
-        return { ok: false, message: '内置 Standard 不能重命名（可改参数、可新建副本）' }
+        return { ok: false, message: t("cad.viewport.the-built-in-standard-cannot-be-renamed-paramete") }
       }
       const checked = validateStyleName(nextName, dimStyles, { allowName: current.name })
       if (checked.ok !== true) return { ok: false, message: checked.message }
       if (checked.name.toLowerCase() === current.name.toLowerCase()) {
-        return { ok: false, message: '新旧名字相同' }
+        return { ok: false, message: t("cad.viewport.the-old-and-new-names-are-the-same") }
       }
       const oldLabel = current.name
       const oldKey = oldLabel.toLowerCase()
@@ -3747,7 +3744,7 @@ export const draftViewportPanel = {
         style.name.toLowerCase() === oldKey ? { ...style, name: checked.name } : style,
       )
       if (dimStyleCurrent.toLowerCase() === oldKey) dimStyleCurrent = checked.name
-      editor.transaction(`重命名标注样式「${oldLabel}」`, () => {
+      editor.transaction(t("cad.viewport.rename-dimension-style-p0", { p0: String(oldLabel) }), () => {
         const previous = []
         for (const entity of editor.entities) {
           if (entity.kind !== 'dimension') continue
@@ -3761,7 +3758,7 @@ export const draftViewportPanel = {
         }
       })
       refresh()
-      return { ok: true, message: `已将标注样式「${oldLabel}」重命名为「${checked.name}」` }
+      return { ok: true, message: t("cad.viewport.dimension-style-p0-has-been-renamed-to-p1", { p0: String(oldLabel), p1: String(checked.name) }) }
     }
 
     /** 重命名文字样式（Standard 不可改名；文字与标注样式的引用同步改）。 */
@@ -3769,14 +3766,14 @@ export const draftViewportPanel = {
       const current = textStyles.find(
         (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (current === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (current === undefined) return { ok: false, message: t("cad.viewport.text-style-p0-does-not-exist", { p0: String(name) }) }
       if (current.name.toLowerCase() === 'standard') {
-        return { ok: false, message: '内置 Standard 不能重命名（可改参数、可新建副本）' }
+        return { ok: false, message: t("cad.viewport.the-built-in-standard-cannot-be-renamed-paramete") }
       }
       const checked = validateStyleName(nextName, textStyles, { allowName: current.name })
       if (checked.ok !== true) return { ok: false, message: checked.message }
       if (checked.name.toLowerCase() === current.name.toLowerCase()) {
-        return { ok: false, message: '新旧名字相同' }
+        return { ok: false, message: t("cad.viewport.the-old-and-new-names-are-the-same") }
       }
       const oldLabel = current.name
       const oldKey = oldLabel.toLowerCase()
@@ -3788,7 +3785,7 @@ export const draftViewportPanel = {
       dimStyles = dimStyles.map((style) =>
         style.textStyle.toLowerCase() === oldKey ? { ...style, textStyle: checked.name } : style,
       )
-      editor.transaction(`重命名文字样式「${oldLabel}」`, () => {
+      editor.transaction(t("cad.viewport.rename-text-style-p0", { p0: String(oldLabel) }), () => {
         const previous = []
         for (const entity of editor.entities) {
           if (entity.kind !== 'text') continue
@@ -3802,7 +3799,7 @@ export const draftViewportPanel = {
         }
       })
       refresh()
-      return { ok: true, message: `已将文字样式「${oldLabel}」重命名为「${checked.name}」` }
+      return { ok: true, message: t("cad.viewport.text-style-p0-has-been-renamed-to-p1", { p0: String(oldLabel), p1: String(checked.name) }) }
     }
 
     /** 删除标注样式：Standard / 被引用时**可读拒绝**（不静默改实体）。 */
@@ -3810,15 +3807,15 @@ export const draftViewportPanel = {
       const style = dimStyles.find(
         (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (style === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (style === undefined) return { ok: false, message: t("cad.viewport.dimension-style-p0-does-not-exist", { p0: String(name) }) }
       if (style.name.toLowerCase() === 'standard') {
-        return { ok: false, message: '内置 Standard 不能删除（改参数或新建副本）' }
+        return { ok: false, message: t("cad.viewport.the-built-in-standard-cannot-be-deleted-change-p") }
       }
       const used = styleUsageOf([...editor.entities, ...paperEntities], 'dimension', style.name)
       if (used > 0) {
         return {
           ok: false,
-          message: `标注样式「${style.name}」正被 ${used} 个标注使用：先改这些标注的样式，或删除它们后再删`,
+          message: t("cad.viewport.label-style-p0-is-being-used-by-p1-labels-change", { p0: String(style.name), p1: String(used) }),
         }
       }
       dimStyles = dimStyles.filter((candidate) => candidate !== style)
@@ -3826,7 +3823,7 @@ export const draftViewportPanel = {
         dimStyleCurrent = resolveStyleName('Standard', dimStyles)
       }
       refresh()
-      return { ok: true, message: `已删除标注样式「${style.name}」` }
+      return { ok: true, message: t("cad.viewport.dimension-style-p0-has-been-deleted", { p0: String(style.name) }) }
     }
 
     /** 删除文字样式：Standard / 被文字或标注样式引用时拒绝。 */
@@ -3834,9 +3831,9 @@ export const draftViewportPanel = {
       const style = textStyles.find(
         (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (style === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (style === undefined) return { ok: false, message: t("cad.viewport.text-style-p0-does-not-exist", { p0: String(name) }) }
       if (style.name.toLowerCase() === 'standard') {
-        return { ok: false, message: '内置 Standard 不能删除（改参数或新建副本）' }
+        return { ok: false, message: t("cad.viewport.the-built-in-standard-cannot-be-deleted-change-p") }
       }
       const users = dimStyles.filter(
         (candidate) => candidate.textStyle.toLowerCase() === style.name.toLowerCase(),
@@ -3845,15 +3842,15 @@ export const draftViewportPanel = {
         return {
           ok: false,
           message:
-            `文字样式「${style.name}」被标注样式 ${users.map((item) => `「${item.name}」`).join('、')} 引用：` +
-            '请先把这些标注样式的文字样式换成别的再删除',
+            t("cad.viewport.text-style-p0-is-referenced-by-markup-style-p1", { p0: String(style.name), p1: String(users.map((item) => t('cad.list.quoted', { value: String(item.name) })).join(t('cad.list.separator'))) }) +
+            t("cad.viewport.please-change-the-text-style-of-these-annotation"),
         }
       }
       const used = styleUsageOf([...editor.entities, ...paperEntities], 'text', style.name)
       if (used > 0) {
         return {
           ok: false,
-          message: `文字样式「${style.name}」正被 ${used} 个文字使用：先改这些文字的样式，或删除它们后再删`,
+          message: t("cad.viewport.text-style-p0-is-in-use-by-p1-text-change-the-st", { p0: String(style.name), p1: String(used) }),
         }
       }
       textStyles = textStyles.filter((candidate) => candidate !== style)
@@ -3861,35 +3858,35 @@ export const draftViewportPanel = {
         textStyleCurrent = resolveStyleName('Standard', textStyles)
       }
       refresh()
-      return { ok: true, message: `已删除文字样式「${style.name}」` }
+      return { ok: true, message: t("cad.viewport.text-style-p0-has-been-deleted", { p0: String(style.name) }) }
     }
 
     function setCurrentDimStyle(name) {
       const style = dimStyles.find(
         (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (style === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (style === undefined) return { ok: false, message: t("cad.viewport.dimension-style-p0-does-not-exist", { p0: String(name) }) }
       if (dimStyleCurrent === style.name) {
-        return { ok: false, message: `「${style.name}」已经是当前标注样式` }
+        return { ok: false, message: t("cad.viewport.p0-is-already-the-current-annotation-style", { p0: String(style.name) }) }
       }
       dimStyleCurrent = style.name
-      emitMessage('info', `当前标注样式：${style.name}`)
+      emitMessage('info', t("cad.viewport.current-dimension-style-p0", { p0: String(style.name) }))
       refresh()
-      return { ok: true, message: `当前标注样式已设为「${style.name}」` }
+      return { ok: true, message: t("cad.viewport.the-current-label-style-is-set-to-p0", { p0: String(style.name) }) }
     }
 
     function setCurrentTextStyle(name) {
       const style = textStyles.find(
         (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
       )
-      if (style === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (style === undefined) return { ok: false, message: t("cad.viewport.text-style-p0-does-not-exist", { p0: String(name) }) }
       if (textStyleCurrent === style.name) {
-        return { ok: false, message: `「${style.name}」已经是当前文字样式` }
+        return { ok: false, message: t("cad.viewport.p0-is-already-the-current-text-style", { p0: String(style.name) }) }
       }
       textStyleCurrent = style.name
-      emitMessage('info', `当前文字样式：${style.name}`)
+      emitMessage('info', t("cad.viewport.current-text-style-p0", { p0: String(style.name) }))
       refresh()
-      return { ok: true, message: `当前文字样式已设为「${style.name}」` }
+      return { ok: true, message: t("cad.viewport.the-current-text-style-has-been-set-to-p0", { p0: String(style.name) }) }
     }
 
     /**
@@ -3897,10 +3894,10 @@ export const draftViewportPanel = {
      */
     function setEntityStyle(id, styleName) {
       const entity = editor.entities.find((candidate) => candidate.id === id)
-      if (entity === undefined) return { ok: false, message: `图元 ${id} 不存在` }
+      if (entity === undefined) return { ok: false, message: t("cad.editor.primitive-p0-does-not-exist", { p0: String(id) }) }
       const isDimension = entity.kind === 'dimension'
       if (!isDimension && entity.kind !== 'text') {
-        return { ok: false, message: '只有标注与文字图元有样式' }
+        return { ok: false, message: t("cad.viewport.only-label-and-text-entities-have-styles") }
       }
       const styles = isDimension ? dimStyles : textStyles
       const target = styles.find(
@@ -3909,21 +3906,21 @@ export const draftViewportPanel = {
       if (target === undefined) {
         return {
           ok: false,
-          message: `${isDimension ? '标注' : '文字'}样式「${styleName}」不存在`,
+          message: t("cad.viewport.p0style-p1-does-not-exist", { p0: String(isDimension ? t("cad.commands.dimension") : t("cad.commands.text")), p1: String(styleName) }),
         }
       }
       if ((entity.style ?? 'Standard') === target.name) {
-        return { ok: false, message: `已经使用样式「${target.name}」` }
+        return { ok: false, message: t("cad.viewport.style-p0-already-used", { p0: String(target.name) }) }
       }
       const previous = entity.style
-      editor.transaction(`更改${isDimension ? '标注' : '文字'}样式`, () => {
+      editor.transaction(t("cad.viewport.change-p0-style", { p0: String(isDimension ? t("cad.commands.dimension") : t("cad.commands.text")) }), () => {
         entity.style = target.name
         return () => {
           entity.style = previous
         }
       })
       refresh()
-      return { ok: true, message: `已改为样式「${target.name}」` }
+      return { ok: true, message: t("cad.viewport.changed-to-style-p0", { p0: String(target.name) }) }
     }
 
     /** 新建标注/文字要落的样式（工具会话与命令共用）。 */
@@ -3937,7 +3934,7 @@ export const draftViewportPanel = {
 
     /* ── 文字 / 引线输入 ──────────────────────────────────── */
 
-    const annotationLayerName = () => (layerNames.includes('标注') ? '标注' : currentLayer)
+    const annotationLayerName = () => (layerNames.includes(t("cad.commands.dimension")) ? t("cad.commands.dimension") : currentLayer)
 
     /** 高度/角度阶段按 Enter：接受当前文字样式的字高 / 旋转角 0。 */
     function acceptAnnotationDefault() {
@@ -3947,14 +3944,14 @@ export const draftViewportPanel = {
           ? pendingText.defaultHeight
           : currentTextHeight()
         pendingText.step = 'angle'
-        emitMessage('hint', `文字高度：${pendingText.textHeight}；请输入旋转角度（度，Enter 使用 0）`)
+        emitMessage('hint', t("cad.viewport.text-height-p0-please-enter-the-rotation-angle-d", { p0: String(pendingText.textHeight) }))
         refresh()
         return { ok: true }
       }
       if (pendingText.step === 'angle') {
         pendingText.rotation = 0
         pendingText.step = 'text'
-        emitMessage('hint', '请输入文字内容，回车确认')
+        emitMessage('hint', t("cad.viewport.please-enter-text-content-and-press-enter-to-con"))
         refresh()
         return { ok: true }
       }
@@ -3968,41 +3965,41 @@ export const draftViewportPanel = {
      * 写入图元时按现有 schema 转成 `rotation` 弧度。
      */
     function applyAnnotationScalar(step, value) {
-      if (pendingText === null) return { ok: false, message: '当前没有等待确认的标注文字' }
+      if (pendingText === null) return { ok: false, message: t("cad.viewport.there-is-currently-no-callout-text-awaiting-conf") }
       if (step === 'height') {
         if (!Number.isFinite(value) || !(value > 0)) {
-          emitMessage('error', '文字高度必须是大于 0 的数（Enter 使用默认）')
+          emitMessage('error', t("cad.viewport.text-height-must-be-a-number-greater-than-0-ente"))
           refreshPrompt()
           return { ok: false }
         }
         pendingText.textHeight = value
         pendingText.step = 'angle'
-        emitMessage('hint', `文字高度：${value}；请输入旋转角度（度，Enter 使用 0）`)
+        emitMessage('hint', t("cad.viewport.text-height-p0-please-enter-the-rotation-angle-d", { p0: String(value) }))
         refresh()
         return { ok: true }
       }
       if (step === 'angle') {
         if (!Number.isFinite(value)) {
-          emitMessage('error', '旋转角度必须是数字（Enter 使用 0）')
+          emitMessage('error', t("cad.viewport.the-rotation-angle-must-be-a-number-use-0-for-en"))
           refreshPrompt()
           return { ok: false }
         }
         pendingText.rotation = (value * Math.PI) / 180
         pendingText.step = 'text'
-        emitMessage('hint', '请输入文字内容，回车确认')
+        emitMessage('hint', t("cad.viewport.please-enter-text-content-and-press-enter-to-con"))
         refresh()
         return { ok: true }
       }
-      return { ok: false, message: '当前没有等待确认的标注文字' }
+      return { ok: false, message: t("cad.viewport.there-is-currently-no-callout-text-awaiting-conf") }
     }
 
     function commitPendingText(text) {
-      if (pendingText === null) return { ok: false, message: '当前没有等待输入的文字' }
+      if (pendingText === null) return { ok: false, message: t("cad.viewport.there-is-currently-no-text-waiting-to-be-entered") }
       if (pendingText.step !== 'text') {
-        return { ok: false, message: '请先确认文字高度和旋转角度（Esc 取消）' }
+        return { ok: false, message: t("cad.viewport.please-confirm-the-text-height-and-rotation-angl") }
       }
       const value = typeof text === 'string' ? text.trim() : ''
-      if (value === '') return { ok: false, message: '文字内容不能为空（Esc 取消）' }
+      if (value === '') return { ok: false, message: t("cad.viewport.text-content-cannot-be-empty-esc-to-cancel") }
       const { anchor, tool: sourceTool } = pendingText
       const textHeight =
         Number.isFinite(pendingText.textHeight)
@@ -4031,12 +4028,12 @@ export const draftViewportPanel = {
               rotation,
             })
       pendingText = null
-      if (entities.length === 0) return { ok: false, message: '无法创建文字图元（点无效）' }
-      const ids = editor.addEntities(entities, sourceTool === 'leader' ? '引线标注' : '单行文字')
+      if (entities.length === 0) return { ok: false, message: t("cad.viewport.unable-to-create-text-entity-point-is-invalid") }
+      const ids = editor.addEntities(entities, sourceTool === 'leader' ? t("cad.commands.leader-2") : t("cad.commands.single-line-text"))
       setTool('select')
-      emitMessage('info', `已创建 ${ids.length} 个${sourceTool === 'leader' ? '引线标注' : '文字'}图元`)
+      emitMessage('info', t("cad.viewport.p0-p1-entities-created-2", { p0: String(ids.length), p1: String(sourceTool === 'leader' ? t("cad.commands.leader-2") : t("cad.commands.text")) }))
       refresh()
-      return { ok: true, message: `已创建 ${ids.length} 个${sourceTool === 'leader' ? '引线标注' : '文字'}图元` }
+      return { ok: true, message: t("cad.viewport.p0-p1-entities-created-2", { p0: String(ids.length), p1: String(sourceTool === 'leader' ? t("cad.commands.leader-2") : t("cad.commands.text")) }) }
     }
 
     /* ── 命令栏（底部 dock 的命令标签） ───────────────────── */
@@ -4058,7 +4055,7 @@ export const draftViewportPanel = {
       if (session !== null && session.started) {
         const res = session.undoVertex()
         if (res.undone) {
-          emitMessage('hint', '已放弃上一个点')
+          emitMessage('hint', t("cad.viewport.abandoned-last-point"))
           refreshPrompt()
           refresh()
           return true
@@ -4104,7 +4101,7 @@ export const draftViewportPanel = {
           if (pendingText.step === 'height' || pendingText.step === 'angle') {
             return acceptAnnotationDefault()
           }
-          emitMessage('error', '请先输入文字内容（Esc 取消）')
+          emitMessage('error', t("cad.viewport.please-enter-text-content-first-esc-to-cancel"))
           return { ok: false }
         }
         if (modifySession !== null) {
@@ -4119,7 +4116,7 @@ export const draftViewportPanel = {
           return { ok: true }
         }
         if (lastCommand !== null) {
-          emitMessage('echo', `命令: ${COMMANDS[lastCommand]?.label ?? lastCommand}`)
+          emitMessage('echo', t("cad.viewport.command-p0", { p0: String(COMMANDS[lastCommand]?.label ?? lastCommand) }))
           handleCommand(lastCommand)
           return { ok: true }
         }
@@ -4136,16 +4133,16 @@ export const draftViewportPanel = {
         emitMessage(
           'error',
           step === 'height'
-            ? '请输入文字高度（大于 0 的数，Enter 使用默认）'
+            ? t("cad.viewport.please-enter-the-text-height-a-number-greater-th")
             : step === 'angle'
-              ? '请输入旋转角度（度数，Enter 使用 0）'
-              : '请先在命令栏输入文字内容（Esc 取消）',
+              ? t("cad.viewport.please-enter-the-rotation-angle-in-degrees-use-0")
+              : t("cad.viewport.please-enter-text-in-the-command-bar-first-esc-t"),
         )
         return { ok: false }
       }
       // 点选线段模式：只用鼠标点击线段，暂不把命令/坐标喂给会话。
       if (session !== null && session.segmentPick === true) {
-        emitMessage('hint', '请点击一条线段（Enter 返回手动指定两点，Esc 取消）')
+        emitMessage('hint', t("cad.viewport.please-click-on-a-line-enter-to-return-to-manual"))
         return { ok: true }
       }
       if (resolved.kind === 'option') {
@@ -4170,7 +4167,7 @@ export const draftViewportPanel = {
           return applyAnnotationScalar(pendingText.step, resolved.value)
         }
         if (space !== 'model') {
-          emitMessage('error', '布局空间不能输入模型尺寸；请先切到模型空间')
+          emitMessage('error', t("cad.viewport.the-model-size-cannot-be-entered-in-the-layout-s"))
           return { ok: false }
         }
         if (modifySession !== null) {
@@ -4186,7 +4183,7 @@ export const draftViewportPanel = {
             orthoEnabled,
           )
           if (nextPt === null) {
-            emitMessage('error', '当前步骤需要有效距离或正数')
+            emitMessage('error', t("cad.viewport.current-step-requires-a-valid-distance-or-positi"))
             return { ok: false }
           }
           applyModifyResult(modifySession.clickPoint(nextPt[0], nextPt[1]))
@@ -4212,7 +4209,7 @@ export const draftViewportPanel = {
             orthoEnabled,
           )
           if (nextPt === null) {
-            emitMessage('error', '直接距离输入需要先确定基点并输入正数')
+            emitMessage('error', t("cad.viewport.direct-distance-input-requires-first-determining"))
             return { ok: false }
           }
           commit(session.click(nextPt[0], nextPt[1]))
@@ -4221,7 +4218,7 @@ export const draftViewportPanel = {
       }
       if (resolved.kind === 'point') {
         if (space !== 'model') {
-          emitMessage('error', '布局空间不能输入模型坐标；请先切到模型空间')
+          emitMessage('error', t("cad.viewport.model-coordinates-cannot-be-entered-in-layout-sp"))
           return { ok: false }
         }
         if (modifySession !== null) {
@@ -4229,7 +4226,7 @@ export const draftViewportPanel = {
           return { ok: true }
         }
         if (session === null) {
-          emitMessage('error', '当前没有等待点的命令；先输入 line / circle 等命令')
+          emitMessage('error', t("cad.viewport.there-is-currently-no-command-to-wait-for-the-po"))
           return { ok: false }
         }
         if (tool === 'rectangle' && session.mode === 'dimensions' && !raw.trim().startsWith('@')) {
@@ -4244,14 +4241,14 @@ export const draftViewportPanel = {
       }
       if (resolved.kind === 'command') {
         if (COMMANDS[resolved.commandId] === undefined) {
-          emitMessage('error', `未知命令：${resolved.commandId}`)
+          emitMessage('error', t("cad.viewport.unknown-command-p0", { p0: String(resolved.commandId) }))
           return { ok: false }
         }
-        emitMessage('echo', `命令: ${COMMANDS[resolved.commandId].label}`)
+        emitMessage('echo', t("cad.viewport.command-p0", { p0: String(COMMANDS[resolved.commandId].label) }))
         handleCommand(resolved.commandId)
         return { ok: true }
       }
-      emitMessage('error', `未知命令：${resolved.text}（可输入 line / circle / dimlinear，或按 Tab 补全）`)
+      emitMessage('error', t("cad.viewport.unknown-command-p0-can-enter-line-circle-dimline", { p0: String(resolved.text) }))
       return { ok: false }
     }
 
@@ -4263,13 +4260,13 @@ export const draftViewportPanel = {
       }
       if (boxAnchor !== null) {
         cancelBoxSelection()
-        return { ok: true, message: '已取消框选' }
+        return { ok: true, message: t("cad.viewport.window-selection-cancelled") }
       }
       if (pendingText !== null) {
         pendingText = null
-        emitMessage('hint', '已取消文字输入')
+        emitMessage('hint', t("cad.viewport.text-input-cancelled"))
         setTool('select')
-        return { ok: true, message: '已取消' }
+        return { ok: true, message: t("cad.commands.cancelled") }
       }
       if (session !== null || modifySession !== null || tool !== 'select') {
         const guidedTool = modifySession?.toolId ?? null
@@ -4278,21 +4275,21 @@ export const draftViewportPanel = {
         pending.id = null
         setTool('select')
         if (guidedTool === 'erase') {
-          emitMessage('hint', '已取消删除，未改动任何对象')
-          return { ok: true, message: '已取消删除，未改动对象' }
+          emitMessage('hint', t("cad.viewport.deletion-has-been-cancelled-no-objects-have-been"))
+          return { ok: true, message: t("cad.viewport.deletion-cancelled-object-unchanged") }
         }
         if (guidedTool === 'explode') {
-          emitMessage('hint', '已取消炸开，未改动任何对象')
-          return { ok: true, message: '已取消炸开，未改动对象' }
+          emitMessage('hint', t("cad.viewport.the-explosion-has-been-cancelled-and-no-objects"))
+          return { ok: true, message: t("cad.viewport.the-explosion-has-been-cancelled-and-the-object") }
         }
-        return { ok: true, message: '已取消当前命令' }
+        return { ok: true, message: t("cad.viewport.current-command-cancelled") }
       }
       if (space !== 'model' && selectedViewportId !== null) {
         selectedViewportId = null
         refresh()
-        return { ok: true, message: '已取消视口选择' }
+        return { ok: true, message: t("cad.viewport.viewport-selection-cancelled") }
       }
-      return { ok: true, message: '没有正在执行的命令' }
+      return { ok: true, message: t("cad.viewport.no-commands-are-being-executed") }
     }
 
     /* ── 文件读写（真实路径） ─────────────────────────────── */
@@ -4669,7 +4666,7 @@ export const draftViewportPanel = {
         } else {
           ref.missing = true
           ref.visible = false
-          emitMessage('error', `外部参照「${raw.name}」缺失：${fetched.message}`)
+          emitMessage('error', t("cad.viewport.external-reference-p0-is-missing-p1", { p0: String(raw.name), p1: String(fetched.message) }))
         }
       }
       xrefSequence = Math.max(xrefSequence, xrefs.length)
@@ -4729,7 +4726,7 @@ export const draftViewportPanel = {
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
-          return { ok: false, message: payload.error ?? `打开失败（HTTP ${response.status}）` }
+          return { ok: false, message: payload.error ?? t("cad.viewport.open-failed-http-p0", { p0: String(response.status) }) }
         }
         await applyLoadedDrawing(payload, {
           name: payload.name ?? name,
@@ -4743,9 +4740,9 @@ export const draftViewportPanel = {
         // 2D-B：缺块 / 编组导入异常必须可读（命令栏提示，不弹阻塞对话框）。
         const warnings = draftImportWarnings()
         const message =
-          `已打开：${payload.path ?? name}` +
+          t("cad.viewport.opened-p0", { p0: String(payload.path ?? name) }) +
           (details.length === 0 ? '' : ` ${details.join(' ')}`) +
-          (warnings.length === 0 ? '' : ` ${warnings.join('；')}`)
+          (warnings.length === 0 ? '' : ` ${warnings.join(t('cad.list.semicolon'))}`)
         emitMessage(
           loadInfo?.truncated === true || warnings.length > 0 ? 'warn' : 'info',
           message,
@@ -4766,7 +4763,7 @@ export const draftViewportPanel = {
           warnings,
         }
       } catch (failure) {
-        return { ok: false, message: `打开失败：${failure.message}` }
+        return { ok: false, message: t("cad.viewport.open-failed-p0", { p0: String(failure.message) }) }
       }
     }
 
@@ -4806,7 +4803,7 @@ export const draftViewportPanel = {
 
     async function saveFile() {
       if (currentFile === null || typeof currentFile.name !== 'string') {
-        return { ok: false, message: '当前图纸没有文件路径：请先用「另存为」保存到图纸目录' }
+        return { ok: false, message: t("cad.viewport.the-current-drawing-does-not-have-a-file-path-pl") }
       }
       // M2：从本机路径打开/另存为的图纸 → 直接写回该路径（不再复制一份到图纸目录）。
       if (
@@ -4814,18 +4811,18 @@ export const draftViewportPanel = {
         typeof currentFile.path === 'string' &&
         currentFile.path !== ''
       ) {
-        return saveTo(currentFile.name, 'save', '已保存', {
+        return saveTo(currentFile.name, 'save', t("cad.viewport.saved"), {
           kind: 'path',
           path: currentFile.path,
         })
       }
-      return saveTo(currentFile.name, 'save-to', '已保存')
+      return saveTo(currentFile.name, 'save-to', t("cad.viewport.saved"))
     }
 
     async function saveFileAs(name) {
       const fileName = typeof name === 'string' ? name.trim() : ''
-      if (fileName === '') return { ok: false, message: '文件名不能为空' }
-      return saveTo(fileName, 'save-as', '已另存为')
+      if (fileName === '') return { ok: false, message: t("cad.dialogs.file-name-cannot-be-empty") }
+      return saveTo(fileName, 'save-as', t("cad.dialogs.saved-as"))
     }
 
     /**
@@ -4839,7 +4836,7 @@ export const draftViewportPanel = {
      */
     async function saveFileAsToTarget(target) {
       if (target === null || typeof target !== 'object') {
-        return { ok: false, message: '已取消' }
+        return { ok: false, message: t("cad.commands.cancelled") }
       }
       const suggested =
         currentFile !== null && typeof currentFile.name === 'string'
@@ -4847,12 +4844,12 @@ export const draftViewportPanel = {
           : 'drawing.dxf'
       if (target.kind === 'path' && typeof target.path === 'string' && target.path.trim() !== '') {
         const path = target.path.trim()
-        return saveTo(baseNameOf(path), 'save-as', '已另存为', { kind: 'path', path })
+        return saveTo(baseNameOf(path), 'save-as', t("cad.dialogs.saved-as"), { kind: 'path', path })
       }
       if (target.kind === 'download') {
-        return saveTo(suggested, 'save-as', '已下载副本', { kind: 'download' })
+        return saveTo(suggested, 'save-as', t("cad.viewport.copy-downloaded"), { kind: 'download' })
       }
-      return { ok: false, message: '保存目标的形状不认识：需要 {kind:"path"} 或 {kind:"download"}' }
+      return { ok: false, message: t("cad.viewport.unrecognized-save-target-shape-requires-kind-pat") }
     }
 
     /**
@@ -4881,7 +4878,7 @@ export const draftViewportPanel = {
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
-          return { ok: false, message: payload.error ?? `${action}失败（HTTP ${response.status}）` }
+          return { ok: false, message: payload.error ?? t("cad.viewport.p0-failed-http-p1", { p0: String(action), p1: String(response.status) }) }
         }
         // 保存时被回退的样式引用必须让用户看见（不能静默改成 Standard）。
         const warnings = Array.isArray(payload.warnings) ? payload.warnings : []
@@ -4890,7 +4887,7 @@ export const draftViewportPanel = {
           emitMessage('warn', text)
         }
         const warningText =
-          warnings.length === 0 ? '' : `（${warnings.length} 条样式引用已回退，见命令栏）`
+          warnings.length === 0 ? '' : t("cad.viewport.p0-style-references-have-been-rolled-back-see-th", { p0: String(warnings.length) })
 
         if (typeof payload.savedPath === 'string' && payload.savedPath !== '') {
           const savedName = baseNameOf(payload.savedPath)
@@ -4898,10 +4895,10 @@ export const draftViewportPanel = {
           savedStackSize = editor.stack.size
           // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
           refresh()
-          emitMessage('info', `${action}：${payload.savedPath}`)
+          emitMessage('info', t('cad.list.colon-pair', { left: String(action), right: String(payload.savedPath) }))
           return {
             ok: true,
-            message: `${action}：${payload.savedPath}${warningText}`,
+            message: t('cad.list.colon-pair', { left: String(action), right: String(payload.savedPath) + String(warningText) }),
             path: payload.savedPath,
             name: savedName,
             warnings: warnings.length,
@@ -4911,12 +4908,12 @@ export const draftViewportPanel = {
         if (typeof payload.data === 'string' && payload.data !== '') {
           const bytes = bytesOfBase64(payload.data)
           if (bytes === undefined) {
-            return { ok: false, message: `${action}失败：服务端返回的字节不是合法 base64` }
+            return { ok: false, message: t("cad.viewport.p0-failed-the-bytes-returned-by-the-server-are-n", { p0: String(action) }) }
           }
           downloadDxfBytes(bytes, name)
           savedStackSize = editor.stack.size
           refresh()
-          const message = `${action}（下载）：${name}`
+          const message = t("cad.viewport.p0-download-p1", { p0: String(action), p1: String(name) })
           emitMessage('info', message)
           return {
             ok: true,
@@ -4932,19 +4929,19 @@ export const draftViewportPanel = {
           currentFile = { name: payload.name ?? name, path: payload.path, local: false }
           savedStackSize = editor.stack.size
           refresh()
-          emitMessage('info', `${action}：${payload.path}`)
+          emitMessage('info', t('cad.list.colon-pair', { left: String(action), right: String(payload.path) }))
           return {
             ok: true,
-            message: `${action}：${payload.path}${warningText}`,
+            message: t('cad.list.colon-pair', { left: String(action), right: String(payload.path) + String(warningText) }),
             path: payload.path,
             name: payload.name ?? name,
             warnings: warnings.length,
           }
         }
 
-        return { ok: false, message: `${action}失败：服务端响应缺少文件路径 / 字节` }
+        return { ok: false, message: t("cad.viewport.p0-failed-server-response-missing-file-path-byte", { p0: String(action) }) }
       } catch (failure) {
-        return { ok: false, message: `${action}失败：${failure.message}` }
+        return { ok: false, message: t("cad.viewport.p0-failed-p1", { p0: String(action), p1: String(failure.message) }) }
       }
     }
 
@@ -4963,8 +4960,8 @@ export const draftViewportPanel = {
       modelTab.className = `bio-tab bio-cad-space-tab${space === 'model' ? ' is-active' : ''}`
       modelTab.dataset.role = 'cad-space-tab'
       modelTab.dataset.space = 'model'
-      modelTab.textContent = '模型'
-      modelTab.title = '模型空间（编辑几何）'
+      modelTab.textContent = t("cad.dialogs.model")
+      modelTab.title = t("cad.viewport.model-space-edit-geometry")
       modelTab.addEventListener('click', () => setSpaceTo('model'))
       layoutStrip.append(modelTab)
       for (const layout of layouts) {
@@ -4974,7 +4971,7 @@ export const draftViewportPanel = {
         tab.dataset.role = 'cad-space-tab'
         tab.dataset.space = layout.id
         tab.textContent = layout.name
-        tab.title = `布局「${layout.name}」（只读模型几何；布局不写 DXF）`
+        tab.title = t("cad.viewport.layout-p0-only-read-model-geometry-layout-does-n", { p0: String(layout.name) })
         tab.addEventListener('click', () => setSpaceTo(layout.id))
         layoutStrip.append(tab)
       }
@@ -4983,10 +4980,10 @@ export const draftViewportPanel = {
       add.className = 'bio-tab bio-cad-space-tab is-add'
       add.dataset.role = 'cad-space-add'
       add.textContent = '+'
-      add.title = '新建布局'
+      add.title = t("cad.commands.new-layout")
       add.addEventListener('click', () => {
         if (blockEdit !== null) {
-          flashStatus(`正在编辑块「${blockEdit.name}」：请先保存或取消再新建布局`)
+          flashStatus(t("cad.viewport.editing-block-p0-please-save-or-cancel-before-cr", { p0: String(blockEdit.name) }))
           return
         }
         const created = createLayout('', DEFAULT_PAGE)
@@ -5015,7 +5012,7 @@ export const draftViewportPanel = {
       const label = document.createElement('span')
       label.dataset.role = 'cad-block-edit-name'
       label.textContent =
-        `编辑块「${blockEdit.name}」· ${editor.entities.length} 个图元 · 深层嵌套只读`
+        t("cad.viewport.edit-block-p0-p1-entities-deeply-nested-read-onl", { p0: String(blockEdit.name), p1: String(editor.entities.length) })
       const buttonStyle =
         'height:22px;padding:0 8px;border:1px solid var(--bio-line);' +
         'border-radius:var(--bio-radius-md);background:var(--bio-control-bg);' +
@@ -5023,8 +5020,8 @@ export const draftViewportPanel = {
       const save = document.createElement('button')
       save.type = 'button'
       save.dataset.role = 'cad-block-edit-save'
-      save.textContent = '保存块'
-      save.title = '保存后再撤销一次可回退整次块编辑'
+      save.textContent = t("cad.viewport.save-block")
+      save.title = t("cad.viewport.save-and-then-undo-to-roll-back-the-entire-block")
       save.style.cssText = buttonStyle
       save.addEventListener('click', () => {
         const result = saveBlockEdit()
@@ -5033,8 +5030,8 @@ export const draftViewportPanel = {
       const cancel = document.createElement('button')
       cancel.type = 'button'
       cancel.dataset.role = 'cad-block-edit-cancel'
-      cancel.textContent = '取消'
-      cancel.title = '放弃本次块编辑（文档不变）'
+      cancel.textContent = t("cad.session.cancel")
+      cancel.title = t("cad.commands.abandon-this-block-edit-the-document-remains-unc")
       cancel.style.cssText = buttonStyle
       cancel.addEventListener('click', () => {
         const result = cancelBlockEdit()
@@ -5190,8 +5187,8 @@ export const draftViewportPanel = {
         const result = editor.setTextContent(id, text)
         refresh()
         return result.changed === true
-          ? { ok: true, message: result.reason ?? '已修改文字' }
-          : { ok: false, message: result.reason ?? '修改文字失败' }
+          ? { ok: true, message: result.reason ?? t("cad.editor.text-modified") }
+          : { ok: false, message: result.reason ?? t("cad.tooltable.failed-to-modify-text") }
       },
       /**
        * 修改文字排版（TEXT 对齐 / 字高 / 旋转 / 宽高比 / 倾斜；
@@ -5203,8 +5200,8 @@ export const draftViewportPanel = {
         const result = editor.setTextLayout(id, patch)
         refresh()
         return result.changed === true
-          ? { ok: true, message: result.reason ?? '已修改文字排版' }
-          : { ok: false, message: result.reason ?? '修改文字排版失败' }
+          ? { ok: true, message: result.reason ?? t("cad.editor.text-layout-has-been-modified") }
+          : { ok: false, message: result.reason ?? t("cad.properties.failed-to-modify-text-formatting") }
       },
 
       /* ── 标注 / 文字样式（管理器、当前样式命令、属性面板） ── */
@@ -5286,9 +5283,9 @@ export const draftViewportPanel = {
         const result = editor.setAttributeValue(id, tag, value)
         if (result.changed === true) {
           refresh()
-          return { ok: true, message: result.reason ?? '已修改块属性' }
+          return { ok: true, message: result.reason ?? t("cad.editor.block-properties-modified") }
         }
-        return { ok: false, message: result.reason ?? '修改块属性失败' }
+        return { ok: false, message: result.reason ?? t("cad.properties.failed-to-modify-block-properties") }
       },
       /** 布局导出（真实 DXF，含 LAYOUT / VIEWPORT）。 */
       exportLayout,
@@ -5381,34 +5378,34 @@ export const draftViewportPanel = {
       setSnapEnabled(value) {
         snapEnabled = value === true
         refresh()
-        return { ok: true, message: `对象捕捉已${snapEnabled ? '打开' : '关闭'}` }
+        return { ok: true, message: t("cad.viewport.object-captured-p0", { p0: String(snapEnabled ? t("cad.commands.open") : t("cad.dialogs.close")) }) }
       },
       setSnapOption(key, value) {
-        if (!(key in snapOptions)) return { ok: false, message: `未知捕捉项：${key}` }
+        if (!(key in snapOptions)) return { ok: false, message: t("cad.viewport.unknown-capture-item-p0", { p0: String(key) }) }
         snapOptions[key] = value === true
         refresh()
-        return { ok: true, message: `捕捉项 ${key} 已${value === true ? '打开' : '关闭'}` }
+        return { ok: true, message: t("cad.viewport.capture-item-p0-already-p1", { p0: String(key), p1: String(value === true ? t("cad.commands.open") : t("cad.dialogs.close")) }) }
       },
       setOrtho(value) {
         orthoEnabled = value === true
-        emitMessage('info', `正交：${orthoEnabled ? '开' : '关'}`)
+        emitMessage('info', t("cad.viewport.ortho-p0", { p0: String(orthoEnabled ? t("cad.tooltable.on") : t("cad.tooltable.off")) }))
         refresh()
-        return { ok: true, message: `正交已${orthoEnabled ? '打开' : '关闭'}` }
+        return { ok: true, message: t("cad.viewport.ortho-p0-2", { p0: String(orthoEnabled ? t("cad.commands.open") : t("cad.dialogs.close")) }) }
       },
       setGrid(value) {
         gridEnabled = value === true
         refresh()
-        return { ok: true, message: `栅格已${gridEnabled ? '打开' : '关闭'}` }
+        return { ok: true, message: t("cad.viewport.grid-p0", { p0: String(gridEnabled ? t("cad.commands.open") : t("cad.dialogs.close")) }) }
       },
       /** 动态输入 HUD 开关（状态栏/验收脚本共用）；关闭只影响气泡，不影响命令输入。 */
       setDynamicInput(value) {
         dynamicInputEnabled = value === true
         writeDynamicInputPreference(dynamicInputStorage, dynamicInputEnabled)
-        emitMessage('info', `动态输入：${dynamicInputEnabled ? '开' : '关'}`)
+        emitMessage('info', t("cad.viewport.dynamic-input-p0", { p0: String(dynamicInputEnabled ? t("cad.tooltable.on") : t("cad.tooltable.off")) }))
         refresh()
         return {
           ok: true,
-          message: `动态输入已${dynamicInputEnabled ? '打开' : '关闭'}`,
+          message: t("cad.viewport.dynamic-input-has-been-p0", { p0: String(dynamicInputEnabled ? t("cad.commands.open") : t("cad.dialogs.close")) }),
         }
       },
       /** 标注/测量构造器（AI 工具与命令共用同一份几何）。 */
@@ -5475,7 +5472,7 @@ export const draftViewportPanel = {
         const ids = selectInRect(editor.visibleEntities(), rect, mode)
         if (additive) editor.addSelection(ids)
         else editor.setSelection(ids)
-        flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`)
+        flashStatus(t("cad.viewport.p0-select-p1-entities", { p0: String(mode === 'window' ? t("cad.viewport.window-selection") : t("cad.viewport.crossing-selection")), p1: String(ids.length) }))
         refresh()
         return { mode, count: ids.length }
       },
@@ -5503,7 +5500,7 @@ export const draftViewportPanel = {
           body: JSON.stringify(drawingPayload()),
         })
         const payload = await response.json()
-        if (!response.ok) throw new Error(payload.error ?? '导出失败')
+        if (!response.ok) throw new Error(payload.error ?? t("cad.viewport.export-failed"))
         return payload
       },
     }
@@ -5541,7 +5538,7 @@ export const draftViewportPanel = {
       .then(async (response) => {
         if (!response.ok) {
           const payload = await response.json().catch(() => ({}))
-          throw new Error(payload.error ?? `读取图纸失败（HTTP ${response.status}）`)
+          throw new Error(payload.error ?? t("cad.viewport.failed-to-read-drawing-http-p0", { p0: String(response.status) }))
         }
         return response.json()
       })
@@ -5551,7 +5548,7 @@ export const draftViewportPanel = {
         applyLoadedDrawing(payload, null)
       })
       .catch((failure) => {
-        error = `图纸加载失败：${failure.message}`
+        error = t("cad.viewport.drawing-loading-failed-p0", { p0: String(failure.message) })
         draw()
         window.dispatchEvent(new CustomEvent('bio:draft-failed', { detail: String(failure.message) }))
       })

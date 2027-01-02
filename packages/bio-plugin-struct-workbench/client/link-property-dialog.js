@@ -24,7 +24,6 @@ import {
   DIRECTION_FIELD_META,
   LINK_DOFS,
   LINK_PROPERTY_TYPES,
-  blankLinkPropertyDraft,
   copyLinkPropertyDraft,
   directionFieldKeysOfType,
   linkDofDampingUnit,
@@ -32,6 +31,7 @@ import {
   linkPropertyDraftOf,
   linkPropertyPayload,
   linkPropertyTypeLabel,
+  newLinkPropertyDraft,
   validateLinkPropertyDraft,
 } from './link-property-model.js'
 
@@ -72,13 +72,16 @@ export function openLinkPropertyDialog(api, options = {}) {
 
   let properties = []
   let currentId = null
-  let draft = blankLinkPropertyDraft()
+  let draft = newLinkPropertyDraft()
   let dirty = false
   let saving = false
   let closed = false
   let controls = new Map()
   let fieldsError
   let formHost
+  /** 方向卡片默认只展开第一个启用方向，避免 6 张卡片把表单拉到数千像素。 */
+  let openDirections = new Set(['U1'])
+  let advancedOpen = false
 
   const frame = createDialogFrame(api, {
     id: LINK_PROPERTY_DIALOG_ID,
@@ -95,9 +98,12 @@ export function openLinkPropertyDialog(api, options = {}) {
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
+      const existingNames = properties.map((property) => property?.name)
       currentId = null
-      draft = blankLinkPropertyDraft()
+      draft = newLinkPropertyDraft({ existingNames })
       dirty = false
+      openDirections = new Set(['U1'])
+      advancedOpen = false
       renderForm()
       renderList()
     },
@@ -106,6 +112,8 @@ export function openLinkPropertyDialog(api, options = {}) {
       currentId = null
       draft = copyLinkPropertyDraft(draft)
       dirty = true
+      openDirections = new Set([firstEnabledDirection()])
+      advancedOpen = hasAdvancedValues()
       renderForm()
       renderList()
     },
@@ -120,7 +128,9 @@ export function openLinkPropertyDialog(api, options = {}) {
   formHost = kit.element('div', 'lp-form')
   fieldsError = kit.note('lp-fields-error', '', 'error')
   fieldsError.hidden = true
-  frame.formPane.append(formHost, fieldsError)
+  // 校验摘要放在表单顶部：长表单（6 个方向卡片）下，放在底部的错误
+  // 会藏在滚动区外，用户只看到红框却不知道原因。
+  frame.formPane.append(fieldsError, formHost)
 
   async function confirmDiscard() {
     if (!dirty) return true
@@ -137,6 +147,23 @@ export function openLinkPropertyDialog(api, options = {}) {
       properties,
       selfId: currentId === null ? undefined : currentId,
     })
+  }
+
+  function firstEnabledDirection() {
+    return LINK_DOFS.find((dof) => draft.directions?.[dof]?.enabled !== false) ?? 'U1'
+  }
+
+  function hasAdvancedValues() {
+    return (
+      ['mass', 'weight', 'defLength', 'defArea', 'frequencyDependent'].some(
+        (key) => String(draft[key] ?? '').trim() !== '',
+      ) ||
+      ['rotInertia', 'pDelta'].some(
+        (key) =>
+          Array.isArray(draft[key]) &&
+          draft[key].some((value) => String(value ?? '').trim() !== ''),
+      )
+    )
   }
 
   function field(label, control, path, options = {}) {
@@ -195,7 +222,10 @@ export function openLinkPropertyDialog(api, options = {}) {
         className: `lp-direction-${dof}-${key}`,
         options: [
           { value: '', label: t('workbench.link-property.select-placeholder') },
-          ...meta.options.map((option) => ({ value: option, label: option })),
+          ...meta.options.map((option) => ({
+            value: option,
+            label: meta.optionLabel?.(option) ?? option,
+          })),
         ],
         value: direction[key] ?? '',
         onChange: (next) => {
@@ -220,7 +250,7 @@ export function openLinkPropertyDialog(api, options = {}) {
         refresh()
       })
       return field(label, textarea, path, {
-        help: '每行 `位移, 力`；位移必须严格升序（m / rad、N / N·m）。',
+        help: t('workbench.auto.16a029b2eb'),
       })
     }
     return numberField(label, path, direction[key] ?? '', {
@@ -250,7 +280,7 @@ export function openLinkPropertyDialog(api, options = {}) {
       className: 'lp-type',
       options: LINK_PROPERTY_TYPES.map((type) => ({
         value: type,
-        label: `${type}（${linkPropertyTypeLabel(type)}）`,
+        label: linkPropertyTypeLabel(type),
       })),
       value: draft.type,
       onChange: (next) => {
@@ -270,129 +300,6 @@ export function openLinkPropertyDialog(api, options = {}) {
       kit.field({ label: t('workbench.link-property.name'), control: nameInput, row: true, labelWidth: 150 }).element,
       kit.field({ label: t('workbench.link-property.type'), control: typeSelect, row: true, labelWidth: 150 }).element,
     )
-
-    // ── 顶层可选数值字段 ────────────────────────────────────
-    formHost.append(
-      numberField(t('workbench.link-property.mass'), 'linkProperty.mass', draft.mass, {
-        className: 'lp-mass',
-        set: (next) => {
-          draft.mass = next
-        },
-        unit: 'kg',
-      }),
-      numberField(t('workbench.link-property.weight'), 'linkProperty.weight', draft.weight, {
-        className: 'lp-weight',
-        set: (next) => {
-          draft.weight = next
-        },
-        unit: 'N',
-      }),
-      numberField(t('workbench.link-property.def-length'), 'linkProperty.defLength', draft.defLength, {
-        className: 'lp-defLength',
-        set: (next) => {
-          draft.defLength = next
-        },
-        unit: 'm',
-      }),
-      numberField(t('workbench.link-property.def-area'), 'linkProperty.defArea', draft.defArea, {
-        className: 'lp-defArea',
-        set: (next) => {
-          draft.defArea = next
-        },
-        unit: 'm²',
-      }),
-    )
-
-    for (const [key, label, count, unit] of [
-      ['rotInertia', t('workbench.link-property.rot-inertia'), 3, 'kg·m²'],
-      ['pDelta', t('workbench.link-property.p-delta'), 4, ''],
-    ]) {
-      const row = kit.element('div', `lp-${key}-row`)
-      for (let index = 0; index < count; index += 1) {
-        const input = kit.number({
-          className: `lp-${key}-${index}`,
-          value: draft[key][index] ?? '',
-        })
-        input.native.addEventListener('input', () => {
-          draft[key][index] = input.value
-          dirty = true
-          refresh()
-        })
-        row.append(input.element)
-        if (index === 0) controls.set(`linkProperty.${key}`, input)
-      }
-      formHost.append(
-        kit.field({
-          label: `${label}${unit === '' ? '' : `（${unit}）`}`,
-          control: { element: row },
-          row: true,
-          labelWidth: 150,
-        }).element,
-      )
-    }
-
-    // ── 方向属性：6 个局部自由度 ───────────────────────────
-    const directionsTitle = kit.element('div', 'lp-directions-title', t('workbench.link-property.directions-title'))
-    formHost.append(directionsTitle)
-    for (const dof of LINK_DOFS) {
-      const direction = draft.directions[dof]
-      if (direction === undefined) continue
-      const enabled = kit.checkbox({
-        className: `lp-direction-${dof}-enabled`,
-        label: `${t('workbench.link-property.direction-enabled')} ${dof}`,
-        checked: direction.enabled !== false,
-        onChange: (next) => {
-          direction.enabled = next
-          dirty = true
-          renderForm()
-        },
-      })
-      controls.set(`linkProperty.directions.${dof}.enabled`, enabled)
-      if (direction.enabled === false) {
-        formHost.append(enabled.element)
-        continue
-      }
-      const card = kit.card({ title: `${dof}`, className: 'lp-direction-card' })
-      card.body.append(enabled.element)
-      card.body.append(
-        field(`${t('workbench.link.property.effective-stiffness')}（${linkDofStiffnessUnit(dof)}）`, kit.number({
-          className: `lp-direction-${dof}-effectiveStiffness`,
-          value: direction.effectiveStiffness,
-          onInput: (next) => {
-            direction.effectiveStiffness = next
-            dirty = true
-            refresh()
-          },
-        }), `linkProperty.directions.${dof}.effectiveStiffness`, { row: true }),
-        field(`${t('workbench.link.property.effective-damping')}（${linkDofDampingUnit(dof)}）`, kit.number({
-          className: `lp-direction-${dof}-effectiveDamping`,
-          value: direction.effectiveDamping,
-          onInput: (next) => {
-            direction.effectiveDamping = next
-            dirty = true
-            refresh()
-          },
-        }), `linkProperty.directions.${dof}.effectiveDamping`, { row: true }),
-        booleanField(`${t('workbench.link.property.fixed')}（Fixed）`, `linkProperty.directions.${dof}.fixed`, direction.fixed, {
-          className: `lp-direction-${dof}-fixed`,
-          set: (next) => {
-            direction.fixed = next
-          },
-        }),
-        booleanField(`${t('workbench.link.property.nonlinear')}（Nonlinear）`, `linkProperty.directions.${dof}.nonlinear`, direction.nonlinear, {
-          className: `lp-direction-${dof}-nonlinear`,
-          set: (next) => {
-            direction.nonlinear = next
-          },
-        }),
-      )
-      for (const key of directionFieldKeysOfType(draft.type)) {
-        card.body.append(
-          directionField(dof, direction, key, `linkProperty.directions.${dof}.${key}`),
-        )
-      }
-      formHost.append(card.element)
-    }
 
     // ── coupled-linear：6×6 矩阵（文本 36 个数） ─────────────
     if (draft.type === 'coupled-linear' || draft.coupledStiffness !== '' || draft.coupledDamping !== '') {
@@ -422,7 +329,157 @@ export function openLinkPropertyDialog(api, options = {}) {
       }
     }
 
-    // ── 频变属性（JSON 原样保留，steady-state 后续使用） ──────
+    // ── 方向属性：6 个局部自由度 ───────────────────────────
+    const directionsTitle = kit.element('div', 'lp-directions-title', t('workbench.link-property.directions-title'))
+    formHost.append(directionsTitle)
+    for (const dof of LINK_DOFS) {
+      const direction = draft.directions[dof]
+      if (direction === undefined) continue
+      const enabled = kit.checkbox({
+        className: `lp-direction-${dof}-enabled`,
+        label: `${t('workbench.link-property.direction-enabled')} ${dof}`,
+        checked: direction.enabled !== false,
+        onChange: (next) => {
+          direction.enabled = next
+          if (next) openDirections.add(dof)
+          else openDirections.delete(dof)
+          dirty = true
+          renderForm()
+        },
+      })
+      controls.set(`linkProperty.directions.${dof}.enabled`, enabled)
+      if (direction.enabled === false) {
+        formHost.append(enabled.element)
+        continue
+      }
+      const details = kit.element('details', 'lp-direction-card')
+      if (openDirections.has(dof)) details.setAttribute('open', '')
+      details.addEventListener('toggle', () => {
+        if (details.open === true) openDirections.add(dof)
+        else openDirections.delete(dof)
+      })
+      details.append(
+        kit.element(
+          'summary',
+          'lp-direction-summary',
+          direction.fixed === true
+            ? `${dof} · ${t('workbench.link.property.fixed')}`
+            : `${dof}`,
+        ),
+      )
+      const cardBody = kit.element('div', 'lp-direction-body')
+      cardBody.append(enabled.element)
+      cardBody.append(
+        field(`${t('workbench.link-property.effective-stiffness')}（${linkDofStiffnessUnit(dof)}）`, kit.number({
+          className: `lp-direction-${dof}-effectiveStiffness`,
+          value: direction.effectiveStiffness,
+          onInput: (next) => {
+            direction.effectiveStiffness = next
+            dirty = true
+            refresh()
+          },
+        }), `linkProperty.directions.${dof}.effectiveStiffness`, { row: true }),
+        field(`${t('workbench.link-property.effective-damping')}（${linkDofDampingUnit(dof)}）`, kit.number({
+          className: `lp-direction-${dof}-effectiveDamping`,
+          value: direction.effectiveDamping,
+          onInput: (next) => {
+            direction.effectiveDamping = next
+            dirty = true
+            refresh()
+          },
+        }), `linkProperty.directions.${dof}.effectiveDamping`, { row: true }),
+        booleanField(`${t('workbench.link.property.fixed')}（Fixed）`, `linkProperty.directions.${dof}.fixed`, direction.fixed, {
+          className: `lp-direction-${dof}-fixed`,
+          set: (next) => {
+            direction.fixed = next
+          },
+        }),
+        booleanField(`${t('workbench.link.property.nonlinear')}（Nonlinear）`, `linkProperty.directions.${dof}.nonlinear`, direction.nonlinear, {
+          className: `lp-direction-${dof}-nonlinear`,
+          set: (next) => {
+            direction.nonlinear = next
+          },
+        }),
+      )
+      for (const key of directionFieldKeysOfType(draft.type)) {
+        cardBody.append(
+          directionField(dof, direction, key, `linkProperty.directions.${dof}.${key}`),
+        )
+      }
+      details.append(cardBody)
+      formHost.append(details)
+    }
+
+    // ── 高级参数：非首屏刚需，默认折叠 ──────────────────────
+    const advanced = kit.element('details', 'lp-advanced')
+    if (advancedOpen) advanced.setAttribute('open', '')
+    advanced.addEventListener('toggle', () => {
+      advancedOpen = advanced.open === true
+    })
+    advanced.append(
+      kit.element('summary', 'lp-advanced-summary', t('workbench.link-property.advanced')),
+    )
+    const advancedBody = kit.element('div', 'lp-advanced-body')
+    advancedBody.append(
+      numberField(t('workbench.link.property.mass'), 'linkProperty.mass', draft.mass, {
+        className: 'lp-mass',
+        set: (next) => {
+          draft.mass = next
+        },
+        unit: 'kg',
+      }),
+      numberField(t('workbench.link.property.weight'), 'linkProperty.weight', draft.weight, {
+        className: 'lp-weight',
+        set: (next) => {
+          draft.weight = next
+        },
+        unit: 'N',
+      }),
+      numberField(t('workbench.link.property.def-length'), 'linkProperty.defLength', draft.defLength, {
+        className: 'lp-defLength',
+        set: (next) => {
+          draft.defLength = next
+        },
+        unit: 'm',
+      }),
+      numberField(t('workbench.link.property.def-area'), 'linkProperty.defArea', draft.defArea, {
+        className: 'lp-defArea',
+        set: (next) => {
+          draft.defArea = next
+        },
+        unit: 'm²',
+      }),
+    )
+
+    for (const [key, label, count, unit] of [
+      ['rotInertia', t('workbench.link.property.rot-inertia'), 3, 'kg·m²'],
+      ['pDelta', t('workbench.link.property.p-delta'), 4, ''],
+    ]) {
+      const row = kit.element('div', `lp-${key}-row`)
+      for (let index = 0; index < count; index += 1) {
+        const input = kit.number({
+          className: `lp-${key}-${index}`,
+          value: draft[key][index] ?? '',
+        })
+        input.native.addEventListener('input', () => {
+          draft[key][index] = input.value
+          dirty = true
+          refresh()
+        })
+        row.append(input.element)
+        if (index === 0) controls.set(`linkProperty.${key}`, input)
+      }
+      advancedBody.append(
+        kit.field({
+          label: `${label}${unit === '' ? '' : `（${unit}）`}`,
+          control: { element: row },
+          row: true,
+          labelWidth: 150,
+        }).element,
+      )
+    }
+
+    // 频变属性（JSON 原样保留，steady-state 后续使用）
     const frequency = kit.textarea({
       className: 'lp-frequencyDependent',
       value: draft.frequencyDependent,
@@ -435,13 +492,15 @@ export function openLinkPropertyDialog(api, options = {}) {
       dirty = true
       refresh()
     })
-    formHost.append(
+    advancedBody.append(
       kit.field({
-        label: t('workbench.link-property.frequency-dependent'),
+        label: t('workbench.link.property.frequency-dependent'),
         control: frequency,
         help: t('workbench.link-property.frequency-help'),
       }).element,
     )
+    advanced.append(advancedBody)
+    formHost.append(advanced)
 
     refresh()
   }
@@ -477,6 +536,8 @@ export function openLinkPropertyDialog(api, options = {}) {
     currentId = property.id
     draft = linkPropertyDraftOf(property)
     dirty = false
+    openDirections = new Set([firstEnabledDirection()])
+    advancedOpen = hasAdvancedValues()
     renderForm()
     renderList()
   }
@@ -514,17 +575,21 @@ export function openLinkPropertyDialog(api, options = {}) {
       selectProperty(properties[0].id)
     } else {
       currentId = null
-      draft = blankLinkPropertyDraft()
+      draft = newLinkPropertyDraft()
       dirty = false
+      openDirections = new Set(['U1'])
+      advancedOpen = false
       renderForm()
     }
   }
 
   function refresh() {
     const validation = currentValidation()
-    paintFieldErrors(controls, validation.errors)
-    if (validation.errors.length > 0) {
-      fieldsError.textContent = validation.errors[0].message
+    // 新建表单首次打开不先抛错误；用户开始编辑或提交后才展示校验摘要。
+    const visibleErrors = dirty ? validation.errors : []
+    paintFieldErrors(controls, visibleErrors)
+    if (visibleErrors.length > 0) {
+      fieldsError.textContent = visibleErrors.map((error) => `• ${error.message}`).join('\n')
       fieldsError.hidden = false
     } else {
       fieldsError.textContent = ''
@@ -613,7 +678,7 @@ export function openLinkPropertyDialog(api, options = {}) {
     }
     dirty = false
     currentId = null
-    draft = blankLinkPropertyDraft()
+    draft = newLinkPropertyDraft()
     await reload(undefined)
     frame.footerError.textContent = ''
     api.setStatus?.(t('workbench.link-property.deleted', { name }))

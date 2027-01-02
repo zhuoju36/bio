@@ -362,7 +362,7 @@ function modelKindLabel(modelKind) {
 export function openSectionAnalysisDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
     throw new Error(
-      '当前宿主没有对话框能力（api.openDialogShell / api.openDialog）：无法打开截面分析窗口。',
+      t('workbench.auto.5604fbb916'),
     )
   }
   const store = options.store
@@ -403,7 +403,7 @@ export function openSectionAnalysisDialog(api, options = {}) {
   const doc = handle.body?.ownerDocument ?? globalThis.document
   ensureStyles(api, doc)
   if (handle.body === undefined || handle.body === null) {
-    throw new Error('截面分析对话框缺少正文宿主（handle.body）：宿主实现不完整。')
+    throw new Error(t('workbench.auto.5cd1863c37'))
   }
 
   const root = el(doc, 'div', 'bio-sa-root')

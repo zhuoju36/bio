@@ -17,6 +17,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import { createWorkbenchStore } from '@building-in-one/bio-plugin-struct-workbench/client/store.js'
 
 import {
@@ -731,4 +733,27 @@ test('桥/本地求解：旧响应缺 ranAt 时拒绝直接登记，交给调用
   delete payload['ranAt']
   assert.equal(source.acceptSolveResult(payload), false)
   assert.equal(source.result(), undefined)
+})
+
+test('桥接文案：英文 locale 下快照/组合错误用英文，切回中文恢复', async () => {
+  setLocale('en-US')
+  try {
+    const { source } = createBridge(async () =>
+      snapshotWith({ document: null, documentError: null }),
+    )
+    await source.ready()
+    assert.throws(() => source.document(), /No project document is open yet\./u)
+    await assert.rejects(
+      () => source.combinationResult(''),
+      /needs a non-empty name/u,
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
+  const { source } = createBridge(async () =>
+    snapshotWith({ document: null, documentError: null }),
+  )
+  await source.ready()
+  assert.throws(() => source.document(), /尚未打开项目文档/u)
+  await assert.rejects(() => source.combinationResult(''), /非空组合名/u)
 })

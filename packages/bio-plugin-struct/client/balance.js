@@ -26,6 +26,7 @@
  * 显示成“平衡通过”，正是本项目一路坚持的反面。
  */
 
+import { t } from './i18n.js'
 import { jointPointOf } from './joints.js'
 
 /** 缺省容差。适配层会按荷载量级放大，见 `balanceCheck()`。 */
@@ -110,22 +111,22 @@ export function sumForceBalance({ reactions, loads, tolerance = DEFAULT_BALANCE_
  */
 export function collectReactions({ caseResult, dofs, nodes } = {}) {
   if (caseResult === null || caseResult === undefined) {
-    return { problem: '该工况没有结果。' }
+    return { problem: t('struct.auto.8266a802a7') }
   }
   if (!Array.isArray(caseResult.reactions)) {
-    return { problem: '该工况没有反力数组（求解器未返回 reactions）。' }
+    return { problem: t('struct.auto.e96c7f7d74') }
   }
   if (dofs !== 3 && dofs !== 6) {
-    return { problem: `每结点自由度是 ${String(dofs)}，只支持 3（仅平动）或 6。` }
+    return { problem: t('struct.auto.20fc1dba8a', { p0: String(dofs) }) }
   }
   if (!Array.isArray(nodes) || nodes.length === 0) {
-    return { problem: '缺少结点坐标，无法计算反力对原点的力矩。' }
+    return { problem: t('struct.auto.f931c2f5c2') }
   }
   if (caseResult.reactions.length < nodes.length * dofs) {
     return {
       problem:
-        `反力数组长度 ${caseResult.reactions.length} 小于 ` +
-        `${nodes.length} 个结点 × ${dofs} 个自由度，读数会串到别的结点。`,
+        t('struct.auto.14ae74e7be', { p0: caseResult.reactions.length }) +
+        t('struct.auto.929cadda76', { p0: nodes.length, p1: dofs }),
     }
   }
 
@@ -133,19 +134,19 @@ export function collectReactions({ caseResult, dofs, nodes } = {}) {
   for (const [index, node] of nodes.entries()) {
     const at = vector3(node?.coords)
     if (at === undefined) {
-      return { problem: `结点 #${String(node?.id)} 的坐标不是有限三维向量。` }
+      return { problem: t('struct.auto.502408eb38', { p0: String(node?.id) }) }
     }
     const offset = index * dofs
     const fx = caseResult.reactions[offset]
     const fy = caseResult.reactions[offset + 1]
     const fz = caseResult.reactions[offset + 2]
     if (!finite(fx) || !finite(fy) || !finite(fz)) {
-      return { problem: `结点 #${String(node?.id)} 的反力含非有限值。` }
+      return { problem: t('struct.auto.0165373519', { p0: String(node?.id) }) }
     }
     // dofs=3 时没有转动自由度，绕 Z 的反力矩确实是 0；dofs=6 时读第 6 个分量。
     const mz = dofs === 6 ? caseResult.reactions[offset + 5] : 0
     if (dofs === 6 && !finite(mz)) {
-      return { problem: `结点 #${String(node?.id)} 的反力矩含非有限值。` }
+      return { problem: t('struct.auto.81e299936c', { p0: String(node?.id) }) }
     }
     entries.push({ at, f: [fx, fy, fz], mz })
   }
@@ -174,10 +175,10 @@ function optionalNumber(value, fallback) {
  */
 export function collectAppliedLoads(document, caseName) {
   if (document === null || document === undefined || typeof document !== 'object') {
-    return { problem: '读不到文档，荷载数据不可用。' }
+    return { problem: t('struct.auto.ddce8b493a') }
   }
   if (typeof caseName !== 'string' || caseName.length === 0) {
-    return { problem: '尚未选择工况。' }
+    return { problem: t('struct.auto.531ed03168') }
   }
 
   const loadCases = Array.isArray(document.loadCases) ? document.loadCases : []
@@ -204,21 +205,21 @@ export function collectAppliedLoads(document, caseName) {
       (item) => item !== null && typeof item === 'object' && item.name === caseName,
     )
     if (combination === undefined) {
-      return { problem: `文档里找不到工况或组合「${caseName}」的荷载定义。` }
+      return { problem: t('struct.auto.572da6015f', { p0: caseName }) }
     }
     const factors = Array.isArray(combination.factors) ? combination.factors : []
     if (factors.length === 0) {
-      return { problem: `组合「${caseName}」没有列出参与工况，无法展开荷载。` }
+      return { problem: t('struct.auto.d9e4be2178', { p0: caseName }) }
     }
     for (const factor of factors) {
       if (factor === null || typeof factor !== 'object' || !finite(factor.caseId) || !finite(factor.factor)) {
-        return { problem: `组合「${caseName}」的系数项不完整。` }
+        return { problem: t('struct.auto.587f8041a7', { p0: caseName }) }
       }
       const referencedCase = loadCases.find(
         (item) => item !== null && typeof item === 'object' && item.id === factor.caseId,
       )
       if (referencedCase === undefined) {
-        return { problem: `组合「${caseName}」引用的工况 #${factor.caseId} 不存在。` }
+        return { problem: t('struct.auto.5549f068e3', { p0: caseName, p1: factor.caseId }) }
       }
       referenced.push({ patterns: referencedCase.patterns, scale: factor.factor })
     }
@@ -228,30 +229,30 @@ export function collectAppliedLoads(document, caseName) {
   for (const group of referenced) {
     const refs = Array.isArray(group.patterns) ? group.patterns : []
     if (refs.length === 0) {
-      return { problem: `「${caseName}」引用的荷载样式为空，无法展开荷载。` }
+      return { problem: t('struct.auto.a81ebefcb8', { p0: caseName }) }
     }
     for (const ref of refs) {
       if (ref === null || typeof ref !== 'object' || !finite(ref.patternId)) {
-        return { problem: `「${caseName}」的荷载样式引用不完整。` }
+        return { problem: t('struct.auto.1f2d0e9cb6', { p0: caseName }) }
       }
       const patternFactor = optionalNumber(ref.factor, 1)
       if (patternFactor === undefined) {
-        return { problem: `「${caseName}」引用了非有限的样式系数。` }
+        return { problem: t('struct.auto.966f03f5a6', { p0: caseName }) }
       }
       const pattern = patternById.get(ref.patternId)
       if (pattern === undefined) {
-        return { problem: `「${caseName}」引用的荷载样式 #${ref.patternId} 不存在。` }
+        return { problem: t('struct.auto.b41f8c0d1c', { p0: caseName, p1: ref.patternId }) }
       }
       if (pattern.selfWeightMultiplier !== undefined) {
         const gravity = optionalNumber(pattern.selfWeightMultiplier, 0)
         if (gravity === undefined) {
-          return { problem: `荷载样式「${String(pattern.name)}」的自重系数不是有限数字。` }
+          return { problem: t('struct.auto.5b71b33cbb', { p0: String(pattern.name) }) }
         }
         if (gravity > 0) {
           return {
             problem:
-              `荷载样式「${String(pattern.name)}」含自重（selfWeightMultiplier=${gravity}），` +
-              '自重不在结点荷载清单里，无法用它做平衡校核。',
+              t('struct.auto.445f5f7651', { p0: String(pattern.name), p1: gravity }) +
+              t('struct.auto.6982bcbe32'),
           }
         }
       }
@@ -259,13 +260,13 @@ export function collectAppliedLoads(document, caseName) {
       const loads = Array.isArray(pattern.loads) ? pattern.loads : []
       for (const load of loads) {
         if (load === null || typeof load !== 'object') {
-          return { problem: `荷载样式「${String(pattern.name)}」的荷载项形状无法识别。` }
+          return { problem: t('struct.auto.d865bbbd11', { p0: String(pattern.name) }) }
         }
         if (load.kind !== 'nodal') {
           return {
             problem:
-              `「${caseName}」含「${String(load.kind)}」荷载，` +
-              '当前平衡校核只覆盖结点荷载（线/面/温度荷载需要按构件长度或壳面积求合力）。',
+              t('struct.auto.58d3624906', { p0: caseName, p1: String(load.kind) }) +
+              t('struct.auto.cf0a30bcdb'),
           }
         }
         // v7：结点荷载锚 joint（持久 id），坐标直接查 `document.joints`。
@@ -274,7 +275,7 @@ export function collectAppliedLoads(document, caseName) {
           Number.isInteger(jointId) && jointId > 0 ? jointPointOf(document, jointId) : undefined
         if (at === undefined) {
           return {
-            problem: `结点荷载锚点 joint ${String(load.joint)} 在文档里找不到有限坐标。`,
+            problem: t('struct.auto.df24579e87', { p0: String(load.joint) }),
           }
         }
         const components = load.components !== null && typeof load.components === 'object' ? load.components : {}
@@ -283,14 +284,14 @@ export function collectAppliedLoads(document, caseName) {
         const fz = optionalNumber(components.fz, 0)
         const mz = optionalNumber(components.mz, 0)
         if (fx === undefined || fy === undefined || fz === undefined || mz === undefined) {
-          return { problem: `结点荷载 joint ${String(load.joint)} 的分量含非有限值。` }
+          return { problem: t('struct.auto.7628ad1e2b', { p0: String(load.joint) }) }
         }
         entries.push({ at, f: [fx * weight, fy * weight, fz * weight], mz: mz * weight })
       }
     }
   }
   if (entries.length === 0) {
-    return { problem: `「${caseName}」展开后没有任何结点荷载，无法用荷载清单校核平衡。` }
+    return { problem: t('struct.auto.e28dd16bb4', { p0: caseName }) }
   }
   return { entries }
 }
@@ -316,7 +317,7 @@ export function collectAppliedLoads(document, caseName) {
  */
 export function balanceCheck({ solution, geometry, document, caseName, tolerance } = {}) {
   if (solution === null || solution === undefined || typeof solution !== 'object') {
-    return { problem: '尚未求解。' }
+    return { problem: t('struct.auto.98283a3c5d') }
   }
   const cases = solution.cases !== null && typeof solution.cases === 'object' ? solution.cases : {}
   const entry = typeof caseName === 'string' ? cases[caseName] : undefined
@@ -336,7 +337,7 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
   if (entry !== null && typeof entry === 'object' && entry.kind === 'response-spectrum') {
     return {
       problem:
-        '反应谱工况只给出正幅值（位移 / 端力 / 反力），没有带符号的反力与荷载对应关系，不能做整体平衡校核。',
+        t('struct.auto.e1484cf873'),
     }
   }
   if (
@@ -346,12 +347,12 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
   ) {
     return {
       problem:
-        '含反应谱的组合是逐分量 min/max 包络（governing 为逐分量取最不利），不对应单一时刻受力状态，不能做整体平衡校核。',
+        t('struct.auto.43f56a195c'),
     }
   }
   const caseResult = staticLike ? entry : combination
   if (caseResult === undefined || caseResult === null) {
-    return { problem: `结果里没有工况「${String(caseName ?? '—')}」。` }
+    return { problem: t('struct.auto.6905874b2a', { p0: String(caseName ?? '—') }) }
   }
 
   const nodes = Array.isArray(solution.nodes) ? solution.nodes : geometry?.nodes
@@ -364,7 +365,7 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
   let relativeTolerance
   if (tolerance !== undefined) {
     if (!finite(tolerance) || tolerance < 0) {
-      return { problem: '给定的容差不是非负有限数字。' }
+      return { problem: t('struct.auto.ca803c09d5') }
     }
     relativeTolerance = tolerance
   } else {
@@ -381,7 +382,7 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
     tolerance: relativeTolerance,
   })
   if (check === undefined) {
-    return { problem: '反力或荷载含非有限值，无法求和。' }
+    return { problem: t('struct.auto.d65f145035') }
   }
   return { ...check, tolerance: relativeTolerance }
 }

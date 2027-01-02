@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 轴线绘制的**纯状态机 + 文本坐标解析**（ADR-0070 M2，不 import three / DOM）。
  *
@@ -183,7 +184,7 @@ function positiveSweep(startAngle, endAngle) {
 export function threePointArcCurve(points) {
   const list = Array.isArray(points) ? points.map((point) => normalizeAxisPoint(point)) : []
   if (list.length !== 3 || list.some((point) => point === undefined)) {
-    return { ok: false, reason: '三点弧需要起点、弧上一点、终点三个合法点（各 3 个有限数）' }
+    return { ok: false, reason: t('struct.auto.5398f019d7') }
   }
   const [p1, p2, p3] = list
   if (
@@ -193,14 +194,14 @@ export function threePointArcCurve(points) {
   ) {
     return {
       ok: false,
-      reason: '三点弧的起点、弧上一点、终点不能重合；请点三个不同的点',
+      reason: t('struct.auto.8402d2b76a'),
     }
   }
   const zSpread = Math.max(p1[2], p2[2], p3[2]) - Math.min(p1[2], p2[2], p3[2])
   if (zSpread > AXIS_DRAW_TOLERANCE) {
     return {
       ok: false,
-      reason: '三点不在同一水平面（Z 不同）；轴线圆弧只支持世界 XY 平面，请保持三点 Z 相同',
+      reason: t('struct.auto.e42ed4bfa0'),
     }
   }
 
@@ -217,7 +218,7 @@ export function threePointArcCurve(points) {
   ) {
     return {
       ok: false,
-      reason: '三点共线，无法定义圆弧；请点不在同一直线上的三个点',
+      reason: t('struct.auto.f47e6c73b8'),
     }
   }
   const d = 2 * cross
@@ -228,14 +229,14 @@ export function threePointArcCurve(points) {
   const center = [p1[0] + ux, p1[1] + uy, p1[2]]
   const radius = Math.hypot(p1[0] - center[0], p1[1] - center[1])
   if (!(radius > AXIS_DRAW_TOLERANCE) || !Number.isFinite(radius)) {
-    return { ok: false, reason: '三点确定的圆半径不成立；请重新点三个点' }
+    return { ok: false, reason: t('struct.auto.70ccdc2de0') }
   }
 
   const start = axisAzimuth(center, p1)
   const middle = axisAzimuth(center, p2)
   const end = axisAzimuth(center, p3)
   if (![start, middle, end].every(Number.isFinite)) {
-    return { ok: false, reason: '三点弧的角度不成立；请重新点三个点' }
+    return { ok: false, reason: t('struct.auto.ab4e0c9600') }
   }
   const forwardSweep = positiveSweep(start, end)
   const middleSweep = positiveSweep(start, middle)
@@ -308,7 +309,7 @@ export function beginAxisDraw(options = {}) {
   if (mode === null) {
     return {
       ...createAxisDrawState(),
-      error: `未知的轴线绘制类型：${String(source.kind ?? '')}`.trim(),
+      error: t('struct.auto.140885082d', { p0: String(source.kind ?? '') }).trim(),
     }
   }
   const callbacks =
@@ -473,7 +474,7 @@ export function addAxisPoint(state, point) {
     return { state, effect: { type: 'none' } }
   }
   const normalized = normalizeAxisPoint(point)
-  if (normalized === undefined) return reject(state, '点坐标不合法（需要 3 个有限数）')
+  if (normalized === undefined) return reject(state, t('struct.auto.fa9c72830e'))
   const points = Array.isArray(state.points) ? [...state.points] : []
   const mode = state.mode
 
@@ -485,7 +486,7 @@ export function addAxisPoint(state, point) {
       }
     }
     if (axisDistance(points[0], normalized) <= AXIS_DRAW_TOLERANCE) {
-      return reject(state, '终点与起点重合；请点另一个位置（或按 Esc 取消）')
+      return reject(state, t('struct.auto.d567792df8'))
     }
     const next = [points[0], normalized]
     return commitEffect(
@@ -497,7 +498,7 @@ export function addAxisPoint(state, point) {
   if (mode === AXIS_DRAW_MODES.polyline) {
     const last = points[points.length - 1]
     if (last !== undefined && axisDistance(last, normalized) <= AXIS_DRAW_TOLERANCE) {
-      return reject(state, '与上一点重合；放弃上一点或点另一个位置')
+      return reject(state, t('struct.auto.77cf3fae30'))
     }
     const next = [...points, normalized]
     return {
@@ -509,7 +510,7 @@ export function addAxisPoint(state, point) {
   // 三点弧：起点 → 弧上一点 → 终点（三点齐时求外接圆并提交）。
   if (isThreePointArc(state)) {
     if (points.some((existing) => axisDistance(existing, normalized) <= AXIS_DRAW_TOLERANCE)) {
-      return reject(state, '三点弧的起点、弧上一点、终点不能重合；请点另一个位置')
+      return reject(state, t('struct.auto.7c5c72823b'))
     }
     const next = [...points, normalized]
     if (next.length < 3) {
@@ -550,7 +551,7 @@ export function addAxisPoint(state, point) {
   if (points.length === 1) {
     const radius = axisDistance(center, normalized)
     if (!(radius > AXIS_DRAW_TOLERANCE)) {
-      return reject(state, '半径不能为 0；请在圆心之外点第二个点')
+      return reject(state, t('struct.auto.87e34b27c4'))
     }
     return {
       state: {
@@ -565,7 +566,7 @@ export function addAxisPoint(state, point) {
   }
   if (points.length === 2) {
     if (axisDistance(center, normalized) <= AXIS_DRAW_TOLERANCE) {
-      return reject(state, '起始角点不能与圆心重合；请点方向位置')
+      return reject(state, t('struct.auto.74b8f15432'))
     }
     return {
       state: {
@@ -579,11 +580,11 @@ export function addAxisPoint(state, point) {
     }
   }
   if (axisDistance(center, normalized) <= AXIS_DRAW_TOLERANCE) {
-    return reject(state, '终止角点不能与圆心重合；请点方向位置')
+    return reject(state, t('struct.auto.d406353884'))
   }
   const next = [...points, normalized]
   const curve = axisCurveFromPoints(mode, next, false)
-  if (curve === undefined) return reject(state, '圆弧参数不成立；请重新点')
+  if (curve === undefined) return reject(state, t('struct.auto.f15eef2546'))
   return commitEffect({ ...state, points: next, cursor: normalized }, curve)
 }
 
@@ -603,10 +604,10 @@ export function moveAxisCursor(state, point) {
 export function undoAxisPoint(state) {
   if (!isAxisDrawActive(state)) return { state, effect: { type: 'none' } }
   if (state.stage === AXIS_DRAW_STAGES.committing) {
-    return reject(state, '正在创建轴线，不能撤回点')
+    return reject(state, t('struct.auto.dc33ac94ef'))
   }
   const points = Array.isArray(state.points) ? [...state.points] : []
-  if (points.length === 0) return reject(state, '没有可放弃的点')
+  if (points.length === 0) return reject(state, t('struct.auto.28dd96657e'))
   points.pop()
   return {
     state: {
@@ -635,30 +636,30 @@ export function finishAxisDraw(state) {
   }
   const points = Array.isArray(state.points) ? state.points : []
   if (state.mode === AXIS_DRAW_MODES.line) {
-    if (points.length < 2) return reject(state, '直线需要起点和终点')
+    if (points.length < 2) return reject(state, t('struct.auto.8fcb688a49'))
     const curve = axisCurveFromPoints(state.mode, points, false)
-    if (curve === undefined) return reject(state, '直线参数不成立')
+    if (curve === undefined) return reject(state, t('struct.auto.d9d2b5e17d'))
     return commitEffect(state, curve)
   }
   if (state.mode === AXIS_DRAW_MODES.polyline) {
-    if (points.length < 2) return reject(state, '多段线至少需要两个点')
+    if (points.length < 2) return reject(state, t('struct.auto.5f16e3908c'))
     const curve = axisCurveFromPoints(state.mode, points, state.closed === true)
-    if (curve === undefined) return reject(state, '多段线参数不成立')
+    if (curve === undefined) return reject(state, t('struct.auto.7ddd644772'))
     return commitEffect(state, curve)
   }
   if (isThreePointArc(state)) {
     if (points.length < 3) {
-      return reject(state, '三点弧需要起点、弧上一点、终点三个点')
+      return reject(state, t('struct.auto.23ca5178cb'))
     }
     const result = threePointArcCurve(points.slice(0, 3))
     if (!result.ok) return reject(state, result.reason)
     return commitEffect(state, result.curve)
   }
   if (points.length < 4) {
-    return reject(state, '圆弧需要圆心、半径、起始角、终止角四个点')
+    return reject(state, t('struct.auto.a1fe1d32e3'))
   }
   const curve = axisCurveFromPoints(state.mode, points, false)
-  if (curve === undefined) return reject(state, '圆弧参数不成立')
+  if (curve === undefined) return reject(state, t('struct.auto.b8e8039917'))
   return commitEffect(state, curve)
 }
 
@@ -670,10 +671,10 @@ export function closeAxisPolyline(state) {
   if (state.stage === AXIS_DRAW_STAGES.committing) return { state, effect: { type: 'none' } }
   const points = Array.isArray(state.points) ? state.points : []
   if (points.length < 3) {
-    return reject(state, '闭合多段线至少需要三个点')
+    return reject(state, t('struct.auto.a9018c4976'))
   }
   const curve = axisCurveFromPoints(state.mode, points, true)
-  if (curve === undefined) return reject(state, '多段线参数不成立')
+  if (curve === undefined) return reject(state, t('struct.auto.7ddd644772'))
   return commitEffect({ ...state, closed: true }, curve)
 }
 
@@ -694,7 +695,7 @@ export function cancelAxisDraw(state) {
 export function failAxisDraw(state, message) {
   if (!isAxisDrawActive(state)) return state
   const text =
-    typeof message === 'string' && message.trim() !== '' ? message.trim() : '轴线写入失败'
+    typeof message === 'string' && message.trim() !== '' ? message.trim() : t('struct.auto.0aa6577b39')
   return {
     ...state,
     stage: AXIS_DRAW_STAGES.point,
@@ -818,7 +819,7 @@ function parseFailure(reason) {
  */
 export function parseAxisAlignment(token, context = {}) {
   const raw = typeof token === 'string' ? token.trim() : ''
-  if (raw === '') return parseFailure('请输入坐标：x,y / @dx,dy / 距离<角度 / 直接距离')
+  if (raw === '') return parseFailure(t('struct.auto.6cb7603adb'))
   const text = raw.replace(/\s+/gu, '').replace(/，/gu, ',')
   const { from, direction, z } = contextOf(context)
 
@@ -827,12 +828,12 @@ export function parseAxisAlignment(token, context = {}) {
     const body = text.slice(1)
     const parts = body.split(',')
     if (parts.length !== 2 && parts.length !== 3) {
-      return parseFailure('相对坐标格式是 @dx,dy 或 @dx,dy,dz')
+      return parseFailure(t('struct.auto.add2619770'))
     }
-    if (from === undefined) return parseFailure('相对坐标需要先有一个起点')
+    if (from === undefined) return parseFailure(t('struct.auto.6d070da523'))
     const deltas = parts.map((part) => finiteNumber(part))
     if (deltas.some((value) => value === undefined)) {
-      return parseFailure('相对坐标里有无法识别的数字')
+      return parseFailure(t('struct.auto.b399f5c12b'))
     }
     const delta = deltas
     return {
@@ -845,16 +846,16 @@ export function parseAxisAlignment(token, context = {}) {
   // 极坐标：距离<角度（也接受全角＜）
   const polar = /^(.+?)[<＜](.+)$/u.exec(text)
   if (polar === null && /[<＜]/u.test(text)) {
-    return parseFailure('极坐标格式是 距离<角度（例：3<45）')
+    return parseFailure(t('struct.auto.9222ad3535'))
   }
   if (polar !== null) {
     const distance = finiteNumber(polar[1])
     const angleDegrees = finiteNumber(polar[2])
     if (distance === undefined || angleDegrees === undefined) {
-      return parseFailure('极坐标格式是 距离<角度（例：3<45）')
+      return parseFailure(t('struct.auto.9222ad3535'))
     }
-    if (!(distance > 0)) return parseFailure('极坐标距离必须大于 0')
-    if (from === undefined) return parseFailure('极坐标需要先有一个起点')
+    if (!(distance > 0)) return parseFailure(t('struct.auto.6c9a521f3f'))
+    if (from === undefined) return parseFailure(t('struct.auto.81b666a791'))
     const radians = (angleDegrees * Math.PI) / 180
     return {
       ok: true,
@@ -871,12 +872,12 @@ export function parseAxisAlignment(token, context = {}) {
   if (!text.includes(',')) {
     const distance = finiteNumber(text)
     if (distance === undefined) {
-      return parseFailure(`无法识别的坐标：${raw}`)
+      return parseFailure(t('struct.auto.5924407ba0', { p0: raw }))
     }
-    if (distance === 0) return parseFailure('距离必须大于 0')
-    if (from === undefined) return parseFailure('直接距离需要先有一个起点')
+    if (distance === 0) return parseFailure(t('struct.auto.af8b4e69bf'))
+    if (from === undefined) return parseFailure(t('struct.auto.7ca24fd29a'))
     if (direction === undefined) {
-      return parseFailure('直接距离需要先移动鼠标确定方向（或改用 @dx,dy / 距离<角度）')
+      return parseFailure(t('struct.auto.29c4889258'))
     }
     return {
       ok: true,
@@ -892,11 +893,11 @@ export function parseAxisAlignment(token, context = {}) {
   // 绝对坐标
   const parts = text.split(',')
   if (parts.length !== 2 && parts.length !== 3) {
-    return parseFailure('绝对坐标格式是 x,y 或 x,y,z')
+    return parseFailure(t('struct.auto.b50f60a42e'))
   }
   const values = parts.map((part) => finiteNumber(part))
   if (values.some((value) => value === undefined)) {
-    return parseFailure('绝对坐标里有无法识别的数字')
+    return parseFailure(t('struct.auto.e66cb4dd10'))
   }
   return {
     ok: true,

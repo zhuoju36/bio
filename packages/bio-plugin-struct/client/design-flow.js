@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 「验算流程图」的**通用布局与 SVG 渲染**（P337）。
  *
@@ -193,7 +194,7 @@ export function renderDesignFlow(container, flow, options = {}) {
   svg.setAttribute('width', String(layout.width))
   svg.setAttribute('height', String(layout.height))
   svg.setAttribute('role', 'img')
-  svg.setAttribute('aria-label', '验算流程图')
+  svg.setAttribute('aria-label', t('struct.auto.7300e78fd7'))
 
   // 边先画，节点盖在上面。
   const edgeLayer = doc.createElementNS(NS, 'g')
@@ -268,15 +269,15 @@ export function renderDesignFlow(container, flow, options = {}) {
     }
     const statusText =
       node.status === 'pass'
-        ? '通过'
+        ? t('struct.auto.cf8fb707d7')
         : node.status === 'fail'
-          ? '失败'
+          ? t('struct.auto.ec084989a6')
           : node.status === 'skipped'
-            ? '跳过'
+            ? t('struct.auto.f3d538ff5d')
             : node.status === 'not-run'
-              ? '未走'
+              ? t('struct.auto.4fa775ca5f')
               : node.status === 'not-applicable'
-                ? '不适用'
+                ? t('struct.auto.3dbb9ae491')
                 : null
     if (statusText !== null) {
       const badge = doc.createElementNS(NS, 'text')

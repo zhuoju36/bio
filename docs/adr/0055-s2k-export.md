@@ -287,10 +287,13 @@ SAP2000 的只导荷面积对象是 `AREA SECTION ASSIGNMENTS` 里的
 本文 D6 / P23 修订将 Link 列为“仍逐类跳过并计数”，D3 与“2026-12-26 修正”以等翼缘 I 为前提；
 v10 起被以下规则取代：
 
-- **Link 导出**：`kind:'link'` 构件不再跳过；导出 `CONNECTIVITY - LINK`、
+- **Link 导出**（2027-01-02 修订：导出不再接受内联六刚度 fallback）：`kind:'link'` 构件不再跳过；导出 `CONNECTIVITY - LINK`、
   `LINK PROPERTY ASSIGNMENTS`、`LINK PROPERTY DEFINITIONS 01–10`、
   `LINK FREQUENCY DEPENDENT PROPERTIES 01/02`、`LINK LOCAL AXES ASSIGNMENTS 1/2`；
-  `linkProperties[].name` → `LinkProp`，`linkPropertyId` / 旧 `stiffness` → 对应属性定义；
+  `linkProperties[].name` → `LinkProp`，每个 Link 的 `linkPropertyId` → 对应属性定义。
+  不再为“只有旧 `stiffness`、没有 `linkPropertyId` 的连接”合成 `linear` 属性，也不内联导出成员级刚度；
+  `linkPropertyId` 缺失或引用的属性不可导出时按 ADR-0102 的错误 / 跳过语义处理。
+  旧 v9 的六刚度先由 ADR-0099 迁移转换为属性定义，那是迁移路径，不是导出兼容分支；
   1 节点 Link 写 `LinkJoints=SingleJoint`、两节点写 `LinkJoints=TwoJoint`（以目标 SAP 版本真实导出为准）+ 单 `Joint`；两节点零长 Link 写两个不同 joint id、同坐标、
   `Length=0`。`coupled-linear` 按 02 LINEAR 的单 / 双 DOF 行展开；`frequencyDependent` 写频变表。
 - **不等翼缘 I**：`t2/tf` 写 `flangeWidth/flangeThickness`，`t2b/tfb` 写

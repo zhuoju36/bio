@@ -30,6 +30,7 @@
  * 注册表，数值对拍由客户端测试钉住。
  */
 
+import { t } from './i18n.js'
 import { findSectionShapeSpec } from './section-shape-registry.js'
 import { formatNumber, millimetreText } from './units.js'
 
@@ -221,7 +222,10 @@ function iSectionLabel(part, mm) {
   if (!widthDiffers && !thicknessDiffers) return top
   const actualWidth = widthDiffers ? bottomWidth : part.flangeWidth
   const actualThickness = thicknessDiffers ? bottomThickness : part.flangeThickness
-  return `${top}（下翼缘 ${mm(actualWidth)}×${mm(actualThickness)}）`
+  return `${top}${t('workbench.section.part.lower-flange', {
+    width: mm(actualWidth),
+    thickness: mm(actualThickness),
+  })}`
 }
 
 /** part 的人读标签（毫米，与模型树 / 属性面板口径一致）。 */
@@ -230,35 +234,39 @@ export function partLabel(part) {
   const mm = (value) => millimetreText(value)
   switch (part.shape) {
     case 'rect':
-      return `矩形 ${mm(part.width)}×${mm(part.height)}`
+      return `${t('workbench.section.part.rect')} ${mm(part.width)}×${mm(part.height)}`
     case 'circle':
-      return `圆 Φ${mm(part.diameter)}`
+      return `${t('workbench.section.part.circle')} Φ${mm(part.diameter)}`
     case 'circle-tube':
-      return `圆管 Φ${mm(part.outer)}×${mm(part.thickness)}`
+      return `${t('workbench.section.part.circle-tube')} Φ${mm(part.outer)}×${mm(part.thickness)}`
     case 'rect-tube':
-      return `方管 ${mm(part.outer)}×${mm(part.height ?? part.outer)}×${mm(part.thickness)}`
+      return `${t('workbench.section.part.rect-tube')} ${mm(part.outer)}×${mm(part.height ?? part.outer)}×${mm(part.thickness)}`
     case 'I':
       return iSectionLabel(part, mm)
     case 'box':
-      return `箱形 ${mm(part.width)}×${mm(part.height)}×${mm(part.wallThickness)}`
+      return `${t('workbench.section.part.box')} ${mm(part.width)}×${mm(part.height)}×${mm(part.wallThickness)}`
     case 'tee':
-      return `T 形 ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+      return `${t('workbench.section.part.tee')} ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
     case 'channel':
-      return `槽钢 ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+      return `${t('workbench.section.part.channel')} ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
     case 'angle':
-      return `角钢 ${mm(part.legA)}×${mm(part.legB)}×${mm(part.thickness)}`
+      return `${t('workbench.section.part.angle')} ${mm(part.legA)}×${mm(part.legB)}×${mm(part.thickness)}`
     case 'zed':
-      return `Z 形 ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+      return `${t('workbench.section.part.zed')} ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
     case 'general':
-      return `通用截面 A=${
-        typeof part.A === 'number' && Number.isFinite(part.A)
-          ? Number(part.A.toPrecision(6))
-          : '—'
-      } m²`
+      return t('workbench.section.part.general', {
+        area:
+          typeof part.A === 'number' && Number.isFinite(part.A)
+            ? Number(part.A.toPrecision(6))
+            : '—',
+      })
     case 'rebar-layer':
-      return `${String(part.barCount)}Φ${mm(part.barDiameter)} 钢筋层`
+      return t('workbench.section.part.rebar-layer', {
+        count: String(part.barCount),
+        diameter: mm(part.barDiameter),
+      })
     default:
-      return `形状 ${String(part.shape ?? '?')}`
+      return t('workbench.section.part.unknown-shape', { shape: String(part.shape ?? '?') })
   }
 }
 
@@ -268,7 +276,8 @@ export function partLabel(part) {
  */
 export function shortPartLabel(part) {
   const full = partLabel(part)
-  return full.startsWith('矩形 ') ? full.slice(3) : full
+  const rect = `${t('workbench.section.part.rect')} `
+  return full.startsWith(rect) ? full.slice(rect.length) : full
 }
 
 /** 材料摘要（工程单位：E MPa、density kN/m³、强度 MPa）。 */
@@ -626,7 +635,9 @@ export function sectionLabelOf(section, materials) {
   const materialName = (id) => String(byId.get(String(id))?.name ?? '')
   if (section.family === 'solid') {
     const name = materialName(section.materialId)
-    return name === '' ? '体块' : `体块 · ${name}`
+    return name === ''
+      ? t('workbench.section.part.solid')
+      : `${t('workbench.section.part.solid')} · ${name}`
   }
   if (section.family === 'cable') {
     const name = materialName(section.materialId)
@@ -634,7 +645,9 @@ export function sectionLabelOf(section, materials) {
       typeof section.area === 'number' && Number.isFinite(section.area)
         ? `${formatNumber(section.area * 1e6)} mm²`
         : '—'
-    return name === '' ? `索 A=${area}` : `索 A=${area} · ${name}`
+    return name === ''
+      ? t('workbench.section.part.cable-area', { area })
+      : t('workbench.section.part.cable-area-with-material', { area, material: name })
   }
   if (section.family === 'surface') {
     const thickness =
@@ -646,7 +659,12 @@ export function sectionLabelOf(section, materials) {
   }
   const parts = Array.isArray(section.parts) ? section.parts : []
   if (section.kind === 'composite') {
-    const type = section.composite?.type === 'SRC' ? 'SRC' : section.composite?.type === 'CFST' ? 'CFST' : '组合'
+    const type =
+      section.composite?.type === 'SRC'
+        ? 'SRC'
+        : section.composite?.type === 'CFST'
+          ? 'CFST'
+          : t('workbench.section.composite-type')
     const rankOf = (role) =>
       type === 'SRC'
         ? role === 'steel'
@@ -672,13 +690,13 @@ export function sectionLabelOf(section, materials) {
       if (material === '') continue
       const prefix =
         role === 'concrete'
-          ? '混凝土'
+          ? t('workbench.section.role.concrete')
           : role === 'tube'
-            ? '钢管'
+            ? t('workbench.section.role.tube')
             : role === 'steel'
-              ? '型钢'
+              ? t('workbench.section.role.steel')
               : role === 'rebar'
-                ? '钢筋'
+                ? t('workbench.section.role.rebar')
                 : ''
       const text = prefix === '' ? material : `${prefix} ${material}`
       if (!names.includes(text)) names.push(text)

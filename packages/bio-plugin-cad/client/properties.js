@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 图元属性面板（P314：**右栏**）。
  *
@@ -117,27 +118,27 @@ export const DRAFT_PROPERTIES_STYLES = `
 
 /** 图元种类 → 中文（未知类型原样显示，不假装认识）。 */
 const KIND_LABELS = {
-  line: '线段',
-  circle: '圆',
-  arc: '圆弧',
-  polyline: '多段线',
-  point: '点',
-  text: '文字',
-  mtext: '多行文字',
-  insert: '块插入',
-  dimension: '标注',
-  viewport: '视口',
-  other: '其它',
+  line: t("cad.commands.line"),
+  circle: t("cad.commands.circle"),
+  arc: t("cad.commands.arc"),
+  polyline: t("cad.commands.polyline"),
+  point: t("cad.commands.point"),
+  text: t("cad.commands.text"),
+  mtext: t("cad.properties.multiline-text"),
+  insert: t("cad.properties.block-insert"),
+  dimension: t("cad.commands.dimension"),
+  viewport: t("cad.commands.viewport"),
+  other: t("cad.properties.other"),
 }
 
 /** TEXT 水平对齐（DXF 组码 72）的中文标签。 */
-const HALIGN_LABELS = ['左', '中', '右', '对齐', '中间', '适应']
+const HALIGN_LABELS = [t("cad.properties.left"), t("cad.properties.middle"), t("cad.properties.right"), t("cad.properties.justification"), t("cad.properties.middle-2"), t("cad.properties.fit")]
 /** TEXT 垂直对齐（DXF 组码 73）的中文标签。 */
-const VALIGN_LABELS = ['基线', '底', '中', '顶']
+const VALIGN_LABELS = [t("cad.properties.baseline"), t("cad.properties.end"), t("cad.properties.middle"), t("cad.properties.top")]
 /** MTEXT 附着点（DXF 组码 71）的中文标签。 */
-const ATTACHMENT_LABELS = ['左上', '中上', '右上', '左中', '正中', '右中', '左下', '中下', '右下']
+const ATTACHMENT_LABELS = [t("cad.properties.upper-left"), t("cad.properties.upper-middle"), t("cad.properties.upper-right"), t("cad.properties.middle-left"), t("cad.properties.middle-3"), t("cad.properties.middle-right"), t("cad.properties.lower-left"), t("cad.properties.middle-to-lower"), t("cad.properties.lower-right")]
 /** MTEXT 绘制方向（DXF 组码 72）。 */
-const DIRECTION_LABELS = { 1: '左→右', 3: '上→下', 5: '随样式' }
+const DIRECTION_LABELS = { 1: t("cad.properties.left-right"), 3: t("cad.properties.up-down"), 5: t("cad.properties.bystyle") }
 
 function integerIn(value, min, max, fallback) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
@@ -163,85 +164,85 @@ export function describeEntity(entity) {
   const p = Array.isArray(entity.points) ? entity.points : []
   const rows = [
     ['id', String(entity.id)],
-    ['种类', KIND_LABELS[entity.kind] ?? String(entity.kind)],
-    ['图层', String(entity.layer)],
+    [t("cad.properties.type"), KIND_LABELS[entity.kind] ?? String(entity.kind)],
+    [t("cad.commands.layer"), String(entity.layer)],
   ]
   if (entity.kind === 'line' && p.length >= 4) {
-    rows.push(['起点', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
-    rows.push(['终点', `${formatNumber(p[2])}, ${formatNumber(p[3])}`])
-    rows.push(['长度', formatNumber(Math.hypot(p[2] - p[0], p[3] - p[1]))])
+    rows.push([t("cad.properties.starting-point"), `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    rows.push([t("cad.properties.end-2"), `${formatNumber(p[2])}, ${formatNumber(p[3])}`])
+    rows.push([t("cad.properties.length"), formatNumber(Math.hypot(p[2] - p[0], p[3] - p[1]))])
   } else if (entity.kind === 'circle' && p.length >= 3) {
-    rows.push(['圆心', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
-    rows.push(['半径', formatNumber(p[2])])
-    rows.push(['周长', formatNumber(Math.PI * 2 * p[2])])
+    rows.push([t("cad.commands.center"), `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    rows.push([t("cad.properties.radius"), formatNumber(p[2])])
+    rows.push([t("cad.properties.perimeter"), formatNumber(Math.PI * 2 * p[2])])
   } else if (entity.kind === 'arc' && p.length >= 5) {
-    rows.push(['圆心', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
-    rows.push(['半径', formatNumber(p[2])])
+    rows.push([t("cad.commands.center"), `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    rows.push([t("cad.properties.radius"), formatNumber(p[2])])
     rows.push([
-      '角度',
+      t("cad.properties.angle"),
       `${formatNumber((p[3] * 180) / Math.PI)}° → ${formatNumber((p[4] * 180) / Math.PI)}°`,
     ])
   } else if (entity.kind === 'polyline') {
-    rows.push(['顶点数', String(Math.floor(p.length / 2))])
+    rows.push([t("cad.properties.number-of-vertices"), String(Math.floor(p.length / 2))])
     let length = 0
     for (let index = 0; index + 3 < p.length; index += 2) {
       length += Math.hypot(p[index + 2] - p[index], p[index + 3] - p[index + 1])
     }
-    rows.push(['总长', formatNumber(length)])
+    rows.push([t("cad.properties.total-length"), formatNumber(length)])
   } else if (entity.kind === 'insert') {
-    rows.push(['块名', String(entity.blockName ?? '—')])
-    if (p.length >= 2) rows.push(['插入点', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    rows.push([t("cad.commands.block-name"), String(entity.blockName ?? '—')])
+    if (p.length >= 2) rows.push([t("cad.properties.insertion-point"), `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
     if (Array.isArray(entity.scale)) {
       rows.push([
-        '比例',
+        t("cad.properties.scale"),
         `${formatNumber(entity.scale[0])} × ${formatNumber(entity.scale[1])}`,
       ])
     }
     if (Number.isFinite(entity.rotation)) {
-      rows.push(['旋转', `${formatNumber((entity.rotation * 180) / Math.PI)}°`])
+      rows.push([t("cad.commands.rotate"), `${formatNumber((entity.rotation * 180) / Math.PI)}°`])
     }
-    rows.push(['属性', String(Array.isArray(entity.attributes) ? entity.attributes.length : 0) + ' 个'])
+    rows.push([t("cad.properties.attribute"), String(Array.isArray(entity.attributes) ? entity.attributes.length : 0) + t("cad.properties.indivual")])
   } else if (p.length >= 2) {
-    rows.push(['位置', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    rows.push([t("cad.properties.position"), `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
   }
   if (entity.kind === 'dimension') {
-    rows.push(['标注样式', String(entity.style ?? 'Standard')])
+    rows.push([t("cad.commands.dimension-style"), String(entity.style ?? 'Standard')])
   }
   if (entity.kind === 'text' || entity.kind === 'mtext') {
-    rows.push(['文字样式', String(entity.style ?? 'Standard')])
+    rows.push([t("cad.commands.text-style"), String(entity.style ?? 'Standard')])
     if (Number.isFinite(entity.textHeight)) {
-      rows.push(['字高', formatNumber(entity.textHeight)])
+      rows.push([t("cad.properties.text-height"), formatNumber(entity.textHeight)])
     }
     if (entity.kind === 'text') {
       const halign = integerIn(entity.halign, 0, 5, 0)
       const valign = integerIn(entity.valign, 0, 3, 0)
-      rows.push(['水平对齐', HALIGN_LABELS[halign] ?? String(halign)])
-      rows.push(['垂直对齐', VALIGN_LABELS[valign] ?? String(valign)])
+      rows.push([t("cad.properties.horizontal-justification"), HALIGN_LABELS[halign] ?? String(halign)])
+      rows.push([t("cad.properties.vertical-justification"), VALIGN_LABELS[valign] ?? String(valign)])
       if (Array.isArray(entity.alignmentPoint) && entity.alignmentPoint.length >= 2) {
         rows.push([
-          '对齐点',
+          t("cad.properties.alignment-points"),
           `${formatNumber(entity.alignmentPoint[0])}, ${formatNumber(entity.alignmentPoint[1])}`,
         ])
       }
       if (Number.isFinite(entity.widthFactor)) {
-        rows.push(['宽高比', formatNumber(entity.widthFactor)])
+        rows.push([t("cad.properties.width-factor"), formatNumber(entity.widthFactor)])
       }
-      if (Number.isFinite(entity.oblique)) rows.push(['倾斜', degreesText(entity.oblique)])
+      if (Number.isFinite(entity.oblique)) rows.push([t("cad.properties.tilt"), degreesText(entity.oblique)])
     } else {
       const attachment = integerIn(entity.attachment, 1, 9, 1)
-      rows.push(['附着点', ATTACHMENT_LABELS[attachment - 1]])
-      if (Number.isFinite(entity.width)) rows.push(['参考宽度', formatNumber(entity.width)])
+      rows.push([t("cad.properties.attachment-point"), ATTACHMENT_LABELS[attachment - 1]])
+      if (Number.isFinite(entity.width)) rows.push([t("cad.properties.reference-width"), formatNumber(entity.width)])
       if (Number.isFinite(entity.lineSpacing)) {
-        rows.push(['行距', `${formatNumber(entity.lineSpacing)} 倍`])
+        rows.push([t("cad.properties.line-spacing"), t("cad.properties.p0-times", { p0: String(formatNumber(entity.lineSpacing)) })])
       }
       if (Number.isFinite(entity.direction)) {
-        rows.push(['方向', DIRECTION_LABELS[entity.direction] ?? String(entity.direction)])
+        rows.push([t("cad.properties.direction"), DIRECTION_LABELS[entity.direction] ?? String(entity.direction)])
       }
-      rows.push(['宽高比', '随文字样式'])
+      rows.push([t("cad.properties.width-factor"), t("cad.properties.bytextstyle")])
     }
-    if (Number.isFinite(entity.rotation)) rows.push(['旋转', degreesText(entity.rotation)])
+    if (Number.isFinite(entity.rotation)) rows.push([t("cad.commands.rotate"), degreesText(entity.rotation)])
   }
-  if (typeof entity.text === 'string') rows.push(['内容', entity.text])
+  if (typeof entity.text === 'string') rows.push([t("cad.properties.content"), entity.text])
   return rows
 }
 
@@ -251,7 +252,7 @@ export function describeEntity(entity) {
 export function createDraftPropertiesPanel() {
   return {
     id: 'bio-plugin-cad.properties',
-    title: '图元属性',
+    title: t("cad.properties.entity-properties"),
     slot: 'right',
     order: 10,
     icon: '▤',
@@ -330,30 +331,30 @@ export function createDraftPropertiesPanel() {
         const view = viewport()
         const state = view.layoutState()
         if (state === null || typeof state !== 'object') {
-          root.append(hint('布局状态不可用'))
+          root.append(hint(t("cad.tooltable.layout-status-is-unavailable")))
           return
         }
         const layout = state.layout
         if (layout === null) {
-          root.append(hint('当前布局不存在（可能已被删除）。'))
+          root.append(hint(t("cad.properties.the-current-layout-does-not-exist-may-have-been")))
           return
         }
-        const box = section(`布局「${layout.name}」`)
+        const box = section(t("cad.properties.layout-p0", { p0: String(layout.name) }))
         box.append(
           detailList([
-            ['纸面', `${formatNumber(layout.page.width)} × ${formatNumber(layout.page.height)}`],
-            ['视口', String(layout.viewports.length)],
-            ['空间', '布局空间（只读模型几何）'],
+            [t("cad.properties.paper-space"), `${formatNumber(layout.page.width)} × ${formatNumber(layout.page.height)}`],
+            [t("cad.commands.viewport"), String(layout.viewports.length)],
+            [t("cad.commands.space"), t("cad.properties.layout-space-read-only-model-geometry")],
           ]),
         )
         const viewportInfo = state.selectedViewport
         if (viewportInfo === null) {
-          box.append(hint('点击布局页里的视口查看/修改位置、宽高与比例；拖拽可移动、右下角可缩放。'))
+          box.append(hint(t("cad.properties.click-the-viewport-in-the-layout-page-to-view-mo")))
           return
         }
         const editBox = document.createElement('div')
         editBox.className = 'bio-cad-props-section'
-        editBox.append(hint(`视口 #${viewportInfo.id}（比例 ${state.scaleLabel}）`))
+        editBox.append(hint(t("cad.properties.viewport-p0-scale-p1", { p0: String(viewportInfo.id), p1: String(state.scaleLabel) })))
         const numericField = (label, value, step = 1) => {
           const row = document.createElement('label')
           row.className = 'bio-cad-props-field'
@@ -371,13 +372,13 @@ export function createDraftPropertiesPanel() {
         }
         const x = numericField('X', viewportInfo.x)
         const y = numericField('Y', viewportInfo.y)
-        const width = numericField('宽', viewportInfo.width)
-        const height = numericField('高', viewportInfo.height)
+        const width = numericField(t("cad.properties.width"), viewportInfo.width)
+        const height = numericField(t("cad.properties.height"), viewportInfo.height)
         const scale = document.createElement('label')
         scale.className = 'bio-cad-props-field'
         const scaleLabel = document.createElement('span')
         scaleLabel.className = 'bio-cad-props-field-label'
-        scaleLabel.textContent = '比例'
+        scaleLabel.textContent = t("cad.properties.scale")
         const scaleInput = document.createElement('input')
         scaleInput.className = 'bio-cad-props-input'
         scaleInput.type = 'text'
@@ -389,7 +390,7 @@ export function createDraftPropertiesPanel() {
         const apply = document.createElement('button')
         apply.type = 'button'
         apply.className = 'bio-cad-props-button'
-        apply.textContent = '应用修改'
+        apply.textContent = t("cad.properties.apply-changes")
         apply.dataset.role = 'cad-viewport-apply'
         apply.addEventListener('click', () => {
           const viewNow = viewport()
@@ -401,18 +402,18 @@ export function createDraftPropertiesPanel() {
             height: Number(height.input.value),
             scaleText: scaleInput.value,
           })
-          if (result?.ok === false) showError(result.message ?? '修改视口失败')
+          if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-viewport"))
           else showError(null)
         })
         const remove = document.createElement('button')
         remove.type = 'button'
         remove.className = 'bio-cad-props-button'
-        remove.textContent = '删除视口'
+        remove.textContent = t("cad.commands.delete-viewport")
         remove.dataset.role = 'cad-viewport-delete'
         remove.addEventListener('click', () => {
           const viewNow = viewport()
           const result = viewNow?.deleteViewport?.(viewportInfo.id)
-          if (result?.ok === false) showError(result.message ?? '删除视口失败')
+          if (result?.ok === false) showError(result.message ?? t("cad.commands.failed-to-delete-viewport"))
         })
         editBox.append(x.row, y.row, width.row, height.row, scale, apply, remove)
         box.append(editBox)
@@ -422,53 +423,53 @@ export function createDraftPropertiesPanel() {
         const view = viewport()
         const info = typeof view.selectionInfo === 'function' ? view.selectionInfo() : null
         if (info === null) {
-          root.append(hint('等待图纸…'))
+          root.append(hint(t("cad.properties.waiting-for-drawings")))
           return
         }
         if (info.count === 0) {
-          const box = section('未选择图元')
+          const box = section(t("cad.properties.no-entity-selected"))
           box.append(
-            hint('点击图元查看属性；Shift 点选加选，拖拽框选（左→右全包、右→左交叉）。'),
+            hint(t("cad.properties.click-on-the-entity-to-view-its-properties-shift")),
           )
           return
         }
         if (info.count > 1) {
-          const box = section(`已选中 ${info.count} 个图元`)
+          const box = section(t("cad.tooltable.p0-entities-selected", { p0: String(info.count) }))
           const kinds = [...new Set(info.entities.map((entity) => entity.kind))]
           box.append(
             detailList([
-              ['种类', kinds.map((kind) => KIND_LABELS[kind] ?? kind).join('、')],
-              ['图层', [...new Set(info.entities.map((entity) => entity.layer))].join('、')],
+              [t("cad.properties.type"), kinds.map((kind) => KIND_LABELS[kind] ?? kind).join(t('cad.list.separator'))],
+              [t("cad.commands.layer"), [...new Set(info.entities.map((entity) => entity.layer))].join(t('cad.list.separator'))],
             ]),
           )
           const field = document.createElement('div')
           field.className = 'bio-cad-props-field'
           const label = document.createElement('span')
           label.className = 'bio-cad-props-field-label'
-          label.textContent = '图层'
+          label.textContent = t("cad.commands.layer")
           field.append(
             label,
             layerSelect(info.entities[0]?.layer ?? '', (layer) => {
               const result = view.setSelectedLayer?.(layer)
-              if (result?.ok === false) showError(result.message ?? '修改图层失败')
+              if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-layer"))
             }),
           )
           box.append(field)
           return
         }
         const entity = info.entities[0]
-        const box = section('图元属性')
+        const box = section(t("cad.properties.entity-properties"))
         box.append(detailList(describeEntity(entity)))
         const field = document.createElement('div')
         field.className = 'bio-cad-props-field'
         const label = document.createElement('span')
         label.className = 'bio-cad-props-field-label'
-        label.textContent = '图层'
+        label.textContent = t("cad.commands.layer")
         field.append(
           label,
           layerSelect(entity.layer, (layer) => {
             const result = view.setSelectedLayer?.(layer)
-            if (result?.ok === false) showError(result.message ?? '修改图层失败')
+            if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-layer"))
           }),
         )
         box.append(field)
@@ -481,7 +482,7 @@ export function createDraftPropertiesPanel() {
             styleField.className = 'bio-cad-props-field'
             const styleLabel = document.createElement('span')
             styleLabel.className = 'bio-cad-props-field-label'
-            styleLabel.textContent = '样式'
+            styleLabel.textContent = t("cad.properties.style")
             const select = document.createElement('select')
             select.className = 'bio-cad-props-select'
             select.dataset.role = 'cad-property-style'
@@ -497,7 +498,7 @@ export function createDraftPropertiesPanel() {
             }
             select.addEventListener('change', () => {
               const result = view.setEntityStyle?.(entity.id, select.value)
-              if (result?.ok === false) showError(result.message ?? '修改样式失败')
+              if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-style"))
               else showError(null)
             })
             styleField.append(styleLabel, select)
@@ -509,7 +510,7 @@ export function createDraftPropertiesPanel() {
           textField.className = 'bio-cad-props-field'
           const textLabel = document.createElement('span')
           textLabel.className = 'bio-cad-props-field-label'
-          textLabel.textContent = '内容'
+          textLabel.textContent = t("cad.properties.content")
           const input = document.createElement('input')
           input.className = 'bio-cad-props-input'
           input.value = entity.text ?? ''
@@ -518,11 +519,11 @@ export function createDraftPropertiesPanel() {
             if (event.key !== 'Enter') return
             event.preventDefault()
             const result = view.setTextContent?.(entity.id, input.value)
-            if (result?.ok === false) showError(result.message ?? '修改文字失败')
+            if (result?.ok === false) showError(result.message ?? t("cad.tooltable.failed-to-modify-text"))
             else showError(null)
           })
           textField.append(textLabel, input)
-          box.append(textField, hint('回车应用文字修改（一次撤销可还原）'))
+          box.append(textField, hint(t("cad.properties.press-enter-to-apply-text-modifications-can-be-u")))
 
           // 排版参数：TEXT 的对齐 / 宽高比 / 倾斜，MTEXT 的附着 / 宽度 / 行距。
           // 一并给字高与旋转（两者都用图纸单位/度输入，写回时转弧度）。
@@ -575,7 +576,7 @@ export function createDraftPropertiesPanel() {
             1,
             'cad-text-rotation',
           )
-          layoutBox.append(fieldRow('字高', heightInput), fieldRow('旋转°', rotationInput))
+          layoutBox.append(fieldRow(t("cad.properties.text-height"), heightInput), fieldRow(t("cad.properties.rotation"), rotationInput))
 
           let halignInput = null
           let valignInput = null
@@ -602,10 +603,10 @@ export function createDraftPropertiesPanel() {
               'cad-text-oblique',
             )
             layoutBox.append(
-              fieldRow('水平对齐', halignInput),
-              fieldRow('垂直对齐', valignInput),
-              fieldRow('宽高比', widthFactorInput),
-              fieldRow('倾斜°', obliqueInput),
+              fieldRow(t("cad.properties.horizontal-justification"), halignInput),
+              fieldRow(t("cad.properties.vertical-justification"), valignInput),
+              fieldRow(t("cad.properties.width-factor"), widthFactorInput),
+              fieldRow(t("cad.properties.tilt-2"), obliqueInput),
             )
           } else {
             attachmentInput = selectInput(
@@ -620,16 +621,16 @@ export function createDraftPropertiesPanel() {
               'cad-text-line-spacing',
             )
             layoutBox.append(
-              fieldRow('附着点', attachmentInput),
-              fieldRow('宽度', widthInput),
-              fieldRow('行距', lineSpacingInput),
+              fieldRow(t("cad.properties.attachment-point"), attachmentInput),
+              fieldRow(t("cad.properties.width-2"), widthInput),
+              fieldRow(t("cad.properties.line-spacing"), lineSpacingInput),
             )
           }
 
           const applyLayout = document.createElement('button')
           applyLayout.type = 'button'
           applyLayout.className = 'bio-cad-props-button'
-          applyLayout.textContent = '应用排版'
+          applyLayout.textContent = t("cad.properties.apply-typography")
           applyLayout.dataset.role = 'cad-text-layout-apply'
           applyLayout.addEventListener('click', () => {
             const viewNow = viewport()
@@ -649,7 +650,7 @@ export function createDraftPropertiesPanel() {
               patch.lineSpacing = Number(lineSpacingInput.value)
             }
             const result = viewNow.setTextLayout(entity.id, patch)
-            if (result?.ok === false) showError(result.message ?? '修改文字排版失败')
+            if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-text-formatting"))
             else showError(null)
           })
           layoutBox.append(applyLayout)
@@ -657,8 +658,8 @@ export function createDraftPropertiesPanel() {
             layoutBox,
             hint(
               isText
-                ? '对齐按 DXF 的 72/73 组码；「对齐 / 适应」用插入点与对齐点两点确定跨度。'
-                : '多行文字按参考宽度自动换行；行距是字高的倍数，附着点决定多行块的锚点。',
+                ? t("cad.properties.alignment-is-based-on-dxf-s-72-73-group-code-ali")
+                : t("cad.properties.multi-line-text-automatically-wraps-according-to"),
             ),
           )
         }
@@ -666,12 +667,12 @@ export function createDraftPropertiesPanel() {
           const attributes = Array.isArray(entity.attributes) ? entity.attributes : []
           box.append(
             hint(
-              '块属性（ATTRIB）写入文档：回车应用，一次撤销可还原；' +
-                '保存后重新打开仍保留。块定义里的 ATTDEF 暂只读。',
+              t("cad.properties.block-attributes-attrib-are-written-into-the-doc") +
+                t("cad.properties.it-will-be-retained-after-saving-and-reopening-a"),
             ),
           )
           if (attributes.length === 0) {
-            box.append(hint('该块插入没有属性。'))
+            box.append(hint(t("cad.properties.this-block-insert-has-no-attributes")))
           } else {
             const attrBox = document.createElement('div')
             attrBox.className = 'bio-cad-props-section'
@@ -683,19 +684,19 @@ export function createDraftPropertiesPanel() {
               row.className = 'bio-cad-props-field'
               const tagLabel = document.createElement('span')
               tagLabel.className = 'bio-cad-props-field-label'
-              tagLabel.textContent = tag === '' ? '属性' : tag
+              tagLabel.textContent = tag === '' ? t("cad.properties.attribute") : tag
               tagLabel.title = tag
               const input = document.createElement('input')
               input.className = 'bio-cad-props-input'
               input.value = typeof attribute.value === 'string' ? attribute.value : ''
               input.dataset.role = 'cad-block-attribute-value'
               input.dataset.tag = tag
-              input.title = `块属性 ${tag}（回车应用）`
+              input.title = t("cad.properties.block-attribute-p0-apply-on-carriage-return", { p0: String(tag) })
               input.addEventListener('keydown', (event) => {
                 if (event.key !== 'Enter') return
                 event.preventDefault()
                 const result = view.setInsertAttributeValue?.(entity.id, tag, input.value)
-                if (result?.ok === false) showError(result.message ?? '修改块属性失败')
+                if (result?.ok === false) showError(result.message ?? t("cad.properties.failed-to-modify-block-properties"))
                 else showError(null)
               })
               row.append(tagLabel, input)
@@ -705,7 +706,7 @@ export function createDraftPropertiesPanel() {
           }
         }
         if (info.group !== null && info.group !== undefined) {
-          box.append(hint(`属于编组「${info.group}」`))
+          box.append(hint(t("cad.properties.belongs-to-group-p0", { p0: String(info.group) })))
         }
       }
 
@@ -714,8 +715,8 @@ export function createDraftPropertiesPanel() {
         root.append(errorLine)
         const view = viewport()
         if (view === null) {
-          const box = section('图元属性')
-          box.append(hint('等待图纸…'))
+          const box = section(t("cad.properties.entity-properties"))
+          box.append(hint(t("cad.properties.waiting-for-drawings")))
           return
         }
         const state = typeof view.commandState === 'function' ? view.commandState() : null

@@ -47,7 +47,6 @@
     "@building-in-one/bio-plugin-steel-design",
     "@building-in-one/bio-plugin-struct",
     "@building-in-one/bio-plugin-struct-drawings",
-    "@building-in-one/bio-plugin-struct-material-takeoff",
     "@building-in-one/bio-plugin-struct-quantity-takeoff",
     "@building-in-one/bio-plugin-struct-multistory",
     "@building-in-one/bio-plugin-struct-tools",

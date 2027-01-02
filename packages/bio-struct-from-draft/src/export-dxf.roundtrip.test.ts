@@ -28,9 +28,9 @@ import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
   DocumentMemberV8,
   FrameSection,
+  LinkPropertyDef,
   Point3,
   ProjectDocumentV8,
-  SixDof,
   StructMaterial,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
@@ -70,6 +70,13 @@ const C30: StructMaterial = {
   name: 'C30',
   kind: 'concrete',
   elastic: { E: 3e7, nu: 0.2, density: 25 },
+}
+
+const LINK_PROPERTY: LinkPropertyDef = {
+  id: 'linkprop-1',
+  name: 'L1 线性连接',
+  type: 'linear',
+  directions: { U1: { effectiveStiffness: 1e6 } },
 }
 const FRAME_SECTION: FrameSection = {
   id: 'sec-10',
@@ -134,7 +141,7 @@ function roundtripDocument(): ProjectDocumentV8 {
       kind: 'link',
       name: 'L1',
       joints: [14, 15],
-      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+      linkPropertyId: LINK_PROPERTY.id,
     },
   ]
   return {
@@ -154,6 +161,7 @@ function roundtripDocument(): ProjectDocumentV8 {
     solidSections: [],
     cableSections: [],
     materials: [C30],
+    linkProperties: [LINK_PROPERTY],
     groups: [],
     patterns: [],
     loadCases: [],

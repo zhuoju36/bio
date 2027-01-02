@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import {
   ROOT_NAME_MAX_LENGTH,
   WORKSPACE_ROOTS_ENDPOINT,
@@ -279,4 +281,30 @@ test('rootsRequest：POST 请求体正确；成功返回新快照；409 原样�
   if (inUse.ok) assert.fail('应被阻止')
   assert.equal(inUse.status, 409)
   assert.match(inUse.message, /当前打开的项目/u)
+})
+
+test('工作区根文案：英文 locale 下标题/状态/校验/移除确认都用英文，切回中文恢复', () => {
+  setLocale('en-US')
+  try {
+    assert.equal(createWorkspaceRootsSection().title, 'Workspace roots')
+    assert.equal(
+      rootStatusText({ exists: true, writable: true, projectCount: 3 }),
+      'Exists · Writable · 3 projects',
+    )
+    const missingName = validateRootName('')
+    assert.equal(missingName.ok, false)
+    if (!missingName.ok) assert.match(missingName.message, /Name is required/u)
+    const relativePath = validateRootPath('relative')
+    assert.equal(relativePath.ok, false)
+    if (!relativePath.ok) assert.match(relativePath.message, /Path must be absolute/u)
+    const confirm = removeConfirmText({ name: 'Second', path: '/tmp/second' })
+    assert.match(confirm, /Only the display entry is removed; no file is deleted/u)
+    assert.match(confirm, /Remove root "Second" \(\/tmp\/second\)\?/u)
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(createWorkspaceRootsSection().title, '工作区根目录')
+  const missingNameZh = validateRootName('')
+  assert.equal(missingNameZh.ok, false)
+  if (!missingNameZh.ok) assert.match(missingNameZh.message, /名称不能为空/u)
 })

@@ -6,6 +6,8 @@
  * 什么文件名、什么内容”。
  */
 
+import { t } from './i18n.js'
+
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
@@ -49,21 +51,21 @@ export function downloadBlob(options = {}) {
     settings.setTimeoutFn === undefined ? globalThis.setTimeout : settings.setTimeoutFn
 
   if (blob === null || typeof blob !== 'object') {
-    return { ok: false, reason: '没有可下载的文件内容。' }
+    return { ok: false, reason: t('drawings.download.empty') }
   }
   if (
     documentRef === null ||
     typeof documentRef !== 'object' ||
     typeof documentRef.createElement !== 'function'
   ) {
-    return { ok: false, reason: '当前宿主没有 DOM（document.createElement 不可用），无法触发下载。' }
+    return { ok: false, reason: t('drawings.download.no-dom') }
   }
   if (
     urlApi === null ||
     (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
     typeof urlApi.createObjectURL !== 'function'
   ) {
-    return { ok: false, reason: '当前宿主没有 URL.createObjectURL，无法触发下载。' }
+    return { ok: false, reason: t('drawings.download.no-object-url') }
   }
 
   let href = null
@@ -85,7 +87,7 @@ export function downloadBlob(options = {}) {
     }
     return { ok: true, fileName }
   } catch (error) {
-    return { ok: false, reason: `触发下载失败：${messageOf(error)}` }
+    return { ok: false, reason: t('drawings.download.failed', { reason: messageOf(error) }) }
   } finally {
     if (href !== null) {
       const revoke = () => {

@@ -449,6 +449,12 @@ test('快照：派生失败原因原样下发（翘曲面 → surface-warped-uns
 
 test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/end 与原文', () => {
   const store = StructModelStore.from(portalFrameDocument())
+  const linkPropertyId = store.addLinkProperty({
+    id: '',
+    name: '悬空端点弹簧',
+    type: 'linear',
+    directions: { U3: { effectiveStiffness: 1e6 } },
+  })
   // i 端落在柱顶结点（构件提供刚度），j 端 (0,0,5) 悬空。
   const linkId = addMemberFromCoords(store, {
     kind: 'link',
@@ -456,7 +462,7 @@ test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/
       [0, 0, 4],
       [0, 0, 5],
     ],
-    stiffness: [0, 0, 1e6, 0, 0, 0],
+    linkPropertyId,
   })
   const snapshot = buildStructSnapshot(
     fakeAnalysisService({ document: () => store.documentV8(), documentIssues: () => [] }),
@@ -476,13 +482,19 @@ test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/
 
 test('快照：两端都连在构件上 → warnings 里没有悬空端点', () => {
   const store = StructModelStore.from(portalFrameDocument())
+  const linkPropertyId = store.addLinkProperty({
+    id: '',
+    name: '两端相连弹簧',
+    type: 'linear',
+    directions: { U3: { effectiveStiffness: 1e6 } },
+  })
   addMemberFromCoords(store, {
     kind: 'link',
     points: [
       [0, 0, 4],
       [3, 0, 4],
     ],
-    stiffness: [0, 0, 1e6, 0, 0, 0],
+    linkPropertyId,
   })
   const snapshot = buildStructSnapshot(
     fakeAnalysisService({ document: () => store.documentV8(), documentIssues: () => [] }),
@@ -512,13 +524,19 @@ test('快照：warnings 读不到时为 undefined（没文档 / 禁止分析 / �
 
 test('缓存：文档不变不重算派生（命中缓存），编辑后失效并给出新 warning', () => {
   const store = StructModelStore.from(portalFrameDocument())
+  const linkPropertyId = store.addLinkProperty({
+    id: '',
+    name: '缓存失效弹簧',
+    type: 'linear',
+    directions: { U3: { effectiveStiffness: 1e6 } },
+  })
   const linkId = addMemberFromCoords(store, {
     kind: 'link',
     points: [
       [0, 0, 4],
       [0, 0, 5],
     ],
-    stiffness: [0, 0, 1e6, 0, 0, 0],
+    linkPropertyId,
   })
   const cache = createDerivationCache()
   // 缓存键是 `(工作区, 文档 revision)`：编辑会换 revision，这正是失效机制。

@@ -54,6 +54,7 @@
  * `textContent`）。
  */
 
+import { t } from './i18n.js'
 import {
   MISSING_TEXT,
   formatArea,
@@ -84,7 +85,7 @@ import { downloadReport } from './metrics-download.js'
 export const METRICS_PANEL_ID = 'bio-plugin-metrics.dashboard'
 
 /** 面板标题（功能区命令与面板标签共用）。 */
-export const METRICS_PANEL_TITLE = '指标看板'
+export const METRICS_PANEL_TITLE = t('metrics.metrics-dashboard')
 
 /** `data-role` 稳定钩子（验收脚本/单测按它取元素）。 */
 export const METRICS_ROLES = Object.freeze({
@@ -120,17 +121,17 @@ export const METRICS_ROLES = Object.freeze({
 
 /** 状态灯三档文案（与引擎 `site.status` 同名）。 */
 export const METRICS_STATUS_TEXT = Object.freeze({
-  ok: '达标（ok）',
-  over: '超限（over）',
-  unbound: '未绑定用地红线（unbound）',
+  ok: t('metrics.compliant-ok'),
+  over: t('metrics.over-limit-over'),
+  unbound: t('metrics.no-site-boundary-bound-unbound'),
 })
 
 /** 非 `ready` 状态的短文案。 */
 const UNAVAILABLE_TEXT = Object.freeze({
-  [METRICS_STATUS_IDLE]: '等待首次核算',
-  [METRICS_STATUS_NO_VIEWPORT]: '视口未就绪',
-  [METRICS_STATUS_NO_MESH]: '无网格',
-  [METRICS_STATUS_ERROR]: '核算失败',
+  [METRICS_STATUS_IDLE]: t('metrics.waiting-for-first-calculation'),
+  [METRICS_STATUS_NO_VIEWPORT]: t('metrics.viewport-not-ready'),
+  [METRICS_STATUS_NO_MESH]: t('metrics.no-mesh'),
+  [METRICS_STATUS_ERROR]: t('metrics.calculation-failed'),
 })
 
 function createElement(doc, tagName, className, text) {
@@ -190,7 +191,7 @@ function createRow(doc, label, role, { kpi = false } = {}) {
 export function createMetricsDashboardPanel(options) {
   const live = options?.live
   if (live === null || typeof live !== 'object' || typeof live.subscribe !== 'function') {
-    throw new TypeError('createMetricsDashboardPanel 需要 metrics-live 实例。')
+    throw new TypeError(t('metrics.createmetricsdashboardpanel-needs-a-metrics'))
   }
 
   return {
@@ -204,7 +205,7 @@ export function createMetricsDashboardPanel(options) {
       void context
       const doc = container?.ownerDocument ?? globalThis.document
       if (doc === null || typeof doc?.createElement !== 'function') {
-        throw new TypeError('指标看板需要 DOM 容器（container.ownerDocument）。')
+        throw new TypeError(t('metrics.the-metrics-dashboard-needs-a-dom-container'))
       }
       if (typeof options.injectStylesOnce === 'function') {
         options.injectStylesOnce(METRICS_STYLE_ID, options.styles ?? METRICS_STYLES)
@@ -228,16 +229,16 @@ export function createMetricsDashboardPanel(options) {
 
       /* ── 汇总 ─────────────────────────────────────────────────── */
       const summarySection = createElement(doc, 'section', 'bio-metrics-section')
-      summarySection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '汇总'))
+      summarySection.append(createElement(doc, 'h3', 'bio-metrics-section-title', t('metrics.summary')))
       const summary = createElement(doc, 'div', 'bio-metrics-summary')
       summary.dataset.role = METRICS_ROLES.summary
-      const gross = createRow(doc, '总建筑面积', METRICS_ROLES.gross)
-      const counted = createRow(doc, '计容建筑面积', METRICS_ROLES.counted)
-      const base = createRow(doc, '建筑基底面积', METRICS_ROLES.base)
-      const density = createRow(doc, '建筑密度', METRICS_ROLES.density, { kpi: true })
-      const far = createRow(doc, '容积率 FAR', METRICS_ROLES.far, { kpi: true })
-      const maxHeight = createRow(doc, '最高建筑高度', METRICS_ROLES.maxHeight)
-      const buildingCount = createRow(doc, '建筑数量', METRICS_ROLES.buildingCount)
+      const gross = createRow(doc, t('metrics.total-floor-area'), METRICS_ROLES.gross)
+      const counted = createRow(doc, t('metrics.counted-floor-area'), METRICS_ROLES.counted)
+      const base = createRow(doc, t('metrics.building-footprint-area'), METRICS_ROLES.base)
+      const density = createRow(doc, t('metrics.building-density'), METRICS_ROLES.density, { kpi: true })
+      const far = createRow(doc, t('metrics.floor-area-ratio-far'), METRICS_ROLES.far, { kpi: true })
+      const maxHeight = createRow(doc, t('metrics.tallest-building-height'), METRICS_ROLES.maxHeight)
+      const buildingCount = createRow(doc, t('metrics.building-count'), METRICS_ROLES.buildingCount)
       summary.append(
         gross.row,
         counted.row,
@@ -252,12 +253,12 @@ export function createMetricsDashboardPanel(options) {
 
       /* ── 分业态 ──────────────────────────────────────────────── */
       const byUseSection = createElement(doc, 'section', 'bio-metrics-section')
-      byUseSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '分业态'))
+      byUseSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', t('metrics.by-use-type')))
       const byUseTable = createElement(doc, 'table', 'bio-metrics-table')
       byUseTable.dataset.role = METRICS_ROLES.byUse
       const head = doc.createElement('thead')
       const headRow = doc.createElement('tr')
-      for (const label of ['业态', '总建面', '计容', '占比']) {
+      for (const label of [t('metrics.use-type'), t('metrics.total-floor-area-2'), t('metrics.counted'), t('metrics.share')]) {
         headRow.append(createElement(doc, 'th', undefined, label))
       }
       head.append(headRow)
@@ -269,11 +270,11 @@ export function createMetricsDashboardPanel(options) {
 
       /* ── 约束与超限 ──────────────────────────────────────────── */
       const limitsSection = createElement(doc, 'section', 'bio-metrics-section')
-      limitsSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '约束与超限'))
-      const netArea = createRow(doc, '净用地面积', METRICS_ROLES.netArea)
-      const limitFar = createRow(doc, '容积率上限', METRICS_ROLES.limitFar)
-      const limitDensity = createRow(doc, '建筑密度上限', METRICS_ROLES.limitDensity)
-      const limitHeight = createRow(doc, '建筑限高', METRICS_ROLES.limitHeight)
+      limitsSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', t('metrics.limits-and-overruns')))
+      const netArea = createRow(doc, t('metrics.net-site-area'), METRICS_ROLES.netArea)
+      const limitFar = createRow(doc, t('metrics.far-limit'), METRICS_ROLES.limitFar)
+      const limitDensity = createRow(doc, t('metrics.density-limit'), METRICS_ROLES.limitDensity)
+      const limitHeight = createRow(doc, t('metrics.height-limit'), METRICS_ROLES.limitHeight)
       limitsSection.append(netArea.row, limitFar.row, limitDensity.row, limitHeight.row)
       const warnings = createElement(doc, 'ul', 'bio-metrics-warnings')
       warnings.dataset.role = METRICS_ROLES.warnings
@@ -288,14 +289,14 @@ export function createMetricsDashboardPanel(options) {
       let selectedSnapshotId = null
 
       const snapshotSection = createElement(doc, 'section', 'bio-metrics-section')
-      snapshotSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '快照'))
+      snapshotSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', t('metrics.snapshots')))
       const snapshotActions = createElement(doc, 'div', 'bio-metrics-actions')
       const snapshotLabelInput = doc.createElement('input')
       snapshotLabelInput.type = 'text'
       snapshotLabelInput.className = 'bio-metrics-input'
-      snapshotLabelInput.placeholder = '标签（可选）'
+      snapshotLabelInput.placeholder = t('metrics.label-optional')
       snapshotLabelInput.dataset.role = METRICS_ROLES.snapshotLabelInput
-      const saveSnapshotButton = createButton(doc, '保存快照', METRICS_ROLES.saveSnapshot)
+      const saveSnapshotButton = createButton(doc, t('metrics.save-snapshot'), METRICS_ROLES.saveSnapshot)
       snapshotActions.append(snapshotLabelInput, saveSnapshotButton)
       snapshotSection.append(snapshotActions)
       const snapshotNote = createElement(doc, 'p', SNAPSHOT_NOTE_CLASS)
@@ -312,7 +313,7 @@ export function createMetricsDashboardPanel(options) {
 
       /* ── 导出（M2 §4：MD / CSV / HTML）───────────────────────── */
       const exportSection = createElement(doc, 'section', 'bio-metrics-section')
-      exportSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '导出'))
+      exportSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', t('metrics.export')))
       const exportActions = createElement(doc, 'div', 'bio-metrics-actions')
       const exportFormat = doc.createElement('select')
       exportFormat.className = 'bio-metrics-select'
@@ -324,7 +325,7 @@ export function createMetricsDashboardPanel(options) {
         exportFormat.append(option)
       }
       exportFormat.value = REPORT_FORMAT_MARKDOWN
-      const exportButton = createButton(doc, '导出指标表', METRICS_ROLES.exportButton)
+      const exportButton = createButton(doc, t('metrics.export-metrics-table'), METRICS_ROLES.exportButton)
       exportActions.append(exportFormat, exportButton)
       exportSection.append(exportActions)
       const exportStatus = createElement(doc, 'p', EXPORT_STATUS_CLASS)
@@ -369,7 +370,7 @@ export function createMetricsDashboardPanel(options) {
         status.dataset.state = light ?? (state?.status ?? METRICS_STATUS_IDLE)
         status.textContent = ready
           ? METRICS_STATUS_TEXT[light] ?? METRICS_STATUS_TEXT.unbound
-          : UNAVAILABLE_TEXT[state?.status ?? METRICS_STATUS_IDLE] ?? '不可用'
+          : UNAVAILABLE_TEXT[state?.status ?? METRICS_STATUS_IDLE] ?? t('metrics.unavailable')
 
         /* 不可用原因（没有视口 / 没有网格 / 核算失败） */
         const reason = ready ? null : (state?.reason ?? null)
@@ -395,18 +396,25 @@ export function createMetricsDashboardPanel(options) {
         counted.value.textContent = formatArea(result.totals.countedArea)
         base.value.textContent = result.totals.baseAreaComplete
           ? formatArea(result.totals.baseArea)
-          : `${MISSING_TEXT}（基底不完整）`
+          : t('metrics.0-footprint-incomplete', { 0: MISSING_TEXT })
         density.value.textContent = formatPercent(result.site.density)
         far.value.textContent = formatFar(result.site.far)
         maxHeight.value.textContent = formatHeight(result.totals.maxHeightM)
         buildingCount.value.textContent =
-          result.totals.buildingCount === 0 ? MISSING_TEXT : `${result.totals.buildingCount} 栋`
+          result.totals.buildingCount === 0 ? MISSING_TEXT : t('metrics.0-buildings', { 0: result.totals.buildingCount })
 
         /* 分业态表 */
         byUseBody.replaceChildren()
         for (const group of result.byUseType) {
           const row = doc.createElement('tr')
-          row.append(createElement(doc, 'td', undefined, group.useType))
+          row.append(
+            createElement(
+              doc,
+              'td',
+              undefined,
+              group.useType === '未分类' ? t('metrics.uncategorized') : group.useType,
+            ),
+          )
           row.append(createElement(doc, 'td', undefined, formatArea(group.grossArea)))
           row.append(createElement(doc, 'td', undefined, formatArea(group.countedArea)))
           row.append(createElement(doc, 'td', undefined, formatPercent(group.share)))
@@ -439,12 +447,12 @@ export function createMetricsDashboardPanel(options) {
       /** 限值行：没设限值 → `未设置`；超限 → 行与值都标红并写"超限"。 */
       function applyLimit(row, kpi, limit, formatter, over) {
         if (!Number.isFinite(limit)) {
-          row.value.textContent = '未设置'
+          row.value.textContent = t('metrics.not-set')
           row.row.className = 'bio-metrics-row'
           kpi.row.className = 'bio-metrics-row'
           return
         }
-        row.value.textContent = over === true ? `${formatter(limit)}（超限）` : formatter(limit)
+        row.value.textContent = over === true ? t('metrics.0-over-limit', { 0: formatter(limit) }) : formatter(limit)
         row.row.className = over === true ? 'bio-metrics-row is-over' : 'bio-metrics-row'
         kpi.row.className = over === true ? 'bio-metrics-row is-over' : 'bio-metrics-row'
       }
@@ -460,8 +468,8 @@ export function createMetricsDashboardPanel(options) {
           snapshotLabel(snapshot),
           snapshotTimeText(snapshot.takenAt),
           `FAR ${formatFar(site.far)}`,
-          `密度 ${formatPercent(site.density)}`,
-          `高 ${formatHeight(totals.maxHeightM)}`,
+          t('metrics.density-0', { 0: formatPercent(site.density) }),
+          t('metrics.height-0', { 0: formatHeight(totals.maxHeightM) }),
         ].join(' · ')
       }
 
@@ -476,7 +484,7 @@ export function createMetricsDashboardPanel(options) {
         const list = snapshotStore.list()
         if (list.length === 0) {
           snapshotList.append(
-            createElement(doc, 'li', 'bio-metrics-empty', '还没有快照：点「保存快照」定格当前指标。'),
+            createElement(doc, 'li', 'bio-metrics-empty', t('metrics.no-snapshots-yet-click-save-snapshot-to-capture')),
           )
         }
         for (const snapshot of list) {
@@ -494,7 +502,7 @@ export function createMetricsDashboardPanel(options) {
             renderSnapshots()
             renderComparison(live.getState())
           })
-          const remove = createButton(doc, '删除', METRICS_ROLES.snapshotRemove)
+          const remove = createButton(doc, t('metrics.delete'), METRICS_ROLES.snapshotRemove)
           remove.className = 'bio-metrics-remove'
           remove.dataset.snapshotId = snapshot.id
           remove.addEventListener('click', () => {
@@ -503,7 +511,7 @@ export function createMetricsDashboardPanel(options) {
               setStatusText(
                 snapshotNote,
                 SNAPSHOT_NOTE_CLASS,
-                `删除快照失败：${outcome.reason}`,
+                t('metrics.failed-to-delete-the-snapshot-0', { 0: outcome.reason }),
                 'warn',
               )
               return
@@ -512,7 +520,7 @@ export function createMetricsDashboardPanel(options) {
             setStatusText(
               snapshotNote,
               SNAPSHOT_NOTE_CLASS,
-              `已删除快照「${snapshotLabel(snapshot)}」。`,
+              t('metrics.deleted-snapshot-0', { 0: snapshotLabel(snapshot) }),
               'info',
             )
             renderSnapshots()
@@ -524,14 +532,14 @@ export function createMetricsDashboardPanel(options) {
 
         const status = snapshotStore.status()
         if (status.ok !== true) {
-          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, `快照不可用：${status.reason}`, 'warn')
+          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, t('metrics.snapshot-unavailable-0', { 0: status.reason }), 'warn')
         } else if (status.loadError !== null) {
           setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, status.loadError, 'warn')
         } else if (hint) {
           setStatusText(
             snapshotNote,
             SNAPSHOT_NOTE_CLASS,
-            `快照只存在浏览器本地（${status.key}），最多 ${status.max} 个；不写文档、不进撤销栈。`,
+            t('metrics.snapshots-live-only-in-this-browser-0-up-to-1', { 0: status.key, 1: status.max }),
             'info',
           )
         }
@@ -554,14 +562,14 @@ export function createMetricsDashboardPanel(options) {
             doc,
             'p',
             'bio-metrics-note',
-            `对比：当前 vs ${snapshotLabel(snapshot)}（${snapshotTimeText(snapshot.takenAt)}）`,
+            t('metrics.compare-current-vs-0-1', { 0: snapshotLabel(snapshot), 1: snapshotTimeText(snapshot.takenAt) }),
           ),
         )
         const table = createElement(doc, 'table', 'bio-metrics-table')
         table.dataset.role = 'metrics-comparison-table'
         const thead = doc.createElement('thead')
         const headRow = doc.createElement('tr')
-        for (const label of ['指标', '当前', '快照', '差值']) {
+        for (const label of [t('metrics.metrics'), t('metrics.current'), t('metrics.snapshots'), t('metrics.difference')]) {
           headRow.append(createElement(doc, 'th', undefined, label))
         }
         thead.append(headRow)
@@ -596,7 +604,7 @@ export function createMetricsDashboardPanel(options) {
           setStatusText(
             snapshotNote,
             SNAPSHOT_NOTE_CLASS,
-            '没有可保存的指标结果：视口未就绪/无网格时不存空快照。',
+            t('metrics.no-metrics-result-to-save-empty-snapshots-are'),
             'warn',
           )
           return
@@ -604,18 +612,18 @@ export function createMetricsDashboardPanel(options) {
         const outcome = snapshotStore.save(result, snapshotLabelInput.value)
         if (outcome.ok !== true) {
           // 存储不可用/额度满：把原因写在面板上，不静默丢。
-          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, `保存快照失败：${outcome.reason}`, 'warn')
+          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, t('metrics.failed-to-save-the-snapshot-0', { 0: outcome.reason }), 'warn')
           return
         }
         snapshotLabelInput.value = ''
         const evicted =
           outcome.evicted === null || outcome.evicted === undefined
             ? ''
-            : `；已按上限 ${snapshotStore.max} 丢最旧快照 ${outcome.evicted}`
+            : t('metrics.dropped-1-oldest-snapshots-at-the-limit-of-0', { 0: snapshotStore.max, 1: outcome.evicted })
         setStatusText(
           snapshotNote,
           SNAPSHOT_NOTE_CLASS,
-          `已保存「${snapshotLabel(outcome.snapshot)}」（${snapshotSummaryText(outcome.snapshot)}）${evicted}`,
+          t('metrics.saved-0-1-2', { 0: snapshotLabel(outcome.snapshot), 1: snapshotSummaryText(outcome.snapshot), 2: evicted }),
           'info',
         )
         renderSnapshots()
@@ -629,7 +637,7 @@ export function createMetricsDashboardPanel(options) {
           setStatusText(
             exportStatus,
             EXPORT_STATUS_CLASS,
-            `没有可导出的指标结果：${state?.reason ?? '指标还没有算过'}`,
+            t('metrics.no-metrics-result-to-export-0', { 0: state?.reason ?? t('metrics.metrics-have-not-been-calculated-yet') }),
             'warn',
           )
           return
@@ -644,7 +652,7 @@ export function createMetricsDashboardPanel(options) {
           meta: { cityName: state?.site?.cityName ?? null },
         })
         if (built.ok !== true) {
-          setStatusText(exportStatus, EXPORT_STATUS_CLASS, `导出失败：${built.reason}`, 'warn')
+          setStatusText(exportStatus, EXPORT_STATUS_CLASS, t('metrics.export-failed-0', { 0: built.reason }), 'warn')
           return
         }
         const outcome = download(built)
@@ -652,7 +660,7 @@ export function createMetricsDashboardPanel(options) {
           setStatusText(
             exportStatus,
             EXPORT_STATUS_CLASS,
-            `导出失败：${outcome.reason}`,
+            t('metrics.export-failed-0', { 0: outcome.reason }),
             'warn',
           )
           return
@@ -660,7 +668,7 @@ export function createMetricsDashboardPanel(options) {
         setStatusText(
           exportStatus,
           EXPORT_STATUS_CLASS,
-          `已导出 ${built.fileName}（${built.format}，${built.bytes} 字节）`,
+          t('metrics.exported-0-1-2-bytes', { 0: built.fileName, 1: built.format, 2: built.bytes }),
           'info',
         )
       })
@@ -703,38 +711,38 @@ function buildSourceNote(state) {
   const methods = result?.methods ?? null
   const dataMethod =
     result === null
-      ? '未计算'
+      ? t('metrics.not-calculated')
       : methods.exact === true
-        ? '逐层精确（sliced）'
+        ? t('metrics.storey-accurate-sliced')
         : methods.hasEstimated === true
-          ? '估算（estimated：未切分楼层，按 height / 参考层高 × 基底面积）'
-          : '部分精确（基底并集被降级估算）'
+          ? t('metrics.estimated-unsliced-storeys-height-reference')
+          : t('metrics.partly-accurate-footprint-union-fell-back-to-an')
   const exactText =
     methods === null
-      ? `未计算（${UNAVAILABLE_TEXT[state?.status ?? METRICS_STATUS_IDLE] ?? '不可用'}）`
-      : `${String(methods.exact)}（基底并集 method: ${methods.footprintUnion}；含估算建筑: ${String(
+      ? t('metrics.not-calculated-0', { 0: UNAVAILABLE_TEXT[state?.status ?? METRICS_STATUS_IDLE] ?? t('metrics.unavailable') })
+      : t('metrics.0-footprint-union-method-1-includes-estimated', { 0: String(methods.exact), 1: methods.footprintUnion, 2: String(
           methods.hasEstimated,
-        )}）`
+        ) })
   const siteText = state?.site?.bound
-    ? '场地（site.context.v1 → siteBoundary.netArea）'
-    : '未绑定（没有 site.context.v1 的 siteBoundary.netArea）'
+    ? t('metrics.site-site-context-v1-siteboundary-netarea')
+    : t('metrics.not-bound-no-siteboundary-netarea-from-site')
   // 面积来源（M2 联调）：arch-mass 逐层切片 / AABB 估算回退；回退原因原样给出。
   const floorAreaSource =
     methods?.floorAreaSource ?? state?.floorAreaSource ?? 'aabb-bbox'
   const massReason =
     typeof state?.massReason === 'string' && state.massReason !== ''
-      ? `；回退原因：${state.massReason}`
+      ? t('metrics.fallback-reason-0', { 0: state.massReason })
       : ''
   const floorAreaText =
     floorAreaSource === 'arch-mass'
-      ? 'arch-mass 逐层切片（arch-mass.context.v1.getFloorAreas，方法 sliced）'
-      : `AABB 估算（方法 estimated${massReason}）`
+      ? t('metrics.arch-mass-storey-slicing-arch-mass-context-v1')
+      : t('metrics.aabb-estimate-method-estimated-0', { 0: massReason })
   return [
-    '建筑轮廓取自包围盒（估算）：每个 body 的 XY 轴对齐包围盒 → 4 点矩形，不做精确轮廓提取。',
-    `面积口径：${dataMethod}。`,
-    `面积来源：${floorAreaText}。`,
-    `引擎 methods.exact：${exactText}。`,
-    `净用地来源：${siteText}。`,
-    '单位：输入 mm；面积 m²；高度 m；容积率与密度为比值。',
+    t('metrics.building-outlines-come-from-bounding-boxes'),
+    t('metrics.area-basis-0', { 0: dataMethod }),
+    t('metrics.floor-area-source-0', { 0: floorAreaText }),
+    t('metrics.engine-methods-exact-0', { 0: exactText }),
+    t('metrics.net-site-area-source-0', { 0: siteText }),
+    t('metrics.units-input-mm-area-m-height-m-far-and-density'),
   ].join('\n')
 }

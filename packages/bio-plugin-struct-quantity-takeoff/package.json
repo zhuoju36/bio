@@ -41,9 +41,9 @@
   },
   "dependencies": {
     "@building-in-one/bio-i18n": "workspace:*",
-    "@building-in-one/bio-plugin-struct-material-takeoff": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
-    "@building-in-one/bio-struct-analysis": "workspace:*"
+    "@building-in-one/bio-struct-analysis": "workspace:*",
+    "@building-in-one/bio-struct-model": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.13"

@@ -43,27 +43,6 @@ test('struct suite 默认不装配多高层特化（ADR-0085：多高层是可�
   )
 })
 
-test('struct suite 默认装配结构材料统计插件（ADR-0086，非 Addon）', () => {
-  const manifests = STRUCT_SUITE_BUNDLE.layers.flatMap((layer) => layer.manifests)
-  const material = manifests.find((manifest) => manifest.id === 'bio-plugin-struct-material-takeoff')
-  assert.ok(material, '默认 struct 套件应包含材料统计插件清单')
-  assert.equal(material.entry, '@building-in-one/bio-plugin-struct-material-takeoff')
-  assert.equal(material.client, './client/index.js')
-  assert.deepEqual(material.requires, ['bio-plugin-struct-workbench'])
-  assert.equal(
-    manifests.some((manifest) => manifest.id.startsWith('bio-bundle-addon-')),
-    false,
-    '材料统计是默认内置插件，不包装成 Addon',
-  )
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-    dependencies?: Record<string, string>
-  }
-  assert.ok(
-    pkg.dependencies?.['@building-in-one/bio-plugin-struct-material-takeoff'],
-    '默认 struct 套件应依赖材料统计插件',
-  )
-})
-
 test('struct suite 默认装配结构工程量统计插件（ADR-0105，独立 Ribbon 页签）', () => {
   const manifests = STRUCT_SUITE_BUNDLE.layers.flatMap((layer) => layer.manifests)
   const quantity = manifests.find((manifest) => manifest.id === 'bio-plugin-struct-quantity-takeoff')

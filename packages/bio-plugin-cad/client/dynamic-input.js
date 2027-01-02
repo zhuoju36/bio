@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * ADR-0068 M3：画布动态输入 HUD 的纯逻辑。
  *
@@ -70,7 +71,7 @@ export function measureReference(reference, cursor) {
 export function formatMeasurement(reference, cursor) {
   const measured = measureReference(reference, cursor)
   if (measured === null) return null
-  return `长 ${formatLength(measured.distance)} · 角 ${formatAngleDegrees(measured.angle)}°`
+  return t("cad.dynamic.length-p0-angle-p1", { p0: String(formatLength(measured.distance)), p1: String(formatAngleDegrees(measured.angle)) })
 }
 
 /** 当前输入回显，例如 `输入 5000`；空白不显示。 */
@@ -78,7 +79,7 @@ export function formatDraftEcho(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
-  return `输入 ${trimmed}`
+  return t("cad.dynamic.enter-p0", { p0: String(trimmed) })
 }
 
 /**

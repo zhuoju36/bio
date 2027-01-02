@@ -85,13 +85,73 @@ test('viewport.js：连接编辑对话框有 β / linkAxes / linkGround / linkPr
   }
   const open = sourceBlock(text, 'const openLinkEditDialog = (link) => {', 'const submitLink = async () => {')
   assert.match(open, /linkPropertyId: member\.linkPropertyId/)
+  assert.doesNotMatch(open, /stiffness:/, '连接编辑不再读取 / 传递成员级六刚度')
   assert.match(open, /linkAxes: member\.linkAxes/)
   assert.match(open, /linkGround: ground/)
   assert.match(open, /joints,/)
   const submit = sourceBlock(text, 'const submitLink = async () => {', 'const onLinkEditRequest =')
   assert.match(submit, /linkBetaFromInput\(/)
   assert.match(submit, /linkAxesFromInputs\(/)
-  assert.match(submit, /options\.linkPropertyId/)
+  assert.match(submit, /linkPropertySelection\(/)
+  assert.match(submit, /linkPropertyId: propertyId/)
   assert.match(submit, /options\.joints = joints/)
   assert.match(submit, /options\.linkGround = ground/)
+  assert.doesNotMatch(submit, /stiffness/, '提交体不再携带六刚度简写')
+})
+
+test('viewport.js：连接 UI 无内联六刚度入口，新建 / 编辑提交只走 linkPropertyId', () => {
+  const text = source()
+  for (const removed of [
+    'bio-link-k-',
+    'bio-link-group-translation',
+    'bio-link-group-rotation',
+    'bio-link-note-zero',
+    'LINK_AXIS_INPUT_CLASS',
+    'stiffnessFromInputs',
+    'stiffnessFromLink',
+    'LINK_AXES',
+    'property-none',
+  ]) {
+    assert.equal(text.includes(removed), false, `viewport.js 仍残留连接六刚度入口：${removed}`)
+  }
+
+  const dialog = sourceBlock(text, 'const buildLinkDialog = () => {', 'const openLinkDialog = (draft) => {')
+  assert.match(dialog, /bio-link-property/)
+  assert.match(dialog, /bio-link-beta/)
+  const createPanel = sourceBlock(
+    text,
+    'const buildLinkCreatePanel = () => {',
+    'const openLinkCreatePanel = () => {',
+  )
+  assert.match(createPanel, /bio-link-property/)
+  assert.match(createPanel, /width:232px/, '绘制连接浮窗必须保持紧凑宽度')
+  assert.match(createPanel, /bio-link-header/, '标题与关闭按钮同一行，避免额外占高')
+  assert.doesNotMatch(createPanel, /min-width:360px|max-width:min\(440px/)
+  assert.doesNotMatch(
+    createPanel,
+    /bio-link-property-note|struct\.link\.note\.property|连接必须引用连接属性库/,
+    '绘制连接浮窗不再显示多余的连接属性说明文字',
+  )
+  assert.doesNotMatch(createPanel, /stiffness|刚度/, '新建浮窗不得有六刚度输入 / 校验')
+
+  const opened = sourceBlock(
+    text,
+    'const openLinkCreatePanel = () => {',
+    'const submitLinkCreate = async () => {',
+  )
+  assert.match(opened, /linkPropertySelection\(properties, ''\)/, '进入绘制时校验无属性 / 未选择')
+  assert.match(opened, /applyLinkPropertyOptions\(propertySelect, properties, ''\)/, '进入绘制时回到占位项，不自动选第一条')
+
+  const create = sourceBlock(
+    text,
+    'const submitLinkCreate = async () => {',
+    'const openLinkEditDialog = (link) => {',
+  )
+  assert.match(create, /linkPropertySelection\(/, '新建提交前必须校验已选连接属性')
+  assert.match(create, /linkPropertyId: propertyId/)
+  assert.doesNotMatch(create, /stiffness|刚度/, '新建提交体不得携带六刚度简写')
+  assert.ok(
+    create.indexOf('linkPropertySelection(') < create.indexOf("postDraw('/api/struct/joints'"),
+    '校验未通过时不得先写端点 joint',
+  )
 })

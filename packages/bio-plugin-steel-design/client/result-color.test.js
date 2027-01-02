@@ -18,8 +18,8 @@ import {
 } from '../bio-plugin-struct/result-color.js'
 
 import {
-  STEEL_UTILIZATION_EMPTY_HINT,
-  STEEL_UTILIZATION_LABEL,
+  steelUtilizationEmptyHint,
+  steelUtilizationLabel,
   STEEL_UTILIZATION_PROVIDER_ID,
   buildSteelUtilizationPayload,
   createSteelUtilizationProvider,
@@ -103,7 +103,7 @@ test('数据：每根构件取包络最大 D/C，色阶固定 0–1，控制信�
   assert.equal(payload.values.get(3), 0.8672)
   // 被整根跳过的面构件不在 values 里（"面/体块返回空"）。
   assert.equal(payload.values.has(9), false)
-  assert.equal(payload.legend.title, STEEL_UTILIZATION_LABEL)
+  assert.equal(payload.legend.title, steelUtilizationLabel())
   // ticks 由小到大（基础侧翻成从上到下）：固定 0 / 0.5 / 1.0。
   assert.deepEqual(payload.legend.ticks, ['0.0000', '0.5000', '1.0000'])
   assert.match(payload.legend.note, /1 根构件未参与/)
@@ -181,7 +181,7 @@ test('provider.get：文档 / 求解哈希必须逐项匹配，否则返回 null
   assert.equal(handle.provider.get({}), null)
   assert.equal(handle.provider.get(null), null)
   // provider 自己带的可操作提示与格式化（D/C 4 位小数）。
-  assert.equal(handle.provider.emptyHint, STEEL_UTILIZATION_EMPTY_HINT)
+  assert.equal(handle.provider.emptyHint, steelUtilizationEmptyHint())
   assert.equal(handle.provider.formatValue(0.5), '0.5000')
   handle.dispose()
 })
@@ -266,7 +266,7 @@ test('注册进基础注册表：版本在数据到达时 +1，注销后 provide
     api: { state: async () => stateOf() },
     targetWindow: null,
   })
-  assert.equal(getResultColorProvider(STEEL_UTILIZATION_PROVIDER_ID)?.label, STEEL_UTILIZATION_LABEL)
+  assert.equal(getResultColorProvider(STEEL_UTILIZATION_PROVIDER_ID)?.label, steelUtilizationLabel())
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.ok(resultColorRevision(STEEL_UTILIZATION_PROVIDER_ID) > before)
   unregister()

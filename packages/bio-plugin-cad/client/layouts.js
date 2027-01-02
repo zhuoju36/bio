@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 /**
  * 布局与视口模型（纯逻辑，不碰 DOM、不发请求）。
  *
@@ -17,8 +18,8 @@
 
 /** 纸张预设（图纸单位 mm）。 */
 export const PAGE_PRESETS = Object.freeze({
-  a3: Object.freeze({ id: 'a3', label: 'A3 横向', width: 420, height: 297 }),
-  a4: Object.freeze({ id: 'a4', label: 'A4 横向', width: 297, height: 210 }),
+  a3: Object.freeze({ id: 'a3', label: t("cad.layouts.a3-landscape"), width: 420, height: 297 }),
+  a4: Object.freeze({ id: 'a4', label: t("cad.layouts.a4-landscape"), width: 297, height: 210 }),
 })
 
 /** 默认纸张。 */
@@ -42,7 +43,7 @@ function nextLayoutId() {
 export function createLayout(name, page = DEFAULT_PAGE) {
   return {
     id: nextLayoutId(),
-    name: normalizeLayoutName(name) ?? `布局${layoutSequence}`,
+    name: normalizeLayoutName(name) ?? t("cad.layouts.layoutp0", { p0: String(layoutSequence) }),
     page: { width: page.width, height: page.height },
     viewports: [],
   }
@@ -246,5 +247,5 @@ function clampNumber(value, min, max) {
  * 模型几何），这是 AutoCAD 的同一口径。
  */
 export function layoutPersistenceNote() {
-  return '布局与视口写入 DXF 的 LAYOUT / VIEWPORT（纸张尺寸取自文件，未知为 0）；模型几何只画在视口里，不复制到图纸空间'
+  return t("cad.layouts.the-layout-and-viewport-are-written-to-the-layou")
 }

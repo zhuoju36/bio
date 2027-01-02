@@ -31,60 +31,61 @@
  * `unavailable` 表示**后端能力不足**的命令：功能区置灰并给出原因，
  * 命令栏调用返回同一句原因——不伪造能力（draft-rs 没有 BLOCK/INSERT 表）。
  */
-import { buildDiameterDimension, buildRadiusDimension } from './annotate.js'
+import { ANNOTATION_LAYER, buildDiameterDimension, buildRadiusDimension } from './annotate.js'
+import { t } from './i18n.js'
 
 /** 页签定义（顺序即功能区顺序；`file` 是平台文件页，插件只往里加按钮）。 */
 export const RIBBON_TABS = [
   {
     id: 'home',
-    label: '开始',
+    get label() { return t("cad.commands.home") },
     order: 10,
     groups: [
-      { id: 'draw', label: '绘图' },
-      { id: 'modify', label: '修改' },
-      { id: 'property', label: '特性' },
-      { id: 'clipboard', label: '剪贴板' },
-      { id: 'view', label: '视图' },
+      { id: 'draw', get label() { return t("cad.commands.draw") } },
+      { id: 'modify', get label() { return t("cad.commands.modify") } },
+      { id: 'property', get label() { return t("cad.commands.properties") } },
+      { id: 'clipboard', get label() { return t("cad.commands.clipboard") } },
+      { id: 'view', get label() { return t("cad.commands.view") } },
     ],
   },
   {
     id: 'manage',
-    label: '管理',
+    get label() { return t("cad.commands.manage") },
     order: 15,
     groups: [
-      { id: 'layer', label: '图层' },
-      { id: 'group', label: '编组' },
-      { id: 'block', label: '块' },
-      { id: 'xref', label: '外部参照' },
+      { id: 'layer', get label() { return t("cad.commands.layer") } },
+      { id: 'group', get label() { return t("cad.commands.group") } },
+      { id: 'block', get label() { return t("cad.commands.blocks") } },
+      { id: 'xref', get label() { return t("cad.commands.xref") } },
     ],
   },
   {
     id: 'layout',
-    label: '布局',
+    get label() { return t("cad.commands.layout") },
     order: 18,
     groups: [
-      { id: 'layout', label: '布局' },
-      { id: 'viewport', label: '视口' },
-      { id: 'space', label: '空间' },
+      { id: 'layout', get label() { return t("cad.commands.layout") } },
+      { id: 'viewport', get label() { return t("cad.commands.viewport") } },
+      { id: 'space', get label() { return t("cad.commands.space") } },
     ],
   },
   {
     id: 'annotate',
-    label: '注释',
+    get label() { return t("cad.commands.annotate") },
     order: 19,
     groups: [
-      { id: 'dim', label: '标注' },
-      { id: 'text', label: '文字' },
-      { id: 'leader', label: '引线' },
+      { id: 'dim', get label() { return t("cad.commands.dimension") } },
+      { id: 'text', get label() { return t("cad.commands.text") } },
+      { id: 'leader', get label() { return t("cad.commands.leader") } },
     ],
   },
   {
     id: 'file',
-    label: '文件',
+    get label() { return t("cad.commands.file") },
     order: 5,
     groups: [
-      { id: 'file', label: '文件' },
-      { id: 'io', label: '导入/导出' },
+      { id: 'file', get label() { return t("cad.commands.file") } },
+      { id: 'io', get label() { return t("cad.commands.import-export") } },
     ],
   },
 ]
@@ -103,14 +104,14 @@ export const hint = (message) => ({ changed: false, hint: message })
 
 /** 结果 → 状态栏文案。 */
 export function resultText(result) {
-  if (result.changed) return result.message ?? '已完成'
-  return result.reason ?? result.hint ?? '未执行'
+  if (result.changed) return result.message ?? t("cad.commands.completed")
+  return result.reason ?? result.hint ?? t("cad.commands.not-executed")
 }
 
 /** 删除选中图元（`cmd:delete` 与 Verb-Noun `tool:erase` 共用）。 */
 function deleteSelection(ctx) {
   const count = ctx.editor.deleteSelected()
-  return count > 0 ? ok(`已删除 ${count} 个图元`) : noChange('没有选中图元')
+  return count > 0 ? ok(t("cad.commands.p0-entities-deleted", { p0: String(count) })) : noChange(t("cad.commands.no-entity-selected"))
 }
 
 /**
@@ -126,15 +127,15 @@ function explodeSelection(ctx) {
   for (const entity of targets) total += ctx.editor.explode(entity.id)
   const blockResult = ctx.api?.explodeBlockSelection?.()
   if (blockResult?.ok === true) {
-    return ok(`${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`)
+    return ok(`${total > 0 ? t("cad.commands.the-p0-segment-has-been-exploded", { p0: String(total) }) : ''}${blockResult.message}`)
   }
-  if (total > 0) return ok(`已炸开 ${total} 段`)
-  return noChange(blockResult?.message ?? '请先选中多段线或块插入')
+  if (total > 0) return ok(t("cad.commands.exploded-segment-p0", { p0: String(total) }))
+  return noChange(blockResult?.message ?? t("cad.commands.select-a-polyline-or-block-insert-first"))
 }
 
 /** 按当前参数阵列选中图元（旧 `cmd:array` 与 `tool:array` 回退共用）。 */
 function arraySelectionByParams(ctx) {
-  if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
+  if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-objects-to-array-first"))
   const ids = ctx.editor.arraySelected(
     ctx.params.arrayRows,
     ctx.params.arrayCols,
@@ -142,8 +143,8 @@ function arraySelectionByParams(ctx) {
     ctx.params.arrayStepY,
   )
   return ids.length > 0
-    ? ok(`已阵列 ${ctx.params.arrayRows}×${ctx.params.arrayCols}，生成 ${ids.length} 个副本`)
-    : noChange('阵列参数没有产生副本（行列都是 1）')
+    ? ok(t("cad.commands.arrayed-p0-p1-generating-p2-copies", { p0: String(ctx.params.arrayRows), p1: String(ctx.params.arrayCols), p2: String(ids.length) }))
+    : noChange(t("cad.commands.array-parameters-are-not-copied-the-rows-and-col"))
 }
 
 /** 命中测试的屏幕容差（8 像素换算到世界坐标）。 */
@@ -173,21 +174,21 @@ const sceneKey = (ctx) =>
 
 export const COMMANDS = {
   // ── 绘制（会话型：点序在 tools.js） ─────────────────────────
-  'tool:point': { label: '点', hint: '指定点位置', icon: 'point', tab: 'home', group: 'draw', kind: 'session' },
-  'tool:line': { label: '线段', hint: '指定起点与终点', icon: 'line', tab: 'home', group: 'draw', kind: 'session' },
-  'tool:circle': { label: '圆', hint: '指定圆心与半径', icon: 'circle', tab: 'home', group: 'draw', kind: 'session' },
-  'tool:arc': { label: '圆弧', hint: '起点 → 弧上一点 → 终点', icon: 'arc', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:point': { get label() { return t("cad.commands.point") }, get hint() { return t("cad.commands.specify-point") }, icon: 'point', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:line': { get label() { return t("cad.commands.line") }, get hint() { return t("cad.commands.specify-start-and-end-points") }, icon: 'line', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:circle': { get label() { return t("cad.commands.circle") }, get hint() { return t("cad.commands.specify-center-and-radius") }, icon: 'circle', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:arc': { get label() { return t("cad.commands.arc") }, get hint() { return t("cad.commands.starting-point-point-on-arc-end-point") }, icon: 'arc', tab: 'home', group: 'draw', kind: 'session' },
   'tool:rectangle': {
-    label: '矩形',
-    hint: '指定对角两点',
+    get label() { return t("cad.commands.rectangle") },
+    get hint() { return t("cad.commands.specify-opposite-corners") },
     icon: 'rectangle',
     tab: 'home',
     group: 'draw',
     kind: 'session',
   },
   'tool:polyline': {
-    label: '多段线',
-    hint: '连续点击，回车结束',
+    get label() { return t("cad.commands.polyline") },
+    get hint() { return t("cad.commands.click-continuously-and-press-enter-to-end") },
     icon: 'polyline',
     tab: 'home',
     group: 'draw',
@@ -195,10 +196,10 @@ export const COMMANDS = {
   },
 
   // ── 编辑 / 修改（AutoCAD 的「修改」组） ─────────────────────
-  'tool:select': { label: '选择', hint: '点击或框选图元', icon: 'select', tab: 'home', group: 'modify', kind: 'select' },
+  'tool:select': { get label() { return t("cad.commands.select") }, get hint() { return t("cad.commands.click-or-window-select-entities") }, icon: 'select', tab: 'home', group: 'modify', kind: 'select' },
   'tool:break': {
-    label: '打断',
-    hint: '两点打断：同一点只断不删',
+    get label() { return t("cad.commands.break") },
+    get hint() { return t("cad.commands.two-point-interruption-only-interrupt-the-same-p") },
     icon: 'break',
     tab: 'home',
     group: 'modify',
@@ -209,11 +210,11 @@ export const COMMANDS = {
       const tolerance = hitTolerance(ctx)
       const first = ctx.editor.hitTest(ax, ay, tolerance)
       const second = ctx.editor.hitTest(bx, by, tolerance)
-      if (first === null && second === null) return noChange('断点没有落在图元上')
+      if (first === null && second === null) return noChange(t("cad.commands.the-breakpoint-does-not-fall-on-the-entity"))
       if (first !== null && first === second) {
         const result = ctx.editor.breakBetween(first, ax, ay, bx, by)
         return result.changed
-          ? ok(result.pieces > 0 ? `已打断，保留 ${result.pieces} 段` : '已删除两点之间的整段')
+          ? ok(result.pieces > 0 ? t("cad.commands.interrupted-segment-p0-retained", { p0: String(result.pieces) }) : t("cad.commands.the-entire-segment-between-two-points-has-been-d"))
           : noChange(result.reason)
       }
       let pieces = 0
@@ -227,82 +228,82 @@ export const COMMANDS = {
         pieces += result.pieces
         reason = reason ?? result.reason ?? null
       }
-      return pieces > 0 ? ok(`已打断，保留 ${pieces} 段`) : noChange(reason ?? '此位置无法打断')
+      return pieces > 0 ? ok(t("cad.commands.interrupted-segment-p0-retained", { p0: String(pieces) })) : noChange(reason ?? t("cad.commands.cannot-break-here"))
     },
   },
   'tool:trim': {
-    label: '修剪',
-    hint: '点击要删掉的那一段',
+    get label() { return t("cad.commands.trim") },
+    get hint() { return t("cad.commands.click-on-the-paragraph-you-want-to-delete") },
     icon: 'trim',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('没点到图元')
+      if (id === null) return noChange(t("cad.commands.no-entity-clicked"))
       const result = ctx.editor.trim(id, world.x, world.y, boundaryEntities(ctx, id))
-      return result.changed ? ok(`已修剪，保留 ${result.pieces} 段`) : noChange(result.reason)
+      return result.changed ? ok(t("cad.commands.trimmed-retaining-segment-p0", { p0: String(result.pieces) })) : noChange(result.reason)
     },
   },
   'tool:extend': {
-    label: '延伸',
-    hint: '点靠近要延长的那一端',
+    get label() { return t("cad.commands.extend") },
+    get hint() { return t("cad.commands.click-close-to-the-end-to-be-extended") },
     icon: 'extend',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('没点到图元')
+      if (id === null) return noChange(t("cad.commands.no-entity-clicked"))
       const result = ctx.editor.extend(id, world.x, world.y, boundaryEntities(ctx, id))
-      return result.changed ? ok('已延伸到最近的边界') : noChange(result.reason)
+      return result.changed ? ok(t("cad.commands.extended-to-nearest-boundary")) : noChange(result.reason)
     },
   },
   'tool:fillet': {
-    label: '圆角',
-    hint: '依次点两条线（半径来自设置）',
+    get label() { return t("cad.commands.fillet") },
+    get hint() { return t("cad.commands.click-two-lines-in-turn-the-radius-comes-from-th") },
     icon: 'fillet',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('请点击一条线')
+      if (id === null) return noChange(t("cad.commands.click-a-line"))
       if (ctx.pending.id === null) {
         ctx.pending.id = id
-        return hint('已选第一条线，再点第二条')
+        return hint(t("cad.commands.the-first-line-is-selected-then-click-on-the-sec"))
       }
-      if (ctx.pending.id === id) return noChange('不能选同一条线')
+      if (ctx.pending.id === id) return noChange(t("cad.commands.cannot-select-the-same-line-twice"))
       const first = ctx.pending.id
       ctx.pending.id = null
       const result = ctx.editor.fillet(first, id, ctx.params.filletRadius)
-      return result.changed ? ok(`已圆角（R=${ctx.params.filletRadius}）`) : noChange(result.reason)
+      return result.changed ? ok(t("cad.commands.corners-rounded-r-p0", { p0: String(ctx.params.filletRadius) })) : noChange(result.reason)
     },
   },
   'tool:chamfer': {
-    label: '倒角',
-    hint: '依次点两条线（距离来自设置）',
+    get label() { return t("cad.commands.chamfer") },
+    get hint() { return t("cad.commands.click-two-lines-in-turn-the-distance-comes-from") },
     icon: 'chamfer',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('请点击一条线')
+      if (id === null) return noChange(t("cad.commands.click-a-line"))
       if (ctx.pending.id === null) {
         ctx.pending.id = id
-        return hint('已选第一条线，再点第二条')
+        return hint(t("cad.commands.the-first-line-is-selected-then-click-on-the-sec"))
       }
-      if (ctx.pending.id === id) return noChange('不能选同一条线')
+      if (ctx.pending.id === id) return noChange(t("cad.commands.cannot-select-the-same-line-twice"))
       const first = ctx.pending.id
       ctx.pending.id = null
       const result = ctx.editor.chamfer(first, id, ctx.params.chamferDistance)
-      return result.changed ? ok(`已倒角（${ctx.params.chamferDistance}）`) : noChange(result.reason)
+      return result.changed ? ok(t("cad.commands.beveled-p0", { p0: String(ctx.params.chamferDistance) })) : noChange(result.reason)
     },
   },
   'cmd:delete': {
-    label: '删除',
-    hint: '删除选中（Delete）',
+    get label() { return t("cad.commands.delete") },
+    get hint() { return t("cad.commands.delete-2") },
     icon: 'delete',
     tab: 'home',
     group: 'modify',
@@ -310,128 +311,128 @@ export const COMMANDS = {
     run: deleteSelection,
   },
   'cmd:explode': {
-    label: '炸开',
+    get label() { return t("cad.commands.explode") },
     icon: 'explode',
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
-    hint: '把选中多段线炸成线段 / 把块插入炸成普通图元',
+    get hint() { return t("cad.commands.explode-the-selected-polyline-into-lines-insert") },
     run: explodeSelection,
   },
   'cmd:undo': {
-    label: '撤销',
-    hint: '撤销（Ctrl+Z）',
+    get label() { return t("cad.commands.undo") },
+    get hint() { return t("cad.commands.undo-ctrl-z") },
     icon: 'undo',
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
     run(ctx) {
-      return ctx.editor.undo() ? ok('已撤销') : noChange('没有可撤销的操作')
+      return ctx.editor.undo() ? ok(t("cad.commands.undone")) : noChange(t("cad.commands.nothing-to-undo"))
     },
   },
   'cmd:redo': {
-    label: '重做',
-    hint: '重做（Ctrl+Shift+Z）',
+    get label() { return t("cad.commands.redo") },
+    get hint() { return t("cad.commands.redo-ctrl-shift-z") },
     icon: 'redo',
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
     run(ctx) {
-      return ctx.editor.redo() ? ok('已重做') : noChange('没有可重做的操作')
+      return ctx.editor.redo() ? ok(t("cad.commands.redone")) : noChange(t("cad.commands.nothing-to-redo"))
     },
   },
 
   // ── 变换（仍在「修改」组：AutoCAD 的移动/复制/旋转都在这里） ──
   'tool:move': {
-    label: '移动',
-    hint: '基点 → 目标点（先选中）',
+    get label() { return t("cad.commands.move") },
+    get hint() { return t("cad.commands.base-point-target-point-selected-first") },
     icon: 'move',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-an-object-first"))
       const [[ax, ay], [bx, by]] = points
       const moved = ctx.editor.moveSelected(bx - ax, by - ay)
-      return moved > 0 ? ok(`已移动 ${moved} 个图元`) : noChange('没有可移动的图元')
+      return moved > 0 ? ok(t("cad.commands.p0-entities-moved", { p0: String(moved) })) : noChange(t("cad.commands.no-movable-entities"))
     },
   },
   'tool:copy': {
-    label: '复制',
-    hint: '基点 → 目标点（先选中）',
+    get label() { return t("cad.commands.copy") },
+    get hint() { return t("cad.commands.base-point-target-point-selected-first") },
     icon: 'copy',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-an-object-first"))
       const [[ax, ay], [bx, by]] = points
       const ids = ctx.editor.copySelected(bx - ax, by - ay)
-      return ids.length > 0 ? ok(`已复制 ${ids.length} 个图元`) : noChange('没有可复制的图元')
+      return ids.length > 0 ? ok(t("cad.commands.p0-entities-copied", { p0: String(ids.length) })) : noChange(t("cad.commands.no-entities-to-copy"))
     },
   },
   'tool:mirror': {
-    label: '镜像',
-    hint: '点镜像轴的两点（先选中）',
+    get label() { return t("cad.commands.mirror") },
+    get hint() { return t("cad.commands.point-two-points-of-the-mirror-axis-select-first") },
     icon: 'mirror',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-an-object-first"))
       const [[ax, ay], [bx, by]] = points
       const ids = ctx.editor.mirrorSelected(ax, ay, bx, by)
-      return ids.length > 0 ? ok(`已镜像 ${ids.length} 个图元`) : noChange('镜像轴太短，无法镜像')
+      return ids.length > 0 ? ok(t("cad.commands.p0-entities-mirrored", { p0: String(ids.length) })) : noChange(t("cad.commands.mirror-axis-is-too-short-to-mirror"))
     },
   },
   'tool:rotate': {
-    label: '旋转',
-    hint: '点基点 → 点方向（先选中）',
+    get label() { return t("cad.commands.rotate") },
+    get hint() { return t("cad.commands.point-base-point-point-direction-selected-first") },
     icon: 'rotate',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-an-object-first"))
       const [[ax, ay], [bx, by]] = points
       const angle = Math.atan2(by - ay, bx - ax)
       const rotated = ctx.editor.rotateSelected(ax, ay, angle)
       return rotated > 0
-        ? ok(`已旋转 ${rotated} 个图元（${((angle * 180) / Math.PI).toFixed(1)}°）`)
-        : noChange('没有可旋转的图元')
+        ? ok(t("cad.commands.p0-entities-rotated-p1", { p0: String(rotated), p1: String(((angle * 180) / Math.PI).toFixed(1)) }))
+        : noChange(t("cad.commands.no-entities-to-rotate"))
     },
   },
   'tool:scale': {
-    label: '缩放',
-    hint: '点基点（比例来自设置）',
+    get label() { return t("cad.commands.scale") },
+    get hint() { return t("cad.commands.point-base-point-scale-comes-from-settings") },
     icon: 'scale',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 1,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-an-object-first"))
       const [[ax, ay]] = points
       const scaled = ctx.editor.scaleSelected(ax, ay, ctx.params.scaleFactor)
       return scaled > 0
-        ? ok(`已缩放 ${scaled} 个图元（×${ctx.params.scaleFactor}）`)
-        : noChange('没有可缩放的图元（比例需为正且不等于 1）')
+        ? ok(t("cad.commands.p0-entities-scaled-p1", { p0: String(scaled), p1: String(ctx.params.scaleFactor) }))
+        : noChange(t("cad.commands.no-scalable-entities-scale-must-be-positive-and"))
     },
   },
   'tool:arrayPolar': {
-    label: '环形阵列',
-    hint: '点圆心（数量与张角来自设置）',
+    get label() { return t("cad.commands.polar-array") },
+    get hint() { return t("cad.commands.point-the-center-of-the-circle-the-number-and-op") },
     icon: 'arrayPolar',
     tab: 'home',
     group: 'modify',
     kind: 'points',
     points: 1,
     run(ctx, points) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.select-objects-to-array-first"))
       const [[cx, cy]] = points
       const ids = ctx.editor.arrayPolarSelected(
         cx,
@@ -440,13 +441,13 @@ export const COMMANDS = {
         ctx.params.polarAngle,
       )
       return ids.length > 0
-        ? ok(`已环形阵列 ${ctx.params.polarCount} 个（${ctx.params.polarAngle}°）`)
-        : noChange('环形阵列参数没有产生副本（数量需 ≥ 2、张角非 0）')
+        ? ok(t("cad.commands.there-are-p0-circular-arrays-p1", { p0: String(ctx.params.polarCount), p1: String(ctx.params.polarAngle) }))
+        : noChange(t("cad.commands.there-is-no-copy-of-the-circular-array-parameter"))
     },
   },
   'cmd:array': {
-    label: '阵列',
-    hint: '按设置的行列与间距阵列（先选中）',
+    get label() { return t("cad.commands.array") },
+    get hint() { return t("cad.commands.array-according-to-the-set-rows-columns-and-spac") },
     icon: 'array',
     tab: 'home',
     group: 'modify',
@@ -455,8 +456,8 @@ export const COMMANDS = {
   },
   // 命令行 Verb-Noun 入口走引导会话；功能区/右键/Delete 仍用上面的 cmd:*。
   'tool:erase': {
-    label: '删除',
-    hint: '选择要删除的对象（Enter 确认，Esc 取消）',
+    get label() { return t("cad.commands.delete") },
+    get hint() { return t("cad.commands.select-objects-to-delete-enter-to-confirm-esc-to") },
     icon: 'delete',
     tab: 'home',
     group: 'modify',
@@ -465,8 +466,8 @@ export const COMMANDS = {
     run: deleteSelection,
   },
   'tool:explode': {
-    label: '炸开',
-    hint: '选择多段线/块插入并炸开（Enter 确认，Esc 取消）',
+    get label() { return t("cad.commands.explode") },
+    get hint() { return t("cad.commands.select-the-polyline-block-to-insert-and-explode") },
     icon: 'explode',
     tab: 'home',
     group: 'modify',
@@ -475,8 +476,8 @@ export const COMMANDS = {
     run: explodeSelection,
   },
   'tool:array': {
-    label: '阵列',
-    hint: '选择对象 → 选择矩形/环形 → 逐项输入参数',
+    get label() { return t("cad.commands.array") },
+    get hint() { return t("cad.commands.select-object-select-rectangle-ring-enter-parame") },
     icon: 'array',
     tab: 'home',
     group: 'modify',
@@ -485,52 +486,52 @@ export const COMMANDS = {
     run: arraySelectionByParams,
   },
   'tool:divide': {
-    label: '定数等分',
-    hint: '按设置段数放等分点',
+    get label() { return t("cad.commands.divide") },
+    get hint() { return t("cad.commands.place-equal-points-according-to-the-set-number-o") },
     icon: 'divide',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('请点击要等分的图元')
+      if (id === null) return noChange(t("cad.commands.please-click-on-the-entity-you-want-to-divide-eq"))
       const ids = ctx.editor.divideEntity(id, ctx.params.divideSegments)
-      return ids.length > 0 ? ok(`已放置 ${ids.length} 个等分点`) : noChange('这个位置没有可等分的长度')
+      return ids.length > 0 ? ok(t("cad.commands.p0-aliquots-have-been-placed", { p0: String(ids.length) })) : noChange(t("cad.commands.there-is-no-divisible-length-at-this-position"))
     },
   },
   'tool:measure': {
-    label: '定距等分',
-    hint: '按设置距离放等分点',
+    get label() { return t("cad.commands.measure") },
+    get hint() { return t("cad.commands.place-equal-points-at-set-distances") },
     icon: 'measure',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('请点击要等分的图元')
+      if (id === null) return noChange(t("cad.commands.please-click-on-the-entity-you-want-to-divide-eq"))
       const ids = ctx.editor.measureEntity(id, ctx.params.measureDistance)
-      return ids.length > 0 ? ok(`已放置 ${ids.length} 个定距点`) : noChange('这个位置没有可等分的长度')
+      return ids.length > 0 ? ok(t("cad.commands.p0-distance-points-placed", { p0: String(ids.length) })) : noChange(t("cad.commands.there-is-no-divisible-length-at-this-position"))
     },
   },
   'tool:offset': {
-    label: '偏移',
-    hint: '生成平行线或同心圆/弧（指定距离或 [T] 通过点）',
+    get label() { return t("cad.commands.offset") },
+    get hint() { return t("cad.commands.generate-parallel-lines-or-concentric-circles-ar") },
     icon: 'offset',
     tab: 'home',
     group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
-      if (id === null) return noChange('请点击要偏移的图元')
+      if (id === null) return noChange(t("cad.commands.please-click-on-the-entity-you-want-to-offset"))
       const created = ctx.editor.offsetEntity(id, ctx.offsetDistance ?? 200, world)
-      return created !== null ? ok(`已偏移（距离 ${ctx.offsetDistance ?? 200}）`) : noChange('该图元不支持此距离的偏移')
+      return created !== null ? ok(t("cad.commands.offset-distance-p0", { p0: String(ctx.offsetDistance ?? 200) })) : noChange(t("cad.commands.this-entity-does-not-support-offset-by-this-dist"))
     },
   },
 
   // ── 批量（走场景会话，失败回退无状态通道） ─────────────────
   'cmd:breakIntersections': {
-    label: '交点打断',
-    hint: '在全部交点处打断（先选中则只处理选中）',
+    get label() { return t("cad.commands.break-at-intersections") },
+    get hint() { return t("cad.commands.break-at-all-intersections-selected-first-only-t") },
     icon: 'intersectBreak',
     tab: 'home',
     group: 'modify',
@@ -540,16 +541,16 @@ export const COMMANDS = {
         ctx.editor.selection.size > 0
           ? ctx.editor.entities.filter((entity) => ctx.editor.selection.has(entity.id))
           : ctx.editor.visibleEntities()
-      if (scope.length < 2) return noChange('至少需要两个图元')
+      if (scope.length < 2) return noChange(t("cad.commands.at-least-two-entities-are-required"))
       const entities = scope.map(ctx.toGeometryEntity)
 
       const apply = (result) => {
-        if (result.intersections === 0) return noChange(`已扫描 ${scope.length} 个图元，没有交点`)
+        if (result.intersections === 0) return noChange(t("cad.commands.p0-entities-scanned-no-intersections", { p0: String(scope.length) }))
         const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-        const replaced = ctx.editor.applyReplacements(result.splits, '交点打断')
+        const replaced = ctx.editor.applyReplacements(result.splits, t("cad.commands.break-at-intersections"))
         return replaced === 0
-          ? noChange(`${result.intersections} 个交点，但没有图元可打断`)
-          : ok(`${result.intersections} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`)
+          ? noChange(t("cad.commands.p0-intersection-points-but-no-entities-to-interr", { p0: String(result.intersections) }))
+          : ok(t("cad.commands.p0-intersection-points-break-p1-entities-into-p2", { p0: String(result.intersections), p1: String(replaced), p2: String(pieces) }))
       }
 
       try {
@@ -569,14 +570,14 @@ export const COMMANDS = {
           const handleless = await ctx.postJson('/api/draft/break-at-intersections', { entities })
           return apply(handleless)
         } catch (failure) {
-          return noChange(`批量求交不可用：${failure.message}`)
+          return noChange(t("cad.commands.batch-request-is-not-available-p0", { p0: String(failure.message) }))
         }
       }
     },
   },
   'cmd:batchTrim': {
-    label: '批量修剪',
-    hint: '剪掉选中图元两端伸出边界的部分',
+    get label() { return t("cad.commands.batch-trim") },
+    get hint() { return t("cad.commands.cut-off-the-portion-of-the-selected-entity-that") },
     icon: 'batchTrim',
     tab: 'home',
     group: 'modify',
@@ -586,8 +587,8 @@ export const COMMANDS = {
     },
   },
   'cmd:batchExtend': {
-    label: '批量延伸',
-    hint: '把选中图元的两端延伸到最近的边界',
+    get label() { return t("cad.commands.batch-extend") },
+    get hint() { return t("cad.commands.extend-the-ends-of-the-selected-entity-to-the-ne") },
     icon: 'batchExtend',
     tab: 'home',
     group: 'modify',
@@ -599,8 +600,8 @@ export const COMMANDS = {
 
   // ── 图层 ───────────────────────────────────────────────────
   'cmd:layerManager': {
-    label: '图层管理器',
-    hint: '打开左栏图层面板（可见性/当前层/新建）',
+    get label() { return t("cad.commands.layer-manager") },
+    get hint() { return t("cad.commands.open-the-left-column-layers-panel-visibility-cur") },
     icon: 'layers',
     tab: 'manage',
     group: 'layer',
@@ -608,97 +609,97 @@ export const COMMANDS = {
     run(ctx) {
       const opened = ctx.ui?.openPanel?.('bio-plugin-cad.layers')
       return opened === false
-        ? noChange('当前宿主没有面板切换能力；图层在左栏「图层」面板')
-        : ok('已打开图层面板')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-the-ability-to-sw"))
+        : ok(t("cad.commands.layers-panel-opened"))
     },
   },
   'cmd:layerNew': {
-    label: '新建图层',
-    hint: '输入名称创建图层并设为当前层',
+    get label() { return t("cad.commands.new-layer") },
+    get hint() { return t("cad.commands.enter-a-name-to-create-a-layer-and-set-it-as-the") },
     icon: 'layerNew',
     tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     async run(ctx) {
-      if (typeof ctx.ui?.prompt !== 'function') return noChange('当前宿主没有输入对话框，无法新建图层')
-      const name = await ctx.ui.prompt({ title: '新建图层', label: '图层名' })
-      if (name === null) return noChange('已取消')
+      if (typeof ctx.ui?.prompt !== 'function') return noChange(t("cad.commands.the-current-host-does-not-have-an-input-dialog-b"))
+      const name = await ctx.ui.prompt({ title: t("cad.commands.new-layer"), get label() { return t("cad.commands.layer-name") } })
+      if (name === null) return noChange(t("cad.commands.cancelled"))
       const result = ctx.api?.createLayer?.(name)
-      if (result?.ok !== true) return noChange(result?.message ?? '新建图层失败')
-      ctx.flashStatus(result.message ?? `已新建图层「${name}」`)
-      return ok(result.message ?? `已新建图层「${name}」`)
+      if (result?.ok !== true) return noChange(result?.message ?? t("cad.commands.failed-to-create-layer"))
+      ctx.flashStatus(result.message ?? t("cad.commands.new-layer-p0-has-been-created", { p0: String(name) }))
+      return ok(result.message ?? t("cad.commands.new-layer-p0-has-been-created", { p0: String(name) }))
     },
   },
   'cmd:layerCurrent': {
-    label: '当前图层',
-    hint: '切换新图元所在的图层',
+    get label() { return t("cad.commands.current-layer") },
+    get hint() { return t("cad.commands.switch-the-layer-where-the-new-entity-is-located") },
     icon: 'layerCurrent',
     tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     async run(ctx) {
       if (typeof ctx.ui?.prompt !== 'function') {
-        return noChange('当前宿主没有输入对话框；可在左栏图层名上点击切换当前层')
+        return noChange(t("cad.commands.the-current-host-does-not-have-an-input-dialog-b-2"))
       }
-      const name = await ctx.ui.prompt({ title: '当前图层', label: '图层名' })
-      if (name === null) return noChange('已取消')
+      const name = await ctx.ui.prompt({ title: t("cad.commands.current-layer"), get label() { return t("cad.commands.layer-name") } })
+      if (name === null) return noChange(t("cad.commands.cancelled"))
       const result = ctx.api?.setCurrentLayer?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换当前图层失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-switch-current-layer"))
     },
   },
   'cmd:layerAssign': {
-    label: '更改图层',
-    hint: '把选中图元移到当前图层',
+    get label() { return t("cad.commands.change-layer") },
+    get hint() { return t("cad.commands.move-selected-entities-to-the-current-layer") },
     icon: 'layerAssign',
     tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     run(ctx) {
       const layer = ctx.api?.layers?.()?.currentLayer
-      if (typeof layer !== 'string' || layer === '') return noChange('没有当前图层')
+      if (typeof layer !== 'string' || layer === '') return noChange(t("cad.commands.no-current-layer"))
       const result = ctx.api?.setSelectedLayer?.(layer)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '更改图层失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-change-layer"))
     },
   },
   'cmd:layerVisibility': {
-    label: '显示/隐藏',
-    hint: '切换选中图元所在图层的可见性（未选中则全部显示）',
+    get label() { return t("cad.commands.show-hide") },
+    get hint() { return t("cad.commands.toggle-the-visibility-of-the-layer-where-the-sel") },
     icon: 'layerVisibility',
     tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.toggleSelectedLayers?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换图层可见性失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-switch-layer-visibility"))
     },
   },
 
   // ── 块（DXF BLOCK / INSERT；真实定义与插入） ───────────────
   'cmd:blockCreate': {
-    label: '创建块',
-    hint: '把选中图元定义成块，并用一个块插入替换选中集',
+    get label() { return t("cad.commands.create-block") },
+    get hint() { return t("cad.commands.define-the-selected-entities-into-blocks-and-ins") },
     icon: 'blockCreate',
     tab: 'manage',
     group: 'block',
     kind: 'immediate',
     async run(ctx) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中要定义成块的图元')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.please-select-the-entities-you-want-to-define-as"))
       let name = null
       if (typeof ctx.ui?.prompt === 'function') {
         name = await ctx.ui.prompt({
-          title: '创建块',
-          label: '块名',
-          value: `块${(ctx.api?.blocks?.() ?? []).length + 1}`,
+          title: t("cad.commands.create-block"),
+          get label() { return t("cad.commands.block-name") },
+          value: t("cad.commands.blockp0", { p0: String((ctx.api?.blocks?.() ?? []).length + 1) }),
         })
-        if (name === null) return noChange('已取消')
+        if (name === null) return noChange(t("cad.commands.cancelled"))
       }
       const result = ctx.api?.createBlock?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '创建块失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-create-block"))
     },
   },
   'cmd:blockInsert': {
-    label: '插入块',
-    hint: '先点插入点，再选块名（块定义来自本图）',
+    get label() { return t("cad.commands.insert-block") },
+    get hint() { return t("cad.commands.first-click-the-insertion-point-and-then-select") },
     icon: 'blockInsert',
     tab: 'manage',
     group: 'block',
@@ -706,16 +707,16 @@ export const COMMANDS = {
     run(ctx) {
       const available = ctx.api?.blocks?.() ?? []
       if (available.length === 0) {
-        return noChange('还没有块定义：先选中图元用「创建块」')
+        return noChange(t("cad.commands.there-is-no-block-definition-yet-first-select-th"))
       }
       ctx.startTool?.('blockInsert')
-      return ok('点击插入点…')
+      return ok(t("cad.commands.click-on-the-insertion-point"))
     },
   },
   // 点序命令：点一次插入点后，弹块名选择并落一个真实 INSERT。
   'tool:blockInsert': {
-    label: '插入块',
-    hint: '指定块插入点',
+    get label() { return t("cad.commands.insert-block") },
+    get hint() { return t("cad.commands.specify-block-insertion-point") },
     icon: 'blockInsert',
     tab: 'manage',
     group: 'block',
@@ -725,42 +726,42 @@ export const COMMANDS = {
     points: 1,
     async run(ctx, points) {
       const available = ctx.api?.blocks?.() ?? []
-      if (available.length === 0) return noChange('还没有块定义：先选中图元用「创建块」')
+      if (available.length === 0) return noChange(t("cad.commands.there-is-no-block-definition-yet-first-select-th"))
       const [x, y] = points?.[0] ?? []
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return noChange('没有有效的插入点')
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return noChange(t("cad.commands.no-valid-insertion-point"))
       let name = available[0].name
       if (typeof ctx.ui?.prompt === 'function') {
         const value = await ctx.ui.prompt({
-          title: '插入块',
-          label: '块名',
-          message: `已有：${available.map((block) => block.name).join('、')}`,
+          title: t("cad.commands.insert-block"),
+          get label() { return t("cad.commands.block-name") },
+          message: t("cad.commands.already-have-p0", { p0: String(available.map((block) => block.name).join(t('cad.list.separator'))) }),
           value: name,
         })
-        if (value === null) return noChange('已取消')
+        if (value === null) return noChange(t("cad.commands.cancelled"))
         name = value
       }
       const result = ctx.api?.insertBlock?.(name, x, y)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '插入块失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-insert-block"))
     },
   },
   'cmd:blockManager': {
-    label: '块管理器',
-    hint: '列出块定义与插入次数：插入/重命名/删除/重建/清理匿名块',
+    get label() { return t("cad.commands.block-manager") },
+    get hint() { return t("cad.commands.list-block-definitions-and-insertion-times-inser") },
     icon: 'blockManager',
     tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openBlockManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开块管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.block-manager-opened"))
     },
   },
   // 2D-B：大图按 top-level 打开后，块定义不在文档里。这里只负责打开
   // 块管理器的「未加载的块」区域；真正的加载按钮在对话框里（一次撤销）。
   'cmd:loadBlocks': {
-    label: '加载缺失块',
-    hint: '按需加载未展开的块定义（top-level / none 打开后可用）',
+    get label() { return t("cad.commands.load-missing-blocks") },
+    get hint() { return t("cad.commands.load-unexpanded-block-definitions-on-demand-avai") },
     icon: 'blockManager',
     tab: 'manage',
     group: 'block',
@@ -768,33 +769,33 @@ export const COMMANDS = {
     run(ctx) {
       const missing = ctx.api?.missingBlocks?.() ?? []
       if (missing.length === 0) {
-        return noChange('没有未加载的块：当前图纸的块定义都在文档里')
+        return noChange(t("cad.commands.no-unloaded-blocks-the-block-definitions-of-the"))
       }
       const opened = ctx.ui?.openBlockManager?.('missing')
-      if (opened === false) return noChange('当前宿主没有对话框能力')
-      const names = missing.slice(0, 5).map((row) => row.name).join('、')
+      if (opened === false) return noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+      const names = missing.slice(0, 5).map((row) => row.name).join(t('cad.list.separator'))
       return ok(
-        `有 ${missing.length} 个块未加载（${names}${missing.length > 5 ? '…' : ''}）：` +
-          '在块管理器里加载单个或全部',
+        t("cad.commands.there-are-p0-chunks-not-loaded-p1p2", { p0: String(missing.length), p1: String(names), p2: String(missing.length > 5 ? '…' : '') }) +
+          t("cad.commands.load-single-or-all-in-block-manager"),
       )
     },
   },
   'cmd:blockEdit': {
-    label: '编辑块',
-    hint: '隔离编辑选中插入的块定义；保存后全部插入联动更新',
+    get label() { return t("cad.commands.edit-block") },
+    get hint() { return t("cad.commands.isolate-edit-the-selected-inserted-block-definit") },
     icon: 'blockEdit',
     tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.editSelectedBlock?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '进入块编辑失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-enter-block-edit"))
     },
   },
   // 块编辑条上的两个动作；命令栏也可直接输入 `cmd:blockEditSave` / `cmd:blockEditCancel`。
   'cmd:blockEditSave': {
-    label: '保存块编辑',
-    hint: '把当前块定义保存，并联动刷新全部插入（一次撤销）',
+    get label() { return t("cad.commands.save-block-edit") },
+    get hint() { return t("cad.commands.save-the-current-block-definition-and-refresh-al") },
     icon: 'blockEditSave',
     tab: 'manage',
     group: 'block',
@@ -802,12 +803,12 @@ export const COMMANDS = {
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.saveBlockEdit?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '保存块编辑失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-save-block-edit"))
     },
   },
   'cmd:blockEditCancel': {
-    label: '取消块编辑',
-    hint: '放弃本次块编辑（文档不变）',
+    get label() { return t("cad.commands.cancel-block-edit") },
+    get hint() { return t("cad.commands.abandon-this-block-edit-the-document-remains-unc") },
     icon: 'blockEditCancel',
     tab: 'manage',
     group: 'block',
@@ -815,101 +816,101 @@ export const COMMANDS = {
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.cancelBlockEdit?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '取消块编辑失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.cancel-block-edit-failed"))
     },
   },
 
   // ── 编组（当前会话的选择集） ───────────────────────────────
   'cmd:groupCreate': {
-    label: '创建编组',
-    hint: '把选中图元设为一个编组',
+    get label() { return t("cad.commands.create-group") },
+    get hint() { return t("cad.commands.set-selected-entities-to-a-group") },
     icon: 'groupCreate',
     tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中要编组的图元')
+      if (ctx.editor.selection.size === 0) return noChange(t("cad.commands.please-select-the-entities-to-be-grouped-first"))
       let name = null
       if (typeof ctx.ui?.prompt === 'function') {
         name = await ctx.ui.prompt({
-          title: '创建编组',
-          label: '编组名',
-          value: `编组${(ctx.api?.groups?.() ?? []).length + 1}`,
+          title: t("cad.commands.create-group"),
+          get label() { return t("cad.commands.group-name") },
+          value: t("cad.commands.groupp0", { p0: String((ctx.api?.groups?.() ?? []).length + 1) }),
         })
-        if (name === null) return noChange('已取消')
+        if (name === null) return noChange(t("cad.commands.cancelled"))
       }
       const result = ctx.api?.createGroup?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '创建编组失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-create-group"))
     },
   },
   'cmd:groupSelect': {
-    label: '选择编组',
-    hint: '按名称选择整个编组',
+    get label() { return t("cad.commands.select-group") },
+    get hint() { return t("cad.commands.select-entire-group-by-name") },
     icon: 'groupSelect',
     tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
       const groups = ctx.api?.groups?.() ?? []
-      if (groups.length === 0) return noChange('还没有编组；先选中图元再创建编组')
+      if (groups.length === 0) return noChange(t("cad.commands.there-is-no-group-yet-select-the-entities-first"))
       let name = groups[0].name
       if (typeof ctx.ui?.prompt === 'function') {
         const value = await ctx.ui.prompt({
-          title: '选择编组',
-          label: '编组名',
-          message: `已有：${groups.map((group) => group.name).join('、')}`,
+          title: t("cad.commands.select-group"),
+          get label() { return t("cad.commands.group-name") },
+          message: t("cad.commands.already-have-p0", { p0: String(groups.map((group) => group.name).join(t('cad.list.separator'))) }),
           value: name,
         })
-        if (value === null) return noChange('已取消')
+        if (value === null) return noChange(t("cad.commands.cancelled"))
         name = value
       }
       const result = ctx.api?.selectGroup?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '选择编组失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-select-group"))
     },
   },
   'cmd:groupUngroup': {
-    label: '解除编组',
-    hint: '删除编组（图元不变）',
+    get label() { return t("cad.commands.ungroup") },
+    get hint() { return t("cad.commands.delete-the-group-the-entities-remain-unchanged") },
     icon: 'groupUngroup',
     tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
       const groups = ctx.api?.groups?.() ?? []
-      if (groups.length === 0) return noChange('还没有编组')
+      if (groups.length === 0) return noChange(t("cad.commands.not-grouped-yet"))
       let name = groups[0].name
       if (typeof ctx.ui?.prompt === 'function') {
         const value = await ctx.ui.prompt({
-          title: '解除编组',
-          label: '编组名',
-          message: `已有：${groups.map((group) => group.name).join('、')}`,
+          title: t("cad.commands.ungroup"),
+          get label() { return t("cad.commands.group-name") },
+          message: t("cad.commands.already-have-p0", { p0: String(groups.map((group) => group.name).join(t('cad.list.separator'))) }),
           value: name,
         })
-        if (value === null) return noChange('已取消')
+        if (value === null) return noChange(t("cad.commands.cancelled"))
         name = value
       }
       const result = ctx.api?.ungroup?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '解除编组失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-ungroup"))
     },
   },
   'cmd:groupManager': {
-    label: '编组管理器',
-    hint: '列出编组并选择/解除',
+    get label() { return t("cad.commands.group-manager") },
+    get hint() { return t("cad.commands.list-groups-and-select-dismiss") },
     icon: 'groupManager',
     tab: 'manage',
     group: 'group',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openGroupManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开编组管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.group-manager-opened"))
     },
   },
 
   // ── 特性 ───────────────────────────────────────────────────
   'cmd:properties': {
-    label: '特性面板',
-    hint: '打开右栏图元属性',
+    get label() { return t("cad.commands.properties-panel") },
+    get hint() { return t("cad.commands.open-entity-properties-in-the-right-panel") },
     icon: 'properties',
     tab: 'home',
     group: 'property',
@@ -917,69 +918,69 @@ export const COMMANDS = {
     run(ctx) {
       const opened = ctx.ui?.openPanel?.('bio-plugin-cad.properties')
       return opened === false
-        ? noChange('当前宿主没有面板切换能力；属性在右栏「图元属性」面板')
-        : ok('已打开特性面板')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-the-ability-to-sw-2"))
+        : ok(t("cad.commands.properties-panel-opened"))
     },
   },
   'cmd:matchProperties': {
-    label: '特性匹配',
-    hint: '把第一个选中图元的图层复制给其余选中',
+    get label() { return t("cad.commands.match-properties") },
+    get hint() { return t("cad.commands.copy-the-layer-of-the-first-selected-entity-to-t") },
     icon: 'matchProperties',
     tab: 'home',
     group: 'property',
     kind: 'immediate',
     run(ctx) {
       const selected = ctx.editor.selectedEntities()
-      if (selected.length < 2) return noChange('请至少选中两个图元（第一个是源）')
+      if (selected.length < 2) return noChange(t("cad.commands.please-select-at-least-two-entities-the-first-on"))
       const layer = selected[0]?.layer
-      if (typeof layer !== 'string') return noChange('源图元没有图层')
+      if (typeof layer !== 'string') return noChange(t("cad.commands.the-source-entity-has-no-layer"))
       const result = ctx.api?.setSelectedLayer?.(layer)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '特性匹配失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.match-properties-failed"))
     },
   },
 
   // ── 剪贴板（当前会话的内存剪贴板） ─────────────────────────
   'cmd:clipboardCopy': {
-    label: '复制',
-    hint: '复制选中图元（Ctrl+C）',
+    get label() { return t("cad.commands.copy") },
+    get hint() { return t("cad.commands.copy-selected-entities-ctrl-c") },
     icon: 'copy',
     tab: 'home',
     group: 'clipboard',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.clipboardCopy?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '没有可复制的图元')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.no-entities-to-copy"))
     },
   },
   'cmd:clipboardCut': {
-    label: '剪切',
-    hint: '剪切选中图元（Ctrl+X）',
+    get label() { return t("cad.commands.cut") },
+    get hint() { return t("cad.commands.cut-selected-entities-ctrl-x") },
     icon: 'clone',
     tab: 'home',
     group: 'clipboard',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.clipboardCut?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '没有可剪切的图元')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.no-entities-to-cut"))
     },
   },
   'cmd:clipboardPaste': {
-    label: '粘贴',
-    hint: '以偏移粘贴剪贴板内容（Ctrl+V）',
+    get label() { return t("cad.commands.paste") },
+    get hint() { return t("cad.commands.paste-clipboard-contents-with-offset-ctrl-v") },
     icon: 'paste',
     tab: 'home',
     group: 'clipboard',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.clipboardPaste?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '剪贴板为空')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.clipboard-is-empty"))
     },
   },
 
   // ── 视图 ───────────────────────────────────────────────────
   'cmd:grid': {
-    label: '栅格',
-    hint: 'F7：显示/隐藏栅格',
+    get label() { return t("cad.commands.grid") },
+    get hint() { return t("cad.commands.f7-show-hide-grid") },
     icon: 'grid',
     tab: 'home',
     group: 'view',
@@ -990,47 +991,47 @@ export const COMMANDS = {
     },
   },
   'cmd:fit': {
-    label: '适应窗口',
-    hint: '缩放到全图',
+    get label() { return t("cad.commands.zoom-extents") },
+    get hint() { return t("cad.commands.zoom-extents-2") },
     icon: 'fit',
     tab: 'home',
     group: 'view',
     kind: 'immediate',
     run(ctx) {
       ctx.fit()
-      return ok('已适应窗口')
+      return ok(t("cad.commands.zoomed-to-extents"))
     },
   },
 
   // ── 注释：标注 / 文字 / 引线 ───────────────────────────────
   'tool:dimLinear': {
-    label: '线性标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置',
+    get label() { return t("cad.commands.linear-dimension") },
+    get hint() { return t("cad.commands.origin-of-two-extension-lines-dimension-line-pos") },
     icon: 'dimLinear',
     tab: 'annotate',
     group: 'dim',
     kind: 'session',
   },
   'tool:dimAligned': {
-    label: '对齐标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置（平行于两点连线）',
+    get label() { return t("cad.commands.aligned-dimension") },
+    get hint() { return t("cad.commands.origin-of-two-extension-lines-dimension-line-pos-2") },
     icon: 'dimAligned',
     tab: 'annotate',
     group: 'dim',
     kind: 'session',
   },
   'tool:dimRadius': {
-    label: '半径标注',
-    hint: '点击圆或圆弧',
+    get label() { return t("cad.commands.radius-dimension") },
+    get hint() { return t("cad.commands.click-a-circle-or-arc") },
     icon: 'dimRadius',
     tab: 'annotate',
     group: 'dim',
     kind: 'pointer',
     run(ctx, world) {
       const entity = entityUnder(ctx, world)
-      if (entity === null) return noChange('没点到圆或圆弧')
+      if (entity === null) return noChange(t("cad.commands.no-circle-or-arc-clicked"))
       if (entity.kind !== 'circle' && entity.kind !== 'arc') {
-        return noChange('半径标注只支持圆/圆弧；请点击圆或圆弧')
+        return noChange(t("cad.commands.radius-annotation-only-supports-circles-arcs-ple"))
       }
       const [cx, cy, radius] = entity.points
       const styles = ctx.api?.currentStyles?.() ?? {}
@@ -1042,22 +1043,22 @@ export const COMMANDS = {
         textStyle: styles.textStyle,
         textHeight: styles.textHeight,
       })
-      const ids = ctx.editor.addEntities(entities, '半径标注')
-      return ids.length > 0 ? ok(`已标注半径 R${Math.round(radius)}`) : noChange('无法生成半径标注')
+      const ids = ctx.editor.addEntities(entities, t("cad.commands.radius-dimension"))
+      return ids.length > 0 ? ok(t("cad.commands.labeled-radius-rp0", { p0: String(Math.round(radius)) })) : noChange(t("cad.commands.unable-to-generate-radius-dimension"))
     },
   },
   'tool:dimDiameter': {
-    label: '直径标注',
-    hint: '点击圆或圆弧',
+    get label() { return t("cad.commands.diameter-dimension") },
+    get hint() { return t("cad.commands.click-a-circle-or-arc") },
     icon: 'dimDiameter',
     tab: 'annotate',
     group: 'dim',
     kind: 'pointer',
     run(ctx, world) {
       const entity = entityUnder(ctx, world)
-      if (entity === null) return noChange('没点到圆或圆弧')
+      if (entity === null) return noChange(t("cad.commands.no-circle-or-arc-clicked"))
       if (entity.kind !== 'circle' && entity.kind !== 'arc') {
-        return noChange('直径标注只支持圆/圆弧；请点击圆或圆弧')
+        return noChange(t("cad.commands.diameter-marking-only-supports-circles-arcs-plea"))
       }
       const [cx, cy, radius] = entity.points
       const styles = ctx.api?.currentStyles?.() ?? {}
@@ -1069,81 +1070,81 @@ export const COMMANDS = {
         textStyle: styles.textStyle,
         textHeight: styles.textHeight,
       })
-      const ids = ctx.editor.addEntities(entities, '直径标注')
-      return ids.length > 0 ? ok(`已标注直径 Ø${Math.round(radius * 2)}`) : noChange('无法生成直径标注')
+      const ids = ctx.editor.addEntities(entities, t("cad.commands.diameter-dimension"))
+      return ids.length > 0 ? ok(t("cad.commands.marked-diameter-p0", { p0: String(Math.round(radius * 2)) })) : noChange(t("cad.commands.unable-to-generate-diameter-dimension"))
     },
   },
   'tool:dimAngular': {
-    label: '角度标注',
-    hint: '顶点 → 两条边的方向点',
+    get label() { return t("cad.commands.angular-dimension") },
+    get hint() { return t("cad.commands.vertex-direction-point-of-two-sides") },
     icon: 'dimAngular',
     tab: 'annotate',
     group: 'dim',
     kind: 'session',
   },
   'cmd:dimStyleManager': {
-    label: '标注样式',
-    hint: '打开标注样式管理器（新建/重命名/删除/参数/设为当前）',
+    get label() { return t("cad.commands.dimension-style") },
+    get hint() { return t("cad.commands.open-the-dimension-style-manager-new-rename-dele") },
     icon: 'dimStyle',
     tab: 'annotate',
     group: 'dim',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openDimStyleManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开标注样式管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.dimension-style-manager-is-open"))
     },
   },
   'cmd:dimStyleCurrent': {
-    label: '当前标注样式',
-    hint: '下拉选择当前标注样式（选中即生效，不弹阻塞对话框）',
+    get label() { return t("cad.commands.current-dimension-style") },
+    get hint() { return t("cad.commands.pull-down-to-select-the-current-annotation-style") },
     icon: 'dimStyleCurrent',
     tab: 'annotate',
     group: 'dim',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openDimStyleCurrent?.() === false
-        ? noChange('当前宿主没有弹出层能力')
-        : ok('已打开当前标注样式下拉')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-the-ability-to-po"))
+        : ok(t("cad.commands.the-current-dimension-style-drop-down-is-opened"))
     },
   },
   'cmd:textStyleManager': {
-    label: '文字样式',
-    hint: '打开文字样式管理器（字体/高度/宽高比/倾斜）',
+    get label() { return t("cad.commands.text-style") },
+    get hint() { return t("cad.commands.open-the-text-style-manager-font-height-aspect-r") },
     icon: 'textStyle',
     tab: 'annotate',
     group: 'text',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openTextStyleManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开文字样式管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.text-style-manager-opened"))
     },
   },
   'cmd:textStyleCurrent': {
-    label: '当前文字样式',
-    hint: '下拉选择当前文字样式（新文字使用它）',
+    get label() { return t("cad.commands.current-text-style") },
+    get hint() { return t("cad.commands.pull-down-to-select-the-current-text-style-new-t") },
     icon: 'textStyleCurrent',
     tab: 'annotate',
     group: 'text',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openTextStyleCurrent?.() === false
-        ? noChange('当前宿主没有弹出层能力')
-        : ok('已打开当前文字样式下拉')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-the-ability-to-po"))
+        : ok(t("cad.commands.the-current-text-style-drop-down-is-opened"))
     },
   },
   'tool:text': {
-    label: '单行文字',
-    hint: '点插入点 → 输入文字 → 回车',
+    get label() { return t("cad.commands.single-line-text") },
+    get hint() { return t("cad.commands.click-the-insertion-point-enter-text-press-enter") },
     icon: 'text',
     tab: 'annotate',
     group: 'text',
     kind: 'session',
   },
   'tool:leader': {
-    label: '引线标注',
-    hint: '起点 → 转折点 → 文字位置 → 输入文字',
+    get label() { return t("cad.commands.leader-2") },
+    get hint() { return t("cad.commands.starting-point-turning-point-text-position-input") },
     icon: 'leader',
     tab: 'annotate',
     group: 'leader',
@@ -1152,8 +1153,8 @@ export const COMMANDS = {
 
   // ── 布局 / 视口 / 空间 ─────────────────────────────────────
   'cmd:layoutNew': {
-    label: '新建布局',
-    hint: '创建布局页并切换过去',
+    get label() { return t("cad.commands.new-layout") },
+    get hint() { return t("cad.commands.create-a-layout-page-and-switch-to-it") },
     icon: 'layoutNew',
     tab: 'layout',
     group: 'layout',
@@ -1161,100 +1162,100 @@ export const COMMANDS = {
     async run(ctx) {
       let name = null
       if (typeof ctx.ui?.prompt === 'function') {
-        name = await ctx.ui.prompt({ title: '新建布局', label: '布局名' })
-        if (name === null) return noChange('已取消')
+        name = await ctx.ui.prompt({ title: t("cad.commands.new-layout"), get label() { return t("cad.commands.layout-name") } })
+        if (name === null) return noChange(t("cad.commands.cancelled"))
       }
       const result = ctx.api?.createLayout?.(name)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '新建布局失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.new-layout-failed"))
     },
   },
   'cmd:layoutRename': {
-    label: '重命名布局',
-    hint: '重命名当前布局',
+    get label() { return t("cad.commands.rename-layout") },
+    get hint() { return t("cad.commands.rename-current-layout") },
     icon: 'layoutRename',
     tab: 'layout',
     group: 'layout',
     kind: 'immediate',
     async run(ctx) {
       const state = ctx.api?.layoutState?.()
-      if (state?.layout === null || state?.layout === undefined) return noChange('当前不在布局空间')
-      if (typeof ctx.ui?.prompt !== 'function') return noChange('当前宿主没有输入对话框')
+      if (state?.layout === null || state?.layout === undefined) return noChange(t("cad.commands.not-in-layout-space"))
+      if (typeof ctx.ui?.prompt !== 'function') return noChange(t("cad.commands.there-is-no-input-dialog-box-in-the-current-host"))
       const value = await ctx.ui.prompt({
-        title: '重命名布局',
-        label: '布局名',
+        title: t("cad.commands.rename-layout"),
+        get label() { return t("cad.commands.layout-name") },
         value: state.layout.name,
       })
-      if (value === null) return noChange('已取消')
+      if (value === null) return noChange(t("cad.commands.cancelled"))
       const result = ctx.api?.renameLayout?.(state.layout.id, value)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '重命名失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.rename-failed"))
     },
   },
   'cmd:layoutDelete': {
-    label: '删除布局',
-    hint: '删除当前布局（不可撤销）',
+    get label() { return t("cad.commands.delete-layout") },
+    get hint() { return t("cad.commands.delete-the-current-layout-irreversible") },
     icon: 'layoutDelete',
     tab: 'layout',
     group: 'layout',
     kind: 'immediate',
     run(ctx) {
       const state = ctx.api?.layoutState?.()
-      if (state?.layout === null || state?.layout === undefined) return noChange('当前不在布局空间')
+      if (state?.layout === null || state?.layout === undefined) return noChange(t("cad.commands.not-in-layout-space"))
       const result = ctx.api?.deleteLayout?.(state.layout.id)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '删除布局失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-delete-layout"))
     },
   },
   'cmd:layoutManager': {
-    label: '布局管理器',
-    hint: '布局与视口的增删查改',
+    get label() { return t("cad.commands.layout-manager") },
+    get hint() { return t("cad.commands.addition-deletion-review-and-modification-of-lay") },
     icon: 'layoutManager',
     tab: 'layout',
     group: 'layout',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openLayoutManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开布局管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.layout-manager-opened"))
     },
   },
   'cmd:layoutExport': {
-    label: '导出布局',
-    hint: '把布局与视口真实写入 DXF 并下载',
+    get label() { return t("cad.commands.export-layout") },
+    get hint() { return t("cad.commands.write-the-layout-and-viewport-into-dxf-and-downl") },
     icon: 'export',
     tab: 'layout',
     group: 'layout',
     kind: 'immediate',
     async run(ctx) {
       const result = await ctx.api?.exportLayout?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '导出布局失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-export-layout"))
     },
   },
   'cmd:viewportNew': {
-    label: '新建视口',
-    hint: '在当前布局新建一个视口',
+    get label() { return t("cad.commands.new-viewport") },
+    get hint() { return t("cad.commands.create-a-new-viewport-in-the-current-layout") },
     icon: 'viewportNew',
     tab: 'layout',
     group: 'viewport',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.createViewport?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '新建视口失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-create-new-viewport"))
     },
   },
   'cmd:viewportDelete': {
-    label: '删除视口',
-    hint: '删除选中的视口',
+    get label() { return t("cad.commands.delete-viewport") },
+    get hint() { return t("cad.commands.delete-selected-viewports") },
     icon: 'viewportDelete',
     tab: 'layout',
     group: 'viewport',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.deleteViewport?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '删除视口失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-delete-viewport"))
     },
   },
   'cmd:viewportScale': {
-    label: '视口比例',
-    hint: '设置选中视口的比例（1:100 或 0.01）',
+    get label() { return t("cad.commands.viewport-scale") },
+    get hint() { return t("cad.commands.set-the-scale-of-the-selected-viewport-1-100-or") },
     icon: 'viewportScale',
     tab: 'layout',
     group: 'viewport',
@@ -1262,63 +1263,63 @@ export const COMMANDS = {
     run(ctx) {
       const result = ctx.ui?.promptViewportScale?.()
       return result === false
-        ? noChange('当前宿主没有输入对话框')
-        : ok('已打开视口比例设置')
+        ? noChange(t("cad.commands.there-is-no-input-dialog-box-in-the-current-host"))
+        : ok(t("cad.commands.viewport-scale-setting-turned-on"))
     },
   },
   'cmd:viewportFit': {
-    label: '视口适应',
-    hint: '按模型范围重新计算选中视口的比例与中心',
+    get label() { return t("cad.commands.zoom-viewport") },
+    get hint() { return t("cad.commands.recalculate-the-scale-and-center-of-the-selected") },
     icon: 'viewportFit',
     tab: 'layout',
     group: 'viewport',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.fitViewport?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '视口适应失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-zoom-viewport"))
     },
   },
   'cmd:spaceModel': {
-    label: '模型空间',
-    hint: '切换到模型空间编辑几何',
+    get label() { return t("cad.commands.model-space") },
+    get hint() { return t("cad.commands.switch-to-model-space-to-edit-geometry") },
     icon: 'spaceModel',
     tab: 'layout',
     group: 'space',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.setSpace?.('model')
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-switch-space"))
     },
   },
   'cmd:spaceLayout': {
-    label: '布局空间',
-    hint: '切换到当前布局页（只读模型几何）',
+    get label() { return t("cad.commands.layout-space") },
+    get hint() { return t("cad.commands.switch-to-the-current-layout-page-read-only-mode") },
     icon: 'spaceLayout',
     tab: 'layout',
     group: 'space',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.toggleSpace?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-switch-space"))
     },
   },
   'cmd:spaceToggle': {
-    label: '空间切换',
-    hint: '在模型空间与布局空间之间切换',
+    get label() { return t("cad.commands.switch-space") },
+    get hint() { return t("cad.commands.switch-between-model-space-and-layout-space") },
     icon: 'spaceToggle',
     tab: 'layout',
     group: 'space',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.toggleSpace?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-switch-space"))
     },
   },
 
   // ── 文件 / 外部参照 ────────────────────────────────────────
   'cmd:fileOpen': {
-    label: '打开',
-    hint: '从图纸目录打开 DXF/DWG（替换当前图纸；DWG 只读）',
+    get label() { return t("cad.commands.open") },
+    get hint() { return t("cad.commands.open-dxf-dwg-from-drawing-catalog-replaces-curre") },
     icon: 'open',
     tab: 'file',
     group: 'file',
@@ -1326,13 +1327,13 @@ export const COMMANDS = {
     size: 'small',
     run(ctx) {
       return ctx.ui?.openFileOpen?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开「打开图纸」窗口')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.the-open-drawing-window-is-open"))
     },
   },
   'cmd:fileSave': {
-    label: '保存',
-    hint: '保存到当前文件（Ctrl+S）',
+    get label() { return t("cad.commands.save") },
+    get hint() { return t("cad.commands.save-to-current-file-ctrl-s") },
     icon: 'save',
     tab: 'file',
     group: 'file',
@@ -1340,12 +1341,12 @@ export const COMMANDS = {
     size: 'small',
     async run(ctx) {
       const result = await ctx.api?.saveFile?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '保存失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.save-failed"))
     },
   },
   'cmd:fileSaveAs': {
-    label: '另存为',
-    hint: '保存为新文件并返回真实路径',
+    get label() { return t("cad.commands.save-as") },
+    get hint() { return t("cad.commands.save-as-new-file-and-return-real-path") },
     icon: 'saveAs',
     tab: 'file',
     group: 'file',
@@ -1353,13 +1354,13 @@ export const COMMANDS = {
     size: 'small',
     run(ctx) {
       return ctx.ui?.openSaveAs?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开「另存为」窗口')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.save-as-window-opened"))
     },
   },
   'cmd:export': {
-    label: '导出 DXF',
-    hint: '下载当前图纸为 DXF 文件',
+    get label() { return t("cad.commands.export-dxf") },
+    get hint() { return t("cad.commands.download-the-current-drawing-as-a-dxf-file") },
     icon: 'export',
     tab: 'file',
     group: 'io',
@@ -1370,60 +1371,60 @@ export const COMMANDS = {
     },
   },
   'cmd:xrefAttach': {
-    label: '附着参照',
-    hint: '把一张 DXF/DWG 作为外部参照读入（DWG 只读）',
+    get label() { return t("cad.commands.attach-xref") },
+    get hint() { return t("cad.commands.read-a-dxf-dwg-as-an-external-reference-dwg-read") },
     icon: 'xrefAttach',
     tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openXrefAttach?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开「附着外部参照」窗口')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.the-attach-external-reference-window-is-open"))
     },
   },
   'cmd:xrefManage': {
-    label: '参照管理',
-    hint: '重载/卸载/绑定/移除外部参照',
+    get label() { return t("cad.commands.xref-manager") },
+    get hint() { return t("cad.commands.reload-unload-bind-remove-external-references") },
     icon: 'xrefManage',
     tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
       return ctx.ui?.openXrefManager?.() === false
-        ? noChange('当前宿主没有对话框能力')
-        : ok('已打开外部参照管理器')
+        ? noChange(t("cad.commands.the-current-host-does-not-have-dialog-capabiliti"))
+        : ok(t("cad.commands.xref-manager-opened"))
     },
   },
   'cmd:xrefReload': {
-    label: '重载参照',
-    hint: '重新读取全部外部参照文件',
+    get label() { return t("cad.commands.reload-xref") },
+    get hint() { return t("cad.commands.reread-all-external-reference-files") },
     icon: 'xrefReload',
     tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     async run(ctx) {
       const result = await ctx.api?.reloadAllXrefs?.()
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '重载参照失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-reload-xref"))
     },
   },
   'cmd:xrefUnload': {
-    label: '卸载参照',
-    hint: '隐藏全部外部参照（不删文件）',
+    get label() { return t("cad.commands.unload-xref") },
+    get hint() { return t("cad.commands.hide-all-external-references-do-not-delete-files") },
     icon: 'xrefUnload',
     tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
       const result = ctx.api?.setAllXrefsVisible?.(false)
-      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '卸载参照失败')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? t("cad.commands.failed-to-unload-xref"))
     },
   },
 
   // ── 捕捉 / 正交（状态栏开关；保留注册表供右键菜单、命令栏、AI 工具） ──
   'cmd:osnap': {
-    label: '对象捕捉',
-    hint: 'F3：打开/关闭全部捕捉',
+    get label() { return t("cad.commands.object-snap") },
+    get hint() { return t("cad.commands.f3-turn-on-off-all-capture") },
     icon: 'osnap',
     tab: 'home',
     group: 'snap',
@@ -1435,8 +1436,8 @@ export const COMMANDS = {
     },
   },
   'snap:endpoint': {
-    label: '端点',
-    hint: '捕捉线段端点、顶点',
+    get label() { return t("cad.commands.endpoint") },
+    get hint() { return t("cad.commands.capture-line-endpoints-and-vertices") },
     icon: 'snapEndpoint',
     tab: 'home',
     group: 'snap',
@@ -1448,8 +1449,8 @@ export const COMMANDS = {
     },
   },
   'snap:midpoint': {
-    label: '中点',
-    hint: '捕捉线段与多段线中点',
+    get label() { return t("cad.commands.midpoint") },
+    get hint() { return t("cad.commands.snap-to-line-and-polyline-midpoints") },
     icon: 'snapMidpoint',
     tab: 'home',
     group: 'snap',
@@ -1461,8 +1462,8 @@ export const COMMANDS = {
     },
   },
   'snap:intersection': {
-    label: '交点',
-    hint: '捕捉两图元的交点',
+    get label() { return t("cad.commands.intersection") },
+    get hint() { return t("cad.commands.snap-to-the-intersection-of-two-entities") },
     icon: 'snapIntersection',
     tab: 'home',
     group: 'snap',
@@ -1474,8 +1475,8 @@ export const COMMANDS = {
     },
   },
   'snap:center': {
-    label: '圆心',
-    hint: '捕捉圆/弧的圆心',
+    get label() { return t("cad.commands.center") },
+    get hint() { return t("cad.commands.snap-to-the-center-of-a-circle-arc") },
     icon: 'snapCenter',
     tab: 'home',
     group: 'snap',
@@ -1487,8 +1488,8 @@ export const COMMANDS = {
     },
   },
   'snap:quadrant': {
-    label: '象限点',
-    hint: '捕捉圆/弧的 0/90/180/270°',
+    get label() { return t("cad.commands.quadrant") },
+    get hint() { return t("cad.commands.capture-0-90-180-270-of-circle-arc") },
     icon: 'snapQuadrant',
     tab: 'home',
     group: 'snap',
@@ -1500,8 +1501,8 @@ export const COMMANDS = {
     },
   },
   'snap:perpendicular': {
-    label: '垂足',
-    hint: '从上一个点作垂线（需先有一个点）',
+    get label() { return t("cad.commands.perpendicular") },
+    get hint() { return t("cad.commands.draw-a-perpendicular-line-from-the-previous-poin") },
     icon: 'snapPerpendicular',
     tab: 'home',
     group: 'snap',
@@ -1513,8 +1514,8 @@ export const COMMANDS = {
     },
   },
   'snap:tangent': {
-    label: '切点',
-    hint: '从上一个点作切线（圆外一点）',
+    get label() { return t("cad.commands.tangent") },
+    get hint() { return t("cad.commands.draw-a-tangent-line-from-the-previous-point-a-po") },
     icon: 'snapTangent',
     tab: 'home',
     group: 'snap',
@@ -1526,8 +1527,8 @@ export const COMMANDS = {
     },
   },
   'snap:nearest': {
-    label: '最近点',
-    hint: '捕捉图元上离光标最近的点（默认关）',
+    get label() { return t("cad.commands.nearest") },
+    get hint() { return t("cad.commands.capture-the-point-on-the-entity-closest-to-the-c") },
     icon: 'snapNearest',
     tab: 'home',
     group: 'snap',
@@ -1539,8 +1540,8 @@ export const COMMANDS = {
     },
   },
   'cmd:ortho': {
-    label: '正交',
-    hint: 'F8：从上一个点起只走水平/垂直',
+    get label() { return t("cad.commands.ortho") },
+    get hint() { return t("cad.commands.f8-only-move-horizontally-vertically-from-the-pr") },
     icon: 'ortho',
     tab: 'home',
     group: 'snap',
@@ -1562,27 +1563,27 @@ function entityUnder(ctx, world) {
 
 /** 标注图层：优先用「标注」层，没有就退回当前层（不偷偷新建层）。 */
 function annotationLayerOf(ctx) {
-  return ctx.api?.layers?.()?.layers?.some((layer) => layer.name === '标注')
-    ? '标注'
+  return ctx.api?.layers?.()?.layers?.some((layer) => layer.name === ANNOTATION_LAYER)
+    ? ANNOTATION_LAYER
     : ctx.editor.inkLayer
 }
 
 /** 批量修剪 / 延伸：目标与边界都由选中决定。 */
 async function batchEdit(ctx, kind) {
-  const label = kind === 'trim' ? '批量修剪' : '批量延伸'
+  const label = kind === 'trim' ? t("cad.commands.batch-trim") : t("cad.commands.batch-extend")
   const scope = batchScope(ctx)
   if (scope === null) {
-    return noChange(`请先选中要${kind === 'trim' ? '修剪' : '延伸'}的图元（其余可见图元作为边界）`)
+    return noChange(t("cad.commands.please-select-the-entity-you-want-to-p0-first-th", { p0: String(kind === 'trim' ? t("cad.commands.trim") : t("cad.commands.extend")) }))
   }
-  if (scope.boundaries.length === 0) return noChange('选中之外没有可作边界的图元')
+  if (scope.boundaries.length === 0) return noChange(t("cad.commands.there-are-no-entities-outside-the-selection-that"))
 
   const apply = (result) => {
     const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
     const replaced = ctx.editor.applyReplacements(result.splits, label)
     if (replaced === 0) {
-      return noChange(`${label}没有可处理的图元（跳过 ${result.skipped} 个：交点不足 / 无边界 / 闭合）`)
+      return noChange(t("cad.commands.p0-has-no-entities-to-process-p1-skipped-insuffi", { p0: String(label), p1: String(result.skipped) }))
     }
-    return kind === 'trim' ? ok(`${label} ${replaced} 个图元，保留 ${pieces} 段`) : ok(`${label} ${replaced} 个图元`)
+    return kind === 'trim' ? ok(t("cad.commands.p0-p1-entities-retain-p2-segments", { p0: String(label), p1: String(replaced), p2: String(pieces) })) : ok(t("cad.commands.p0-p1-entities", { p0: String(label), p1: String(replaced) }))
   }
 
   try {
@@ -1612,7 +1613,7 @@ async function batchEdit(ctx, kind) {
       })
       return apply(result)
     } catch (failure) {
-      return noChange(`${label}不可用：${failure.message}`)
+      return noChange(t("cad.commands.p0-is-not-available-p1", { p0: String(label), p1: String(failure.message) }))
     }
   }
 }

@@ -40,6 +40,7 @@
  * 工作区包：provider 契约由宿主在运行时给。
  */
 
+import { t } from './i18n.js'
 import * as THREE from 'three'
 
 import {
@@ -124,7 +125,7 @@ function polygonSignature(polygon) {
 export function createSiteSceneProvider(options) {
   const state = options?.state
   if (state === null || typeof state !== 'object' || typeof state.get !== 'function') {
-    throw new TypeError('createSiteSceneProvider 需要 site-state 实例。')
+    throw new TypeError(t('site.createsitesceneprovider-needs-a-site-state'))
   }
   const id = options.id ?? SITE_SCENE_PROVIDER_ID
   const viewport = options.viewport ?? null
@@ -345,7 +346,7 @@ export function createSiteSceneProvider(options) {
       // 建不出来就把原因交给面板；不抛错、不影响包络/超界。
       terrainRef = previousTerrain === undefined ? undefined : previousTerrain
       terrainPolygonKey = previousPolygon
-      reportTerrainNote(`地形地面未生成：${built2.reason}`)
+      reportTerrainNote(t('site.terrain-ground-was-not-generated-0', { 0: built2.reason }))
       requestRender()
       return
     }
@@ -370,12 +371,12 @@ export function createSiteSceneProvider(options) {
         !Array.isArray(heights) ||
         heights.length !== rows * cols
       ) {
-        return { ok: false, reason: '高程网格结构不合法（origin/spacing/rows/cols/heights）' }
+        return { ok: false, reason: t('site.invalid-elevation-grid-structure-origin-spacing') }
       }
       if (rows * cols > TERRAIN_MAX_HEIGHTMAP_NODES) {
         return {
           ok: false,
-          reason: `高程网格节点数 ${rows * cols} 超过渲染上限 ${TERRAIN_MAX_HEIGHTMAP_NODES}`,
+          reason: t('site.the-elevation-grid-has-0-nodes-above-the-render', { 0: rows * cols, 1: TERRAIN_MAX_HEIGHTMAP_NODES }),
         }
       }
       const positions = new Float32Array(rows * cols * 3)
@@ -431,13 +432,13 @@ export function createSiteSceneProvider(options) {
       return { ok: true }
     }
     if (terrain === null || typeof terrain !== 'object' || terrain.kind !== 'elevation') {
-      return { ok: false, reason: 'terrain.kind 不是 elevation / heightmap' }
+      return { ok: false, reason: t('site.terrain-kind-is-not-elevation-heightmap') }
     }
     if (!Number.isFinite(terrain.elevation)) {
-      return { ok: false, reason: '基准高程不是有限数' }
+      return { ok: false, reason: t('site.base-elevation-is-not-a-finite-number') }
     }
     if (!Array.isArray(boundaryPolygon) || boundaryPolygon.length < 3) {
-      return { ok: false, reason: '没有用地红线，无法确定地面网格范围（高度图不需要红线）' }
+      return { ok: false, reason: t('site.no-site-boundary-so-the-ground-mesh-extent') }
     }
     let minX = Infinity
     let minY = Infinity
@@ -455,7 +456,7 @@ export function createSiteSceneProvider(options) {
     const width = maxX - minX
     const height = maxY - minY
     if (!(width > 0) || !(height > 0)) {
-      return { ok: false, reason: '红线包围盒退化（宽或高为 0）' }
+      return { ok: false, reason: t('site.boundary-bounding-box-is-degenerate-width-or') }
     }
     const segments = TERRAIN_GRID_SEGMENTS
     const z = terrain.elevation
@@ -619,7 +620,7 @@ export function createSiteSceneProvider(options) {
       envelopeKey = key
       if (!prism.ok) {
         // 几何建不出来（红线自交/退化）：不抛错，把原因交给面板。
-        state.set({ violationNote: `包络未生成：${prism.reason}` })
+        state.set({ violationNote: t('site.envelope-was-not-generated-0', { 0: prism.reason }) })
       }
     } else if (envelopeMesh !== null) {
       envelopeMesh.visible = true
@@ -657,15 +658,15 @@ export function createSiteSceneProvider(options) {
     let violations = []
     let note = null
     if (!Number.isFinite(maxHeight) || !(maxHeight > 0)) {
-      note = '未设置规划控高（mm）：先填写控高再检查超界'
+      note = t('site.no-planned-height-limit-mm-enter-a-limit-before')
     } else if (viewport === null || typeof viewport.sceneMesh !== 'function') {
-      note = '视口没有只读网格（api.viewport.sceneMesh）：无法判定超界'
+      note = t('site.the-viewport-has-no-read-only-mesh-api-viewport')
     } else {
       let meshSnapshot = null
       try {
         meshSnapshot = viewport.sceneMesh()
       } catch (error) {
-        note = `读取场景网格失败：${error instanceof Error ? error.message : String(error)}`
+        note = t('site.failed-to-read-the-scene-mesh-0', { 0: error instanceof Error ? error.message : String(error) })
       }
       if (note === null) {
         const result = evaluateEnvelope({ snapshot: meshSnapshot, polygon, maxHeight })
@@ -673,7 +674,7 @@ export function createSiteSceneProvider(options) {
           violations = result.violations
           note = result.note ?? null
           if (!result.horizontalChecked) {
-            note = '没有退界线/红线多边形：本次只检查高度'
+            note = t('site.no-setback-boundary-polygon-this-check-covers')
           }
         } else {
           note = result.reason
@@ -695,13 +696,13 @@ export function createSiteSceneProvider(options) {
   const provider = {
     id,
     build(context) {
-      if (built) throw new Error('场地场景 provider 已经 build 过；请先 dispose 再重建。')
+      if (built) throw new Error(t('site.the-site-scene-provider-is-already-built'))
       if (context === null || typeof context !== 'object') {
-        throw new TypeError('SceneProviderContext 缺失。')
+        throw new TypeError(t('site.sceneprovidercontext-is-missing'))
       }
       const targetScene = context.scene
       if (targetScene === null || typeof targetScene !== 'object' || typeof targetScene.add !== 'function') {
-        throw new TypeError('场地场景 provider 需要 three 场景（context.scene.add 不存在）。')
+        throw new TypeError(t('site.the-site-scene-provider-needs-a-three-scene'))
       }
       scene = targetScene
       ownership = context.ownership ?? null

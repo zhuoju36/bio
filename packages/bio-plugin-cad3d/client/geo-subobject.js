@@ -22,6 +22,7 @@
  */
 
 /** 面选择 kind（P200 兼容）。 */
+import { t } from './i18n.js'
 export const MESH_FACE_SUB_SELECTION = 'mesh-face'
 /** 顶点选择 kind（P240）。 */
 export const MESH_VERTEX_SUB_SELECTION = 'mesh-vertex'
@@ -92,9 +93,9 @@ export function subSelectionObjectKinds(kinds, subMode) {
 
 /** 模式 → 中文名。 */
 export const MESH_SUB_MODE_LABELS = Object.freeze({
-  vertex: '顶点',
-  edge: '边',
-  face: '面',
+  get vertex() { return t('cad3d.panel.vertex') },
+  get edge() { return t('cad3d.panel.edge') },
+  get face() { return t('cad3d.commandoptions.face') },
 })
 
 /** 选择 kind → 模式；未知返回 null。 */
@@ -317,9 +318,9 @@ export function sameSubSelection(a, b) {
 /** 状态栏/面板文案：「子对象：ms-1 面 12」；无选择时「子对象：无」。 */
 export function subSelectionLabel(selection) {
   const normalized = normalizeSubSelection(selection)
-  if (normalized === null) return '子对象：无'
+  if (normalized === null) return t('cad3d.model.sub-object-none')
   if (normalized.kind === MESH_VERTEX_SUB_SELECTION) {
-    return `子对象：${normalized.objectId} 顶点 ${normalized.vertexIndex}`
+    return t('cad3d.model.sub-object-p0-vertex-p1', { p0: normalized.objectId, p1: normalized.vertexIndex })
   }
   if (normalized.kind === MESH_EDGE_SUB_SELECTION) {
     const identity =
@@ -328,15 +329,15 @@ export function subSelectionLabel(selection) {
         : Number.isInteger(normalized.edgeIndex)
           ? String(normalized.edgeIndex)
           : `${normalized.vertexA}-${normalized.vertexB}`
-    return `子对象：${normalized.objectId} 边 ${identity}`
+    return t('cad3d.model.sub-object-p0-edge-p1', { p0: normalized.objectId, p1: identity })
   }
   if (normalized.kind === POLY_FACE_SUB_SELECTION) {
-    return `子对象：${normalized.objectId} 面 ${normalized.faceIndex}`
+    return t('cad3d.model.sub-object-p0-face-p1', { p0: normalized.objectId, p1: normalized.faceIndex })
   }
   if (normalized.kind === POLY_EDGE_SUB_SELECTION) {
-    return `子对象：${normalized.objectId} 边 ${normalized.edgeIndex}`
+    return t('cad3d.model.sub-object-p0-edge-p1', { p0: normalized.objectId, p1: normalized.edgeIndex })
   }
-  return `子对象：${normalized.objectId} 面 ${normalized.faceIndex}`
+  return t('cad3d.model.sub-object-p0-face-p1', { p0: normalized.objectId, p1: normalized.faceIndex })
 }
 
 /** 多选文案：同对象同类给「ms-1 顶点 3 个」，混合给「3 个（顶点 2、边 1）」。 */
@@ -353,12 +354,12 @@ function formatSelectionList(selections) {
   const prefix = sameObject ? `${list[0].objectId} ` : ''
   if (counts.size === 1) {
     const [mode, count] = [...counts.entries()][0]
-    return `子对象：${prefix}${MESH_SUB_MODE_LABELS[mode]} ${count} 个`
+    return t('cad3d.model.sub-object-p0-p1-p2-items', { p0: prefix, p1: MESH_SUB_MODE_LABELS[mode], p2: count })
   }
   const detail = [...counts.entries()]
     .map(([mode, count]) => `${MESH_SUB_MODE_LABELS[mode]} ${count}`)
     .join('、')
-  return `子对象：${prefix}${list.length} 个（${detail}）`
+  return t('cad3d.model.sub-object-p0-p1-items-p2', { p0: prefix, p1: list.length, p2: detail })
 }
 
 /**
@@ -370,14 +371,14 @@ function formatSelectionList(selections) {
  * - 已选：单个与 `subSelectionLabel` 相同；多个带数量。
  */
 export function formatSubSelectionState(state) {
-  if (state?.mode !== true) return '子对象：关'
+  if (state?.mode !== true) return t('cad3d.model.sub-object-off')
   const list =
     Array.isArray(state?.selections) && state.selections.length > 0
       ? normalizeSubSelectionList(state.selections)
       : normalizeSubSelectionList(state?.selection === undefined ? [] : [state.selection])
   if (list.length > 0) return formatSelectionList(list)
   const subMode = normalizeSubMode(state?.subMode)
-  return subMode === null ? '子对象：开' : `子对象：${MESH_SUB_MODE_LABELS[subMode]} 0 个`
+  return subMode === null ? t('cad3d.model.sub-object-on') : t('cad3d.model.sub-object-p0-0-items', { p0: MESH_SUB_MODE_LABELS[subMode] })
 }
 
 /**

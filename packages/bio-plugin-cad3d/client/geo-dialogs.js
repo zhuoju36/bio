@@ -97,6 +97,7 @@ import {
   buildRevolveAxis,
   surfaceOptionsFromFields,
 } from './geo-surface-commands.js'
+import { t } from './i18n.js'
 
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
 export const GEO_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.point'
@@ -627,7 +628,7 @@ export function openDialogShell(api, config) {
     typeof api !== 'object' ||
     (typeof api.openDialog !== 'function' && !usePlatformShell)
   ) {
-    const message = `当前宿主没有对话框能力（openDialog），无法${config.actionText}。`
+    const message = t('cad3d.dialog.cannot-p0-the-current-host-has-no-dialog', { p0: config.actionText })
     api?.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
@@ -637,7 +638,7 @@ export function openDialogShell(api, config) {
     config.requireMethod !== undefined &&
     !isSessionReady(config.session, config.requireMethod)
   ) {
-    const message = `几何会话尚未就绪，无法${config.actionText}。`
+    const message = t('cad3d.dialog.cannot-p0-the-geometry-session-is-not-ready-yet', { p0: config.actionText })
     api.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
@@ -666,7 +667,7 @@ export function openDialogShell(api, config) {
       },
     })
   } catch (error) {
-    const message = `无法打开${config.actionText}对话框：${error instanceof Error ? error.message : String(error)}`
+    const message = t('cad3d.dialog.could-not-open-the-p0-dialog-p1', { p0: config.actionText, p1: error instanceof Error ? error.message : String(error) })
     api.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
@@ -789,7 +790,7 @@ export function openDialogShell(api, config) {
   const cancelButton = doc.createElement('button')
   cancelButton.type = 'button'
   cancelButton.className = 'bio-geo-btn'
-  cancelButton.textContent = '取消'
+  cancelButton.textContent = t('cad3d.dialog.cancel')
   cancelButton.setAttribute('data-action', 'cancel')
   cancelButton.addEventListener('click', () => handle.close())
   const submitButton = doc.createElement('button')
@@ -889,7 +890,7 @@ export function wireForm(api, shell, config) {
       const message =
         typeof result?.message === 'string' && result.message !== ''
           ? result.message
-          : `${config.actionText}失败。`
+          : t('cad3d.dialog.p0-failed', { p0: config.actionText })
       // 内联失败保留在表单里：用户改完 moveTo 可以直接重试，不需要重新打开窗口。
       if (config.inlineFailure === true) showInlineMessage(message)
       else handle.setError?.(message)
@@ -923,19 +924,19 @@ export function wireForm(api, shell, config) {
 export function openPointDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_POINT_DIALOG_ID,
-    title: '创建点',
-    description: '按 X / Y / Z 坐标创建点对象，单位米（m）。',
+    title: t('cad3d.dialog.create-point'),
+    description: t('cad3d.dialog.create-a-point-object-from-x-y-z-coordinates-in'),
     dialogKind: 'point',
-    actionText: '创建点',
-    hintText: '允许小数；坐标会原样提交给服务端，非法输入不会产生对象。',
+    actionText: t('cad3d.dialog.create-point'),
+    hintText: t('cad3d.dialog.decimals-are-allowed-coordinates-are-sent-to'),
     fields: AXES.map((axis) => ({
       key: axis.key,
       label: axis.label,
       axis: axis.key,
       value: '0',
     })),
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -951,11 +952,11 @@ export function openPointDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建点${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-point-p0', { p0: created }), 'info')
     },
-    actionText: '创建点',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-point'),
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   // 点对话框的错误文案沿用 P169 的说法（带轴名），由通用流程给出。
   return { ok: true, opened: true }
@@ -972,20 +973,20 @@ export function openPointDialog(api, options = {}) {
 export function openCircleDialog(api, options = {}) {
   const centerId = typeof options.centerId === 'string' ? options.centerId : ''
   if (centerId === '') {
-    const message = '创建圆需要先拾取一个点作为圆心。'
+    const message = t('cad3d.dialog.picking-a-point-as-the-circle-center-is')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const shell = openDialogShell(api, {
     id: GEO_CIRCLE_DIALOG_ID,
-    title: '创建圆',
-    description: `圆心 ${centerId}，半径单位米（m）。`,
+    title: t('cad3d.dialog.create-circle'),
+    description: t('cad3d.dialog.center-p0-radius-in-meters-m', { p0: centerId }),
     dialogKind: 'circle',
-    actionText: '创建圆',
-    hintText: `圆心：${centerId}；单位 m。M2a 的圆固定在 XY 平面（法向 [0,0,1]）。`,
-    fields: [{ key: 'radius', label: '半径（m）', param: 'radius', value: '1' }],
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-circle'),
+    hintText: t('cad3d.dialog.center-p0-units-m-m2a-circles-are-fixed-in-the', { p0: centerId }),
+    fields: [{ key: 'radius', label: t('cad3d.dialog.radius-m'), param: 'radius', value: '1' }],
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -993,7 +994,7 @@ export function openCircleDialog(api, options = {}) {
   if (shell.focused !== undefined) return shell.focused
 
   wireForm(api, shell, {
-    fields: [{ key: 'radius', label: '半径（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' }],
+    fields: [{ key: 'radius', label: t('cad3d.dialog.radius-m'), parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') }],
     perform: (values) =>
       options.session.create(
         curveCreateSpec({
@@ -1005,11 +1006,11 @@ export function openCircleDialog(api, options = {}) {
       ),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建圆${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-circle-p0', { p0: created }), 'info')
     },
-    actionText: '创建圆',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-circle'),
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1026,24 +1027,24 @@ export function openCircleDialog(api, options = {}) {
 export function openEllipseDialog(api, options = {}) {
   const centerId = typeof options.centerId === 'string' ? options.centerId : ''
   if (centerId === '') {
-    const message = '创建椭圆需要先拾取一个点作为中心。'
+    const message = t('cad3d.dialog.picking-a-point-as-the-center-is-required')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const shell = openDialogShell(api, {
     id: GEO_ELLIPSE_DIALOG_ID,
-    title: '创建椭圆',
-    description: `中心 ${centerId}，长短半轴单位米（m），旋转角单位度（°）。`,
+    title: t('cad3d.dialog.create-ellipse'),
+    description: t('cad3d.dialog.center-p0-major-minor-semi-axes-in-meters-m', { p0: centerId }),
     dialogKind: 'ellipse',
-    actionText: '创建椭圆',
-    hintText: `中心：${centerId}；单位 m。旋转角以度输入，M2a 的椭圆固定在 XY 平面（法向 [0,0,1]）。`,
+    actionText: t('cad3d.dialog.create-ellipse'),
+    hintText: t('cad3d.dialog.center-p0-units-m-rotation-is-entered-in', { p0: centerId }),
     fields: [
-      { key: 'major', label: '长半轴（m）', param: 'major', value: '2' },
-      { key: 'minor', label: '短半轴（m）', param: 'minor', value: '1' },
-      { key: 'rotation', label: '旋转角（°）', param: 'rotation', value: '0' },
+      { key: 'major', label: t('cad3d.dialog.semi-major-axis-m'), param: 'major', value: '2' },
+      { key: 'minor', label: t('cad3d.dialog.semi-minor-axis-m'), param: 'minor', value: '1' },
+      { key: 'rotation', label: t('cad3d.dialog.rotation'), param: 'rotation', value: '0' },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -1052,15 +1053,15 @@ export function openEllipseDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'major', label: '长半轴（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
-      { key: 'minor', label: '短半轴（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
-      { key: 'rotation', label: '旋转角（°）' },
+      { key: 'major', label: t('cad3d.dialog.semi-major-axis-m'), parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') },
+      { key: 'minor', label: t('cad3d.dialog.semi-minor-axis-m'), parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') },
+      { key: 'rotation', label: t('cad3d.dialog.rotation') },
     ],
     // 服务端契约要求 majorRadius ≥ minorRadius，写反了在客户端先拦下，
     // 避免一次注定 400 的请求；文案直接说怎么改。
     validate: (values) =>
       values.major < values.minor
-        ? { message: '长半轴必须大于等于短半轴（长短轴写反了）。', index: 0 }
+        ? { message: t('cad3d.dialog.the-semi-major-axis-must-be-greater-than-or'), index: 0 }
         : null,
     perform: (values) =>
       options.session.create(
@@ -1075,11 +1076,11 @@ export function openEllipseDialog(api, options = {}) {
       ),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建椭圆${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-ellipse-p0', { p0: created }), 'info')
     },
-    actionText: '创建椭圆',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-ellipse'),
+    submitText: t('cad3d.dialog.create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1147,7 +1148,7 @@ export function openTypedCurveEditDialog(api, options = {}) {
   const session = options.session
   const objectId = typeof options.objectId === 'string' ? options.objectId : ''
   if (objectId === '') {
-    const message = '编辑曲线参数需要对象 id。'
+    const message = t('cad3d.dialog.editing-curve-parameters-requires-an-object-id')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1157,72 +1158,72 @@ export function openTypedCurveEditDialog(api, options = {}) {
   if (shape === undefined || shape.kind === 'nurbs-curve' || shape.kind === 'polycurve') {
     const message =
       shape === undefined
-        ? `对象 ${objectId} 不是可编辑的曲线。`
-        : `对象 ${objectId} 是 ${shape.kind}，请用控制点模式/split/join 编辑。`
+        ? t('cad3d.dialog.object-p0-is-not-an-editable-curve', { p0: objectId })
+        : t('cad3d.dialog.object-p0-is-a-p1-use-control-point-mode-split', { p0: objectId, p1: shape.kind })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
 
   const fields = []
-  let title = '曲线参数'
-  let hintText = '坐标单位 m，角度单位度；提交一条 undo。'
+  let title = t('cad3d.dialog.curve-parameters')
+  let hintText = t('cad3d.dialog.coordinates-are-in-m-angles-in-degrees')
   if (shape.kind === 'line') {
-    title = '直线参数'
-    fields.push(...vecFields('s', '起点', shape.start), ...vecFields('e', '终点', shape.end))
+    title = t('cad3d.dialog.line-parameters')
+    fields.push(...vecFields('s', t('cad3d.panel.start'), shape.start), ...vecFields('e', t('cad3d.panel.end'), shape.end))
   } else if (shape.kind === 'arc') {
-    title = '圆弧参数'
-    fields.push(...vecFields('c', '圆心', shape.center))
+    title = t('cad3d.dialog.arc-parameters')
+    fields.push(...vecFields('c', t('cad3d.panel.center'), shape.center))
     fields.push(
-      { key: 'radius', label: '半径（m）', param: 'radius', value: String(shape.radius) },
+      { key: 'radius', label: t('cad3d.dialog.radius-m'), param: 'radius', value: String(shape.radius) },
       {
         key: 'start',
-        label: '起始角（°）',
+        label: t('cad3d.dialog.start-angle'),
         param: 'start',
         value: String(Number(((shape.startAngle / DEG) % 360).toFixed(6))),
       },
       {
         key: 'end',
-        label: '终止角（°）',
+        label: t('cad3d.dialog.end-angle'),
         param: 'end',
         value: String(Number(((shape.endAngle / DEG) % 360).toFixed(6))),
       },
     )
-    hintText = '半径必须 > 0；绕法向逆时针，终止角需大于起始角（整圆 0 → 360）。'
+    hintText = t('cad3d.dialog.radius-must-be-0-angles-run-counterclockwise')
   } else if (shape.kind === 'ellipse') {
-    title = '椭圆参数'
-    fields.push(...vecFields('c', '中心', shape.center))
+    title = t('cad3d.dialog.ellipse-parameters')
+    fields.push(...vecFields('c', t('cad3d.panel.center-2'), shape.center))
     fields.push(
       {
         key: 'major',
-        label: '长半轴（m）',
+        label: t('cad3d.dialog.semi-major-axis-m'),
         param: 'major',
         value: String(shape.majorRadius),
       },
       {
         key: 'minor',
-        label: '短半轴（m）',
+        label: t('cad3d.dialog.semi-minor-axis-m'),
         param: 'minor',
         value: String(shape.minorRadius),
       },
       {
         key: 'start',
-        label: '起始角（°）',
+        label: t('cad3d.dialog.start-angle'),
         param: 'start',
         value: String(Number(((shape.startAngle / DEG) % 360).toFixed(6))),
       },
       {
         key: 'end',
-        label: '终止角（°）',
+        label: t('cad3d.dialog.end-angle'),
         param: 'end',
         value: String(Number(((shape.endAngle / DEG) % 360).toFixed(6))),
       },
     )
-    hintText = '长半轴 ≥ 短半轴 > 0；角度从 xAxis（长轴）量起。'
+    hintText = t('cad3d.dialog.semi-major-semi-minor-0-angles-are-measured')
   } else {
-    title = '多段线参数'
+    title = t('cad3d.dialog.polyline-parameters')
     fields.push({
       key: 'vertices',
-      label: '顶点（x,y,z; x,y,z; …）',
+      label: t('cad3d.dialog.vertices-x-y-z-x-y-z'),
       param: 'vertices',
       control: 'textarea',
       rows: 6,
@@ -1230,25 +1231,25 @@ export function openTypedCurveEditDialog(api, options = {}) {
     })
     fields.push({
       key: 'closed',
-      label: '闭合',
+      label: t('cad3d.panel.closed'),
       param: 'closed',
       control: 'checkbox',
       value: shape.closed === true,
     })
-    hintText = '每行（或分号）一个顶点，逗号/空格分隔 x y z；至少 2 点（闭合 3 点）。'
+    hintText = t('cad3d.dialog.one-vertex-per-line-or-semicolon-with-x-y-z')
     // checkbox 在 wireForm 里走 Boolean 解析，不需要坐标解析。
   }
 
   const shell = openDialogShell(api, {
     id: GEO_TYPED_CURVE_EDIT_DIALOG_ID,
     title,
-    description: `编辑 ${objectId} 的${GEO_KIND_LABELS?.[shape.kind] ?? shape.kind}参数。`,
+    description: t('cad3d.dialog.edit-the-p1-parameters-of-p0', { p0: objectId, p1: GEO_KIND_LABELS?.[shape.kind] ?? shape.kind }),
     dialogKind: 'typed-curve-edit',
-    actionText: '编辑曲线参数',
+    actionText: t('cad3d.dialog.edit-curve-parameters'),
     hintText,
     fields,
-    submitText: '应用',
-    busyText: '提交中…',
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.submitting'),
     session,
     requireMethod: 'update',
   })
@@ -1264,7 +1265,7 @@ export function openTypedCurveEditDialog(api, options = {}) {
         return { ...field, parse: (value) => parseVerticesText(value) }
       }
       if (field.key === 'radius' || field.key === 'major' || field.key === 'minor') {
-        return { ...field, parse: parsePositiveLength, hint: '大于 0 的米制小数' }
+        return { ...field, parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') }
       }
       return field
     }),
@@ -1273,22 +1274,22 @@ export function openTypedCurveEditDialog(api, options = {}) {
         const start = pointFromValues(values, 's')
         const end = pointFromValues(values, 'e')
         const gap = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
-        return gap <= 1e-12 ? { message: '直线起点与终点重合。', index: 3 } : null
+        return gap <= 1e-12 ? { message: t('cad3d.dialog.the-line-start-and-end-points-coincide'), index: 3 } : null
       }
       if (shape.kind === 'arc' || shape.kind === 'ellipse') {
         if (values.end <= values.start) {
-          return { message: '终止角必须大于起始角（整圆请输入 0 → 360）。', index: fields.length - 1 }
+          return { message: t('cad3d.dialog.the-end-angle-must-be-greater-than-the-start'), index: fields.length - 1 }
         }
         if (shape.kind === 'ellipse' && values.major < values.minor) {
-          return { message: '长半轴必须大于等于短半轴。', index: fields.length - 4 }
+          return { message: t('cad3d.dialog.the-semi-major-axis-must-be-greater-than-or-2'), index: fields.length - 4 }
         }
       }
       if (shape.kind === 'polyline') {
         if (values.vertices === undefined) {
-          return { message: '顶点格式应为 x,y,z; x,y,z; …（至少 2 点）。', index: 0 }
+          return { message: t('cad3d.dialog.vertex-format-must-be-x-y-z-x-y-z-at-least-2'), index: 0 }
         }
         if (values.closed === true && values.vertices.length < 3) {
-          return { message: '闭合多段线至少需要 3 个顶点。', index: 0 }
+          return { message: t('cad3d.dialog.a-closed-polyline-needs-at-least-3-vertices'), index: 0 }
         }
       }
       return null
@@ -1321,11 +1322,11 @@ export function openTypedCurveEditDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const updated = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已更新曲线${updated} 的参数。`, 'info')
+      api.notify?.(t('cad3d.dialog.updated-the-parameters-of-curve-p0', { p0: updated }), 'info')
     },
-    actionText: '编辑曲线参数',
-    submitText: '应用',
-    busyText: '提交中…',
+    actionText: t('cad3d.dialog.edit-curve-parameters'),
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.submitting'),
   })
   return { ok: true, opened: true }
 }
@@ -1347,7 +1348,7 @@ export function openNurbsDialog(api, options = {}) {
     ? options.pointIds.filter((id) => typeof id === 'string' && id !== '')
     : []
   if (pointIds.length < 2) {
-    const message = '创建 NURBS 曲线至少需要 2 个点对象。'
+    const message = t('cad3d.dialog.creating-a-nurbs-curve-requires-at-least-2')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1355,19 +1356,19 @@ export function openNurbsDialog(api, options = {}) {
   const defaultDegree = Math.min(NURBS_DEFAULT_DEGREE, limit)
   const shell = openDialogShell(api, {
     id: GEO_NURBS_DIALOG_ID,
-    title: '创建 NURBS 曲线',
-    description: `极点：${pointIds.join('、')}（${pointIds.length} 个），次数 1..${limit}。`,
+    title: t('cad3d.dialog.create-nurbs-curve'),
+    description: t('cad3d.dialog.poles-p0-p1-degree-1-p2', { p0: pointIds.join('、'), p1: pointIds.length, p2: limit }),
     dialogKind: 'nurbs',
-    actionText: '创建 NURBS 曲线',
+    actionText: t('cad3d.dialog.create-nurbs-curve'),
     hintText:
-      `极点：${pointIds.join('、')}；次数范围 1..${limit}（默认 ${defaultDegree}）。` +
-      'knots/mults 自动按 clamped uniform 生成；本阶段只支持开放曲线。',
+      t('cad3d.dialog.poles-p0-degree-range-1-p1-default-p2', { p0: pointIds.join('、'), p1: limit, p2: defaultDegree }) +
+      t('cad3d.dialog.knots-mults-are-generated-automatically-as'),
     fields: [
-      { key: 'degree', label: `次数（1..${limit}）`, param: 'degree', value: String(defaultDegree) },
-      { key: 'periodic', label: '周期闭合（暂不支持）', param: 'periodic', control: 'checkbox', value: false },
+      { key: 'degree', label: t('cad3d.dialog.degree-1-p0', { p0: limit }), param: 'degree', value: String(defaultDegree) },
+      { key: 'periodic', label: t('cad3d.dialog.periodic-closed-not-yet-supported'), param: 'periodic', control: 'checkbox', value: false },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -1378,22 +1379,22 @@ export function openNurbsDialog(api, options = {}) {
     fields: [
       {
         key: 'degree',
-        label: '次数',
+        label: t('cad3d.panel.degree'),
         parse: (text) => {
           const value = parseCoordinate(text)
           return value !== undefined && Number.isInteger(value) ? value : undefined
         },
-        hint: `1..${limit} 的整数`,
+        hint: t('cad3d.dialog.integer-from-1-to-p0', { p0: limit }),
       },
-      { key: 'periodic', label: '周期闭合', parse: (value) => value === true },
+      { key: 'periodic', label: t('cad3d.dialog.periodic-closed'), parse: (value) => value === true },
     ],
     validate: (values) => {
       if (!(values.degree >= 1 && values.degree <= limit)) {
-        return { message: `次数必须在 1..${limit}（极点 ${pointIds.length} 个）。`, index: 0 }
+        return { message: t('cad3d.dialog.degree-must-be-between-1-and-p0-p1-poles', { p0: limit, p1: pointIds.length }), index: 0 }
       }
       if (values.periodic === true) {
         return {
-          message: '本阶段只支持开放 NURBS 曲线；周期闭合需要闭合节点与权重编辑，暂不提供。',
+          message: t('cad3d.dialog.only-open-nurbs-curves-are-supported-at-this'),
           index: 1,
         }
       }
@@ -1404,7 +1405,7 @@ export function openNurbsDialog(api, options = {}) {
       if (knots === null) {
         return Promise.resolve({
           ok: false,
-          message: `无法为次数 ${values.degree}、极点 ${pointIds.length} 生成 clamped 节点。`,
+          message: t('cad3d.dialog.could-not-generate-clamped-knots-for-degree-p0', { p0: values.degree, p1: pointIds.length }),
         })
       }
       return options.session.create({
@@ -1418,11 +1419,11 @@ export function openNurbsDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建 NURBS 曲线${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-nurbs-curve-p0', { p0: created }), 'info')
     },
-    actionText: '创建 NURBS 曲线',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-nurbs-curve'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1442,13 +1443,13 @@ export function openNurbsWeightDialog(api, options = {}) {
   const document = options.session?.getState?.()?.document ?? null
   const object = findObjectInDocument(document, objectId)
   if (object === null || object.kind !== 'nurbs-curve') {
-    const message = `权重编辑需要一条 NURBS 曲线（当前 ${objectId === '' ? '未选择' : objectId}）。`
+    const message = t('cad3d.dialog.weight-editing-requires-a-nurbs-curve-current-p0', { p0: objectId === '' ? t('cad3d.dialog.no-selection') : objectId })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
   if (pointIndex < 0 || pointIndex >= poleCount) {
-    const message = `权重编辑需要指定一个极点（0..${Math.max(poleCount - 1, 0)}）。`
+    const message = t('cad3d.dialog.weight-editing-requires-a-pole-index-0-p0', { p0: Math.max(poleCount - 1, 0) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1457,25 +1458,25 @@ export function openNurbsWeightDialog(api, options = {}) {
   const poleId = object.controlPoints[pointIndex]
   const shell = openDialogShell(api, {
     id: GEO_NURBS_WEIGHT_DIALOG_ID,
-    title: '编辑 NURBS 权重',
+    title: t('cad3d.dialog.edit-nurbs-weights'),
     description:
-      `曲线 ${objectId} 的第 ${pointIndex + 1} 个极点 ${poleId}，当前权重 ` +
-      `${formatPlainNumber(currentWeight)}（${weights === undefined ? '非有理' : '有理'}）。`,
+      t('cad3d.dialog.curve-p0-pole-p1-of-p2-current-weight', { p0: objectId, p1: pointIndex + 1, p2: poleId }) +
+      `${formatPlainNumber(currentWeight)}（${weights === undefined ? t('cad3d.dialog.non-rational') : t('cad3d.panel.rational')}）。`,
     dialogKind: 'nurbs-weight',
-    actionText: '编辑权重',
+    actionText: t('cad3d.dialog.edit-weight'),
     hintText:
-      `曲线 ${objectId} · 极点 ${pointIndex + 1}/${poleCount}（${poleId}）；` +
-      `权重必须 > 0。${weights === undefined ? '非有理曲线提交后转为有理（其余权重补 1）。' : ''}`,
+      t('cad3d.dialog.curve-p0-pole-p1-p2-p3', { p0: objectId, p1: pointIndex + 1, p2: poleCount, p3: poleId }) +
+      t('cad3d.dialog.weight-must-be-0-p0', { p0: weights === undefined ? t('cad3d.dialog.submitting-a-non-rational-curve-makes-it') : '' }),
     fields: [
       {
         key: 'weight',
-        label: '权重（> 0）',
+        label: t('cad3d.dialog.weight-0'),
         param: 'weight',
         value: formatPlainNumber(currentWeight),
       },
     ],
-    submitText: '应用',
-    busyText: '应用中…',
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.applying'),
     session: options.session,
     requireMethod: 'update',
   })
@@ -1484,17 +1485,17 @@ export function openNurbsWeightDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'weight', label: '权重', parse: parseNurbsWeight, hint: '大于 0 的有限数' },
+      { key: 'weight', label: t('cad3d.panel.weights'), parse: parseNurbsWeight, hint: t('cad3d.dialog.finite-number-greater-than-0') },
     ],
     perform: (values) => {
       const state = options.session?.getState?.() ?? {}
       const current = findObjectInDocument(state.document, objectId)
       if (current === null || current.kind !== 'nurbs-curve') {
-        return Promise.resolve({ ok: false, message: `NURBS 曲线 ${objectId} 已不存在。` })
+        return Promise.resolve({ ok: false, message: t('cad3d.dialog.nurbs-curve-p0-no-longer-exists', { p0: objectId }) })
       }
       const next = weightsWithEdit(current, pointIndex, values.weight)
       if (next === null) {
-        return Promise.resolve({ ok: false, message: '权重或极点序号无效；未写入文档。' })
+        return Promise.resolve({ ok: false, message: t('cad3d.dialog.invalid-weight-or-pole-index-nothing-was') })
       }
       return options.session.update(objectId, { weights: next })
     },
@@ -1503,14 +1504,14 @@ export function openNurbsWeightDialog(api, options = {}) {
       const savedWeights =
         saved === null ? undefined : nurbsWeightsOf(saved, saved.controlPoints?.length ?? 0)
       api.notify?.(
-        `已更新 ${objectId} 第 ${pointIndex + 1} 个极点的权重为 ` +
+        t('cad3d.dialog.updated-the-weight-of-pole-p1-on-p0-to', { p0: objectId, p1: pointIndex + 1 }) +
           `${formatPlainNumber(savedWeights?.[pointIndex] ?? currentWeight)}。`,
         'info',
       )
     },
-    actionText: '编辑权重',
-    submitText: '应用',
-    busyText: '应用中…',
+    actionText: t('cad3d.dialog.edit-weight'),
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.applying'),
   })
   return { ok: true, opened: true }
 }
@@ -1530,7 +1531,7 @@ export function openNurbsWeightDialog(api, options = {}) {
 export function openNurbsKnotInsertDialog(api, options = {}) {
   const object = options.object
   if (object === null || typeof object !== 'object' || object.kind !== 'nurbs-curve') {
-    const message = '插入节点需要先选中 1 条 NURBS 曲线。'
+    const message = t('cad3d.dialog.inserting-a-knot-requires-exactly-1-selected')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1539,7 +1540,7 @@ export function openNurbsKnotInsertDialog(api, options = {}) {
   const start = knots[0]
   const end = knots[knots.length - 1]
   if (degree < 1 || !Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) {
-    const message = `曲线 ${String(object.id)} 的节点数据不完整，无法插入节点。`
+    const message = t('cad3d.dialog.curve-p0-has-incomplete-knot-data-a-knot-cannot', { p0: String(object.id) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1548,32 +1549,32 @@ export function openNurbsKnotInsertDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_NURBS_KNOT_INSERT_DIALOG_ID,
-    title: '插入 NURBS 节点',
+    title: t('cad3d.dialog.insert-nurbs-knot'),
     description:
-      `曲线 ${String(object.id)}（次数 ${degree}、极点 ${poleCount} 个），` +
-      `参数范围 [${formatPlainNumber(start)}, ${formatPlainNumber(end)}]。`,
+      t('cad3d.dialog.curve-p0-degree-p1-p2-poles', { p0: String(object.id), p1: degree, p2: poleCount }) +
+      t('cad3d.dialog.parameter-range-p0-p1', { p0: formatPlainNumber(start), p1: formatPlainNumber(end) }),
     dialogKind: 'nurbs-knot-insert',
-    actionText: '插入节点',
+    actionText: t('cad3d.dialog.insert-knot'),
     hintText:
-      `曲线 ${String(object.id)}：u 是 OCCT 曲线参数，不是归一化 0..1；` +
-      `必须严格落在 (${formatPlainNumber(start)}, ${formatPlainNumber(end)}) 内，` +
-      `times 为 1..${degree} 的整数。插入不改变曲线几何，只增加极点与节点重数；提交后一条 undo。`,
+      t('cad3d.dialog.curve-p0-u-is-an-occt-curve-parameter-not', { p0: String(object.id) }) +
+      t('cad3d.dialog.it-must-lie-strictly-inside-p0-p1', { p0: formatPlainNumber(start), p1: formatPlainNumber(end) }) +
+      t('cad3d.dialog.times-is-an-integer-from-1-to-p0-inserting-does', { p0: degree }),
     fields: [
       {
         key: 'u',
-        label: `参数 u（${formatPlainNumber(start)}..${formatPlainNumber(end)}，不含端点）`,
+        label: t('cad3d.dialog.parameter-u-p0-p1-excluding-endpoints', { p0: formatPlainNumber(start), p1: formatPlainNumber(end) }),
         param: 'u',
         value: formatPlainNumber(defaultU),
       },
       {
         key: 'times',
-        label: `插入次数 times（1..${degree}）`,
+        label: t('cad3d.dialog.insert-count-times-1-p0', { p0: degree }),
         param: 'times',
         value: '1',
       },
     ],
-    submitText: '插入',
-    busyText: '插入中…',
+    submitText: t('cad3d.dialog.insert'),
+    busyText: t('cad3d.dialog.inserting'),
     session: options.session,
     requireMethod: 'script',
   })
@@ -1584,43 +1585,43 @@ export function openNurbsKnotInsertDialog(api, options = {}) {
     fields: [
       {
         key: 'u',
-        label: '参数 u',
+        label: t('cad3d.dialog.parameter-u'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: `严格在 (${formatPlainNumber(start)}, ${formatPlainNumber(end)}) 内的曲线参数`,
+        hint: t('cad3d.dialog.curve-parameter-strictly-inside-p0-p1', { p0: formatPlainNumber(start), p1: formatPlainNumber(end) }),
       },
       {
         key: 'times',
-        label: '插入次数',
+        label: t('cad3d.dialog.insert-count'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isInteger(value) ? value : undefined
         },
-        hint: `1..${degree} 的整数`,
+        hint: t('cad3d.dialog.integer-from-1-to-p0', { p0: degree }),
       },
     ],
     validate: (values) => {
       if (!(values.u > start && values.u < end)) {
         return {
           message:
-            `u 必须严格落在曲线参数范围 (${formatPlainNumber(start)}, ` +
-            `${formatPlainNumber(end)}) 内；端点不能插入。`,
+            t('cad3d.dialog.u-must-lie-strictly-inside-the-curve-parameter', { p0: formatPlainNumber(start) }) +
+            t('cad3d.dialog.p0-endpoints-cannot-be-inserted', { p0: formatPlainNumber(end) }),
           index: 0,
         }
       }
       if (!(values.times >= 1 && values.times <= degree)) {
-        return { message: `插入次数 times 必须在 1..${degree}。`, index: 1 }
+        return { message: t('cad3d.dialog.insert-count-times-must-be-from-1-to-p0', { p0: degree }), index: 1 }
       }
       return null
     },
     perform: (values) => options.perform({ u: values.u, times: values.times }),
-    actionText: '插入节点',
-    submitText: '插入',
-    busyText: '插入中…',
+    actionText: t('cad3d.dialog.insert-knot'),
+    submitText: t('cad3d.dialog.insert'),
+    busyText: t('cad3d.dialog.inserting'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -1639,7 +1640,7 @@ export function openNurbsKnotInsertDialog(api, options = {}) {
 export function openNurbsKnotRemoveDialog(api, options = {}) {
   const object = options.object
   if (object === null || typeof object !== 'object' || object.kind !== 'nurbs-curve') {
-    const message = '删除节点需要先选中 1 条 NURBS 曲线。'
+    const message = t('cad3d.dialog.deleting-a-knot-requires-exactly-1-selected')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1653,7 +1654,7 @@ export function openNurbsKnotRemoveDialog(api, options = {}) {
     !knots.every((knot) => Number.isFinite(knot)) ||
     !multiplicities.every((multiplicity) => Number.isInteger(multiplicity) && multiplicity >= 1)
   ) {
-    const message = `曲线 ${String(object.id)} 的节点数据不完整，无法删除节点。`
+    const message = t('cad3d.dialog.curve-p0-has-incomplete-knot-data-a-knot-cannot-2', { p0: String(object.id) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -1666,33 +1667,33 @@ export function openNurbsKnotRemoveDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_NURBS_KNOT_REMOVE_DIALOG_ID,
-    title: '删除 NURBS 节点',
+    title: t('cad3d.dialog.remove-nurbs-knot'),
     description:
-      `曲线 ${String(object.id)}（次数 ${degree}、极点 ${poleCount} 个），` +
+      t('cad3d.dialog.curve-p0-degree-p1-p2-poles', { p0: String(object.id), p1: degree, p2: poleCount }) +
       `knots [${knots.map((knot) => formatPlainNumber(knot)).join(',')}]、` +
       `mults [${multiplicities.join(',')}]。`,
     dialogKind: 'nurbs-knot-remove',
-    actionText: '删除节点',
+    actionText: t('cad3d.dialog.delete-knot'),
     hintText:
-      `曲线 ${String(object.id)}：序号是 distinct 节点下标（1 基，与 knots 数组一致），` +
-      `首尾节点不能删除；times 不超过该节点的重数与次数。删除必须保持曲线几何，` +
-      `不能保形时内核会拒绝（文档零写入）。`,
+      t('cad3d.dialog.curve-p0-the-index-is-the-distinct-knot-index-1', { p0: String(object.id) }) +
+      t('cad3d.dialog.the-first-and-last-knots-cannot-be-deleted') +
+      t('cad3d.dialog.if-the-shape-cannot-be-preserved-the-kernel'),
     fields: [
       {
         key: 'index',
-        label: `节点序号（1..${knots.length}）`,
+        label: t('cad3d.dialog.knot-index-1-p0', { p0: knots.length }),
         param: 'index',
         value: String(defaultIndex),
       },
       {
         key: 'times',
-        label: `删除次数 times（1..min(次数, 重数)）`,
+        label: t('cad3d.dialog.delete-count-times-1-min-degree-multiplicity'),
         param: 'times',
         value: String(defaultMultiplicity),
       },
     ],
-    submitText: '删除',
-    busyText: '删除中…',
+    submitText: t('cad3d.dialog.delete'),
+    busyText: t('cad3d.dialog.deleting'),
     session: options.session,
     requireMethod: 'script',
   })
@@ -1703,32 +1704,32 @@ export function openNurbsKnotRemoveDialog(api, options = {}) {
     fields: [
       {
         key: 'index',
-        label: '节点序号',
+        label: t('cad3d.dialog.knot-index'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isInteger(value) ? value : undefined
         },
-        hint: `1..${knots.length} 的整数（1 基）`,
+        hint: t('cad3d.dialog.integer-from-1-to-p0-1-based', { p0: knots.length }),
       },
       {
         key: 'times',
-        label: '删除次数',
+        label: t('cad3d.dialog.delete-count'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isInteger(value) ? value : undefined
         },
-        hint: '正整数',
+        hint: t('cad3d.dialog.positive-integer'),
       },
     ],
     validate: (values) => {
       if (!(values.index >= 1 && values.index <= knots.length)) {
-        return { message: `节点序号必须在 1..${knots.length}。`, index: 0 }
+        return { message: t('cad3d.dialog.knot-index-must-be-from-1-to-p0', { p0: knots.length }), index: 0 }
       }
       if (values.index === 1 || values.index === knots.length) {
         return {
-          message: `首尾节点（序号 1 与 ${knots.length}）不能删除，请选择内部节点。`,
+          message: t('cad3d.dialog.the-first-and-last-knots-indices-1-and-p0', { p0: knots.length }),
           index: 0,
         }
       }
@@ -1737,16 +1738,16 @@ export function openNurbsKnotRemoveDialog(api, options = {}) {
       if (!(values.times >= 1 && values.times <= limit)) {
         return {
           message:
-            `删除次数 times 必须在 1..${limit}（节点重数 ${multiplicity}、次数 ${degree}）。`,
+            t('cad3d.dialog.delete-count-times-must-be-from-1-to-p0-knot', { p0: limit, p1: multiplicity, p2: degree }),
           index: 1,
         }
       }
       return null
     },
     perform: (values) => options.perform({ index: values.index, times: values.times }),
-    actionText: '删除节点',
-    submitText: '删除',
-    busyText: '删除中…',
+    actionText: t('cad3d.dialog.delete-knot'),
+    submitText: t('cad3d.dialog.delete'),
+    busyText: t('cad3d.dialog.deleting'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -1765,7 +1766,7 @@ function findObjectInDocument(document, objectId) {
 function requireCurveSource(api, options, actionText) {
   const sourceId = typeof options.sourceId === 'string' ? options.sourceId : ''
   if (sourceId === '') {
-    const message = `${actionText}需要先选中一条曲线。`
+    const message = t('cad3d.dialog.p0-requires-selecting-a-curve-first', { p0: actionText })
     api?.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
@@ -1779,20 +1780,20 @@ function requireCurveSource(api, options, actionText) {
  * 在客户端先拦下（零请求）。样条源由命令层禁用——内核 offset 只支持圆/弧/椭圆。
  */
 export function openCurveOffsetDialog(api, options = {}) {
-  const source = requireCurveSource(api, options, '偏移曲线')
+  const source = requireCurveSource(api, options, t('cad3d.dialog.offset-curve'))
   if (source.failure !== undefined) return source.failure
   const sourceId = source.sourceId
 
   const shell = openDialogShell(api, {
     id: GEO_CURVE_OFFSET_DIALOG_ID,
-    title: '偏移曲线',
-    description: `源曲线 ${sourceId}，偏移距离单位米（m）。`,
+    title: t('cad3d.dialog.offset-curve'),
+    description: t('cad3d.dialog.source-curve-p0-offset-distance-in-meters-m', { p0: sourceId }),
     dialogKind: 'curve-offset',
-    actionText: '偏移曲线',
-    hintText: `源曲线：${sourceId}；正 = 外扩、负 = 内缩，单位 m（不能为 0）。`,
-    fields: [{ key: 'distance', label: '距离（m）', param: 'distance', value: '0.5' }],
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.offset-curve'),
+    hintText: t('cad3d.dialog.source-curve-p0-positive-outward-negative', { p0: sourceId }),
+    fields: [{ key: 'distance', label: t('cad3d.dialog.distance-m'), param: 'distance', value: '0.5' }],
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -1800,10 +1801,10 @@ export function openCurveOffsetDialog(api, options = {}) {
   if (shell.focused !== undefined) return shell.focused
 
   wireForm(api, shell, {
-    fields: [{ key: 'distance', label: '距离（m）', hint: '非零米制小数' }],
+    fields: [{ key: 'distance', label: t('cad3d.dialog.distance-m'), hint: t('cad3d.dialog.non-zero-decimal-in-meters') }],
     validate: (values) =>
       values.distance === 0
-        ? { message: '偏移距离不能为 0（零偏移就是源曲线）；请输入非零距离。', index: 0 }
+        ? { message: t('cad3d.dialog.the-offset-distance-cannot-be-0-zero-offset-is'), index: 0 }
         : null,
     perform: (values) => {
       // R4：类型化圆弧解析保型（半径 ± 距离，仍是 arc）；非圆椭圆的精确
@@ -1816,12 +1817,12 @@ export function openCurveOffsetDialog(api, options = {}) {
         if (offset.ok === true) {
           if (offset.warning !== undefined) api.notify?.(offset.warning, 'warn')
           const spec = typedCurveCreateSpec(offset.shape)
-          if (spec === undefined) return { ok: false, message: '偏移结果构造失败。' }
+          if (spec === undefined) return { ok: false, message: t('cad3d.dialog.failed-to-construct-the-offset-result') }
           return options.session.create(spec)
         }
         if (offset.approximate === true) {
           api.notify?.(
-            `${offset.message}：已回落 offset-curve（内核近似，非保型）。`,
+            t('cad3d.dialog.p0-fell-back-to-offset-curve-kernel', { p0: offset.message }),
             'warn',
           )
           return options.session.create({
@@ -1840,11 +1841,11 @@ export function openCurveOffsetDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建偏移曲线${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-offset-curve-p0', { p0: created }), 'info')
     },
-    actionText: '偏移曲线',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.offset-curve'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1855,23 +1856,23 @@ export function openCurveOffsetDialog(api, options = {}) {
  * 与内核 `trimGeoCurve` 同口径；区间外的值在客户端先报错，不发注定 422 的请求。
  */
 export function openCurveTrimDialog(api, options = {}) {
-  const source = requireCurveSource(api, options, '修剪曲线')
+  const source = requireCurveSource(api, options, t('cad3d.dialog.trim-curve'))
   if (source.failure !== undefined) return source.failure
   const sourceId = source.sourceId
 
   const shell = openDialogShell(api, {
     id: GEO_CURVE_TRIM_DIALOG_ID,
-    title: '修剪曲线',
-    description: `源曲线 ${sourceId}，区间是归一化参数（0..1）。`,
+    title: t('cad3d.dialog.trim-curve'),
+    description: t('cad3d.dialog.source-curve-p0-the-interval-uses-normalized', { p0: sourceId }),
     dialogKind: 'curve-trim',
-    actionText: '修剪曲线',
-    hintText: `源曲线：${sourceId}；start/end 是归一化参数，0 与 1 是曲线两端，要求 start < end。`,
+    actionText: t('cad3d.dialog.trim-curve'),
+    hintText: t('cad3d.dialog.source-curve-p0-start-end-are-normalized', { p0: sourceId }),
     fields: [
       { key: 'start', label: 'start（0..1）', param: 'start', value: '0' },
       { key: 'end', label: 'end（0..1）', param: 'end', value: '0.5' },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -1880,18 +1881,18 @@ export function openCurveTrimDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'start', label: 'start（0..1）', hint: '0 到 1 的小数' },
-      { key: 'end', label: 'end（0..1）', hint: '0 到 1 的小数' },
+      { key: 'start', label: 'start（0..1）', hint: t('cad3d.dialog.decimal-from-0-to-1') },
+      { key: 'end', label: 'end（0..1）', hint: t('cad3d.dialog.decimal-from-0-to-1') },
     ],
     validate: (values) => {
       if (values.start < 0 || values.start > 1) {
-        return { message: 'start 必须落在 0..1（0 是曲线起点）。', index: 0 }
+        return { message: t('cad3d.dialog.start-must-be-within-0-1-0-is-the-curve-start'), index: 0 }
       }
       if (values.end < 0 || values.end > 1) {
-        return { message: 'end 必须落在 0..1（1 是曲线终点）。', index: 1 }
+        return { message: t('cad3d.dialog.end-must-be-within-0-1-1-is-the-curve-end'), index: 1 }
       }
       if (!(values.end > values.start)) {
-        return { message: 'end 必须大于 start（区间是归一化参数）。', index: 1 }
+        return { message: t('cad3d.dialog.end-must-be-greater-than-start-the-interval'), index: 1 }
       }
       return null
     },
@@ -1904,11 +1905,11 @@ export function openCurveTrimDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建修剪曲线${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-trimmed-curve-p0', { p0: created }), 'info')
     },
-    actionText: '修剪曲线',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.trim-curve'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1920,30 +1921,30 @@ export function openCurveTrimDialog(api, options = {}) {
  * 会话选中第一段。参数在客户端先解析（升序、去重、0..1 内部），避免半批失败。
  */
 export function openCurveSplitDialog(api, options = {}) {
-  const source = requireCurveSource(api, options, '分割曲线')
+  const source = requireCurveSource(api, options, t('cad3d.dialog.split-curve'))
   if (source.failure !== undefined) return source.failure
   const sourceId = source.sourceId
 
   const shell = openDialogShell(api, {
     id: GEO_CURVE_SPLIT_DIALOG_ID,
-    title: '分割曲线',
-    description: `源曲线 ${sourceId}，输入内部分割点（逗号分隔）。`,
+    title: t('cad3d.dialog.split-curve'),
+    description: t('cad3d.dialog.source-curve-p0-enter-interior-split-points', { p0: sourceId }),
     dialogKind: 'curve-split',
-    actionText: '分割曲线',
+    actionText: t('cad3d.dialog.split-curve'),
     hintText:
-      `源曲线：${sourceId}；内部分割点归一化到 0..1（不含端点），升序、重复值自动去重。` +
-      '例如 0.25,0.5 会切成 3 段。',
+      t('cad3d.dialog.source-curve-p0-interior-split-points-are', { p0: sourceId }) +
+      t('cad3d.dialog.for-example-0-25-0-5-splits-it-into-3-segments'),
     fields: [
       {
         key: 'parameters',
-        label: '分割点（逗号分隔）',
+        label: t('cad3d.dialog.split-points-comma-separated'),
         param: 'parameters',
         value: '0.25,0.5',
         inputMode: 'text',
       },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'createBatch',
   })
@@ -1954,8 +1955,8 @@ export function openCurveSplitDialog(api, options = {}) {
     fields: [
       {
         key: 'parameters',
-        label: '分割点（逗号分隔）',
-        hint: '逗号分隔的小数（0 与 1 之间）',
+        label: t('cad3d.dialog.split-points-comma-separated'),
+        hint: t('cad3d.dialog.comma-separated-decimals-between-0-and-1'),
         // 这里只判“非空文本”，具体参数校验交给 parseSplitParameters，
         // 这样错误文案能指出是哪个值不合法。
         parse: (text) => (typeof text === 'string' && text.trim() !== '' ? text : undefined),
@@ -1974,11 +1975,11 @@ export function openCurveSplitDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const count = Array.isArray(result.ids) ? result.ids.length : 0
-      api.notify?.(`已创建 ${count} 段修剪曲线（一条撤销）。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-p0-trimmed-curve-segments-one-undo', { p0: count }), 'info')
     },
-    actionText: '分割曲线',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.split-curve'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -1989,7 +1990,7 @@ export function openCurveSplitDialog(api, options = {}) {
 function requireMeshTarget(api, options, actionText) {
   const objectId = typeof options.objectId === 'string' ? options.objectId : ''
   if (objectId === '') {
-    const message = `${actionText}需要先选中一个网格对象。`
+    const message = t('cad3d.dialog.p0-requires-selecting-a-mesh-object-first', { p0: actionText })
     api?.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
@@ -2013,7 +2014,7 @@ export function openMeshBooleanDialog(api, options = {}) {
     ? options.meshes.filter((mesh) => typeof mesh?.id === 'string' && mesh.id !== '')
     : []
   if (meshes.length !== 2) {
-    const message = `网格布尔需要恰好 2 个网格（当前 ${meshes.length} 个）。`
+    const message = t('cad3d.dialog.mesh-boolean-requires-exactly-2-meshes', { p0: meshes.length })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -2023,29 +2024,29 @@ export function openMeshBooleanDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_MESH_BOOLEAN_DIALOG_ID,
-    title: '网格布尔',
-    description: `a = ${labelOf(first)}，b = ${labelOf(second)}；顺序按选择（第一组 = a、第二组 = b）。`,
+    title: t('cad3d.dialog.mesh-boolean'),
+    description: t('cad3d.dialog.a-p0-b-p1-order-follows-selection-first-group-a', { p0: labelOf(first), p1: labelOf(second) }),
     dialogKind: 'mesh-boolean',
-    actionText: '网格布尔',
+    actionText: t('cad3d.dialog.mesh-boolean'),
     hintText:
       `a：${labelOf(first)}；b：${labelOf(second)}。` +
-      '并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。',
+      t('cad3d.dialog.union-difference-a-b-intersection-input-objects'),
     fields: [
       {
         key: 'op',
-        label: '布尔运算',
+        label: t('cad3d.dialog.boolean-operation'),
         param: 'op',
         control: 'select',
         value: 'union',
         options: [
-          { value: 'union', label: '并集 union' },
-          { value: 'difference', label: '差集 difference（a − b）' },
-          { value: 'intersection', label: '交集 intersection' },
+          { value: 'union', label: t('cad3d.dialog.union') },
+          { value: 'difference', label: t('cad3d.dialog.difference-a-b') },
+          { value: 'intersection', label: t('cad3d.dialog.intersection') },
         ],
       },
     ],
-    submitText: '执行',
-    busyText: '计算中…',
+    submitText: t('cad3d.dialog.run'),
+    busyText: t('cad3d.dialog.computing'),
     session: options.meshSession,
     requireMethod: 'booleanToDocument',
   })
@@ -2056,27 +2057,27 @@ export function openMeshBooleanDialog(api, options = {}) {
     fields: [
       {
         key: 'op',
-        label: '布尔运算',
+        label: t('cad3d.dialog.boolean-operation'),
         parse: (text) => parseMeshBooleanOp(text),
         hint: 'union / difference / intersection',
       },
     ],
     validate: (values) =>
       parseMeshBooleanOp(values.op) === undefined
-        ? { message: '请选择有效的布尔运算。', index: 0 }
+        ? { message: t('cad3d.dialog.choose-a-valid-boolean-operation'), index: 0 }
         : null,
     perform: (values) =>
       options.meshSession.booleanToDocument(first.id, second.id, values.op),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
       const triangles = Number.isFinite(result.info?.triangleCount)
-        ? `（${result.info.triangleCount} 三角）`
+        ? t('cad3d.dialog.p0-triangles', { p0: result.info.triangleCount })
         : ''
-      api.notify?.(`已创建网格布尔结果${created}${triangles}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-mesh-boolean-result-p0-p1', { p0: created, p1: triangles }), 'info')
     },
-    actionText: '网格布尔',
-    submitText: '执行',
-    busyText: '计算中…',
+    actionText: t('cad3d.dialog.mesh-boolean'),
+    submitText: t('cad3d.dialog.run'),
+    busyText: t('cad3d.dialog.computing'),
   })
   return { ok: true, opened: true }
 }
@@ -2090,32 +2091,32 @@ export function openMeshBooleanDialog(api, options = {}) {
  * @param {{ meshSession: object, objectId: string, triangleCount?: number }} options
  */
 export function openMeshSimplifyDialog(api, options = {}) {
-  const target = requireMeshTarget(api, options, '减面')
+  const target = requireMeshTarget(api, options, t('cad3d.dialog.decimate'))
   if (target.failure !== undefined) return target.failure
   const objectId = target.objectId
   const triangleText = Number.isFinite(options.triangleCount)
-    ? `当前 ${options.triangleCount} 个三角。`
+    ? t('cad3d.dialog.currently-p0-triangles', { p0: options.triangleCount })
     : ''
 
   const shell = openDialogShell(api, {
     id: GEO_MESH_SIMPLIFY_DIALOG_ID,
-    title: '减面',
-    description: `对象 ${objectId}：把三角数减到目标比例。${triangleText}`,
+    title: t('cad3d.dialog.decimate'),
+    description: t('cad3d.dialog.object-p0-reduce-the-triangle-count-to-the', { p0: objectId, p1: triangleText }),
     dialogKind: 'mesh-simplify',
-    actionText: '减面',
+    actionText: t('cad3d.dialog.decimate'),
     hintText:
-      `对象：${objectId}。${triangleText}` +
-      '比例 0.05–0.95（0.5 = 三角数减半）；结果直接替换原对象，可用一次撤销恢复。',
+      t('cad3d.dialog.object-p0-p1', { p0: objectId, p1: triangleText }) +
+      t('cad3d.dialog.ratio-0-05-0-95-0-5-half-the-triangles-the'),
     fields: [
       {
         key: 'ratio',
-        label: '目标比例（0.05–0.95）',
+        label: t('cad3d.dialog.target-ratio-0-05-0-95'),
         param: 'ratio',
         value: '0.5',
       },
     ],
-    submitText: '减面',
-    busyText: '减面中…',
+    submitText: t('cad3d.dialog.decimate'),
+    busyText: t('cad3d.dialog.decimating'),
     session: options.meshSession,
     requireMethod: 'simplifyToDocument',
   })
@@ -2126,7 +2127,7 @@ export function openMeshSimplifyDialog(api, options = {}) {
     fields: [
       {
         key: 'ratio',
-        label: '目标比例（0.05–0.95）',
+        label: t('cad3d.dialog.target-ratio-0-05-0-95'),
         // parse 返回数字或 undefined；范围/空值文案由 validate 统一给，避免
         // 通用解析器先报一句“不是有效数字”把真正的范围原因盖掉。
         parse: (text) => {
@@ -2134,7 +2135,7 @@ export function openMeshSimplifyDialog(api, options = {}) {
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '0.05–0.95 之间的小数',
+        hint: t('cad3d.dialog.decimal-between-0-05-and-0-95'),
       },
     ],
     validate: (values) => {
@@ -2147,13 +2148,13 @@ export function openMeshSimplifyDialog(api, options = {}) {
         ? `${result.beforeTriangleCount} → `
         : ''
       const after = Number.isFinite(result.triangleCount)
-        ? `${result.triangleCount} 三角`
-        : '完成'
-      api.notify?.(`已减面：${before}${after}。`, 'info')
+        ? t('cad3d.dialog.p0-triangles-2', { p0: result.triangleCount })
+        : t('cad3d.panel.done')
+      api.notify?.(t('cad3d.dialog.decimated-p0-p1', { p0: before, p1: after }), 'info')
     },
-    actionText: '减面',
-    submitText: '减面',
-    busyText: '减面中…',
+    actionText: t('cad3d.dialog.decimate'),
+    submitText: t('cad3d.dialog.decimate'),
+    busyText: t('cad3d.dialog.decimating'),
   })
   return { ok: true, opened: true }
 }
@@ -2175,11 +2176,11 @@ export function openMeshSimplifyDialog(api, options = {}) {
  * }} options
  */
 export function openMeshRemeshDialog(api, options = {}) {
-  const target = requireMeshTarget(api, options, '重网格')
+  const target = requireMeshTarget(api, options, t('cad3d.dialog.remesh'))
   if (target.failure !== undefined) return target.failure
   const objectId = target.objectId
   const triangleText = Number.isFinite(options.triangleCount)
-    ? `当前 ${options.triangleCount} 个三角。`
+    ? t('cad3d.dialog.currently-p0-triangles', { p0: options.triangleCount })
     : ''
   const averageEdgeLength =
     Number.isFinite(options.averageEdgeLength) && options.averageEdgeLength > 0
@@ -2188,53 +2189,53 @@ export function openMeshRemeshDialog(api, options = {}) {
   const averageText =
     averageEdgeLength === undefined
       ? ''
-      : `当前平均边长 ${Number(averageEdgeLength.toFixed(3))} m。`
+      : t('cad3d.dialog.current-average-edge-length-p0-m', { p0: Number(averageEdgeLength.toFixed(3)) })
   const defaultTarget =
     averageEdgeLength === undefined ? '' : String(Number(averageEdgeLength.toFixed(4)))
-  const targetLabel = '目标边长（m，0/留空=自动）'
+  const targetLabel = t('cad3d.dialog.target-edge-length-m-0-empty-automatic')
 
   const shell = openDialogShell(api, {
     id: GEO_MESH_REMESH_DIALOG_ID,
-    title: '重网格',
-    description: `对象 ${objectId}：按目标边长重新均匀三角化。`,
+    title: t('cad3d.dialog.remesh'),
+    description: t('cad3d.dialog.object-p0-retriangulate-uniformly-at-the-target', { p0: objectId }),
     dialogKind: 'mesh-remesh',
-    actionText: '重网格',
+    actionText: t('cad3d.dialog.remesh'),
     hintText:
-      `对象：${objectId}。${triangleText}${averageText}` +
-      '目标边长按米输入；填 0 或留空 = 自动（内核取当前网格平均边长）。' +
-      '迭代 1–100；保持边界让边界顶点只沿边界折线滑动；投影回曲面减少形状漂移。' +
-      '结果直接替换原对象，可用一次撤销恢复。',
+      t('cad3d.dialog.object-p0-p1-p2', { p0: objectId, p1: triangleText, p2: averageText }) +
+      t('cad3d.dialog.target-edge-length-is-in-meters-0-or-empty') +
+      t('cad3d.dialog.iterations-1-100-keep-boundary-lets-boundary') +
+      t('cad3d.dialog.the-result-replaces-the-object-directly-and-can'),
     fields: [
       {
         key: 'targetEdgeLength',
         label: targetLabel,
         param: 'targetEdgeLength',
         value: defaultTarget,
-        placeholder: '自动（当前网格平均边长）',
+        placeholder: t('cad3d.dialog.automatic-current-average-mesh-edge-length'),
       },
       {
         key: 'iterations',
-        label: '迭代次数（1–100）',
+        label: t('cad3d.dialog.iterations-1-100'),
         param: 'iterations',
         value: '5',
       },
       {
         key: 'preserveBoundary',
-        label: '保持边界',
+        label: t('cad3d.dialog.keep-boundary'),
         param: 'preserveBoundary',
         control: 'checkbox',
         value: true,
       },
       {
         key: 'projectToSurface',
-        label: '投影回曲面',
+        label: t('cad3d.dialog.project-to-surface'),
         param: 'projectToSurface',
         control: 'checkbox',
         value: true,
       },
     ],
-    submitText: '重网格',
-    busyText: '重网格中…',
+    submitText: t('cad3d.dialog.remesh'),
+    busyText: t('cad3d.dialog.remeshing'),
     session: options.meshSession,
     requireMethod: 'remeshObject',
   })
@@ -2255,20 +2256,20 @@ export function openMeshRemeshDialog(api, options = {}) {
           const value = Number(trimmed)
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '正数（m）；0 或留空 = 自动',
+        hint: t('cad3d.dialog.positive-number-m-0-or-empty-automatic'),
       },
       {
         key: 'iterations',
-        label: '迭代次数（1–100）',
+        label: t('cad3d.dialog.iterations-1-100'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '1–100 的整数',
+        hint: t('cad3d.dialog.integer-from-1-to-100'),
       },
-      { key: 'preserveBoundary', label: '保持边界' },
-      { key: 'projectToSurface', label: '投影回曲面' },
+      { key: 'preserveBoundary', label: t('cad3d.dialog.keep-boundary') },
+      { key: 'projectToSurface', label: t('cad3d.dialog.project-to-surface') },
     ],
     validate: (values) => {
       const edgeText =
@@ -2295,9 +2296,9 @@ export function openMeshRemeshDialog(api, options = {}) {
       api.notify?.(formatMeshRemeshNotice(result), 'info')
     },
     inlineFailure: true,
-    actionText: '重网格',
-    submitText: '重网格',
-    busyText: '重网格中…',
+    actionText: t('cad3d.dialog.remesh'),
+    submitText: t('cad3d.dialog.remesh'),
+    busyText: t('cad3d.dialog.remeshing'),
   })
   return { ok: true, opened: true }
 }
@@ -2320,11 +2321,11 @@ export function openMeshRemeshDialog(api, options = {}) {
  * }} options
  */
 export function openMeshQuadRemeshDialog(api, options = {}) {
-  const target = requireMeshTarget(api, options, '四边重网格')
+  const target = requireMeshTarget(api, options, t('cad3d.dialog.quad-remesh'))
   if (target.failure !== undefined) return target.failure
   const objectId = target.objectId
   const triangleText = Number.isFinite(options.triangleCount)
-    ? `当前 ${options.triangleCount} 个三角。`
+    ? t('cad3d.dialog.currently-p0-triangles', { p0: options.triangleCount })
     : ''
   const suggested =
     Number.isFinite(options.suggestedEdgeLength) && options.suggestedEdgeLength > 0
@@ -2337,33 +2338,33 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_MESH_QUADREMESH_DIALOG_ID,
-    title: '四边重网格',
-    description: `对象 ${objectId}：按目标边长生成 quad-dominant 网格（保留 3–6 边面）。`,
+    title: t('cad3d.dialog.quad-remesh'),
+    description: t('cad3d.dialog.object-p0-generate-a-quad-dominant-mesh-at-the', { p0: objectId }),
     dialogKind: 'mesh-quadremesh',
-    actionText: '四边重网格',
+    actionText: t('cad3d.dialog.quad-remesh'),
     hintText:
-      `对象：${objectId}。${triangleText}` +
-      '目标边长是主参数（米，必填）；默认按表面积估算约 1000 个四边形。' +
-      '目标面数只是对照提示，不承诺、不参与规划。' +
-      '提交先预览质量报告（不写文档），确认后点「应用」写入（一条 undo）。',
+      t('cad3d.dialog.object-p0-p1', { p0: objectId, p1: triangleText }) +
+      t('cad3d.dialog.target-edge-length-is-the-primary-parameter') +
+      t('cad3d.dialog.target-face-count-is-only-a-reference-hint-it') +
+      t('cad3d.dialog.submit-first-previews-a-quality-report-without'),
     fields: [
       {
         key: 'targetEdgeLength',
-        label: '目标边长（m，必填）',
+        label: t('cad3d.dialog.target-edge-length-m-required'),
         param: 'targetEdgeLength',
         value: defaultEdge,
-        placeholder: '例如 0.05',
+        placeholder: t('cad3d.dialog.e-g-0-05'),
       },
       {
         key: 'targetQuadCount',
-        label: '目标面数（提示，可留空）',
+        label: t('cad3d.dialog.target-face-count-hint-optional'),
         param: 'targetQuadCount',
         value: '',
-        placeholder: '例如 1000（只用于对照）',
+        placeholder: t('cad3d.dialog.e-g-1000-for-reference-only'),
       },
     ],
-    submitText: '预览',
-    busyText: '四边重网格中…',
+    submitText: t('cad3d.dialog.preview'),
+    busyText: t('cad3d.dialog.quad-remeshing'),
     session: options.meshSession,
     requireMethod: 'previewEdit',
   })
@@ -2374,7 +2375,7 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
     fields: [
       {
         key: 'targetEdgeLength',
-        label: '目标边长（m，必填）',
+        label: t('cad3d.dialog.target-edge-length-m-required'),
         parse: (text) => {
           if (typeof text !== 'string') return undefined
           const trimmed = text.trim()
@@ -2382,11 +2383,11 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
           const value = Number(trimmed)
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '正数（m）',
+        hint: t('cad3d.dialog.positive-number-m'),
       },
       {
         key: 'targetQuadCount',
-        label: '目标面数（提示）',
+        label: t('cad3d.dialog.target-face-count-hint'),
         parse: (text) => {
           if (typeof text !== 'string') return undefined
           const trimmed = text.trim()
@@ -2394,7 +2395,7 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
           const value = Number(trimmed)
           return Number.isInteger(value) ? value : undefined
         },
-        hint: '≥1 的整数（可留空）',
+        hint: t('cad3d.dialog.integer-1-optional'),
       },
     ],
     validate: (values) => {
@@ -2423,12 +2424,12 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
     onSuccess: (result) => {
       const quality = result?.quality ?? null
       const quads = Number.isFinite(quality?.quadCount)
-        ? `四边 ${quality.quadCount}/${quality.faceCount}`
-        : '四边网格已生成'
+        ? t('cad3d.dialog.quads-p0-p1', { p0: quality.quadCount, p1: quality.faceCount })
+        : t('cad3d.dialog.quad-mesh-generated')
       const elapsed = Number.isFinite(quality?.elapsedMs)
-        ? `，耗时 ${Math.round(quality.elapsedMs)} ms`
+        ? t('cad3d.dialog.took-p0-ms', { p0: Math.round(quality.elapsedMs) })
         : ''
-      api.notify?.(`四边重网格预览：${quads}${elapsed}；点「应用」写入文档（一条 undo）。`, 'info')
+      api.notify?.(t('cad3d.dialog.quad-remesh-preview-p0-p1-click-apply-to-write', { p0: quads, p1: elapsed }), 'info')
       options.onPreview?.(result, {
         targetEdgeLength: Number.isFinite(quality?.targetEdgeLength)
           ? quality.targetEdgeLength
@@ -2436,9 +2437,9 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
       })
     },
     inlineFailure: true,
-    actionText: '四边重网格',
-    submitText: '预览',
-    busyText: '四边重网格中…',
+    actionText: t('cad3d.dialog.quad-remesh'),
+    submitText: t('cad3d.dialog.preview'),
+    busyText: t('cad3d.dialog.quad-remeshing'),
   })
   return { ok: true, opened: true }
 }
@@ -2457,21 +2458,21 @@ export function openMeshQuadRemeshDialog(api, options = {}) {
  * }} options
  */
 export function openMeshExportDialog(api, options = {}) {
-  const target = requireMeshTarget(api, options, '导出网格')
+  const target = requireMeshTarget(api, options, t('cad3d.dialog.export-mesh'))
   if (target.failure !== undefined) return target.failure
   const objectId = target.objectId
 
   const shell = openDialogShell(api, {
     id: GEO_MESH_EXPORT_DIALOG_ID,
-    title: '导出网格',
-    description: `对象 ${objectId}：选择交换格式后下载（文件名由内核返回）。`,
+    title: t('cad3d.dialog.export-mesh'),
+    description: t('cad3d.dialog.object-p0-choose-an-exchange-format-and', { p0: objectId }),
     dialogKind: 'mesh-export',
-    actionText: '导出网格',
-    hintText: `对象：${objectId}。OBJ / STL / PLY 都是三角网格；STL 不含拓扑。`,
+    actionText: t('cad3d.dialog.export-mesh'),
+    hintText: t('cad3d.dialog.object-p0-obj-stl-ply-are-all-triangle-meshes', { p0: objectId }),
     fields: [
       {
         key: 'format',
-        label: '格式',
+        label: t('cad3d.dialog.format'),
         param: 'format',
         control: 'select',
         value: 'obj',
@@ -2482,8 +2483,8 @@ export function openMeshExportDialog(api, options = {}) {
         ],
       },
     ],
-    submitText: '导出',
-    busyText: '导出中…',
+    submitText: t('cad3d.dialog.export'),
+    busyText: t('cad3d.dialog.exporting'),
     session: options.meshSession,
     requireMethod: 'exportObject',
   })
@@ -2494,14 +2495,14 @@ export function openMeshExportDialog(api, options = {}) {
     fields: [
       {
         key: 'format',
-        label: '格式',
+        label: t('cad3d.dialog.format'),
         parse: (text) => parseMeshExportFormat(text),
         hint: 'obj / stl / ply',
       },
     ],
     validate: (values) =>
       parseMeshExportFormat(values.format) === undefined
-        ? { message: '请选择有效的网格格式。', index: 0 }
+        ? { message: t('cad3d.dialog.choose-a-valid-mesh-format'), index: 0 }
         : null,
     perform: async (values) => {
       const result = await options.meshSession.exportObject(objectId, values.format)
@@ -2512,18 +2513,18 @@ export function openMeshExportDialog(api, options = {}) {
         } catch (error) {
           return {
             ok: false,
-            message: `下载网格失败：${error instanceof Error ? error.message : String(error)}`,
+            message: t('cad3d.dialog.failed-to-download-mesh-p0', { p0: error instanceof Error ? error.message : String(error) }),
           }
         }
       }
       return result
     },
     onSuccess: (result) => {
-      api.notify?.(`已导出网格：${result.filename}`, 'info')
+      api.notify?.(t('cad3d.dialog.exported-mesh-p0', { p0: result.filename }), 'info')
     },
-    actionText: '导出网格',
-    submitText: '导出',
-    busyText: '导出中…',
+    actionText: t('cad3d.dialog.export-mesh'),
+    submitText: t('cad3d.dialog.export'),
+    busyText: t('cad3d.dialog.exporting'),
   })
   return { ok: true, opened: true }
 }
@@ -2557,7 +2558,7 @@ export function openBrepParamDialog(api, options = {}) {
   const kind = options.kind
   const dialogId = GEO_BREP_DIALOG_IDS[kind]
   if (dialogId === undefined) {
-    const message = `未知的 B-rep 对话框类型「${String(kind)}」。`
+    const message = t('cad3d.dialog.unknown-b-rep-dialog-type-p0', { p0: String(kind) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -2568,8 +2569,8 @@ export function openBrepParamDialog(api, options = {}) {
     param: options.param,
     value: options.defaultValue ?? '0.1',
   }
-  const actionText = options.title ?? 'B-rep 编辑'
-  const submitText = options.submitText ?? '执行'
+  const actionText = options.title ?? t('cad3d.ribbon.group.brep')
+  const submitText = options.submitText ?? t('cad3d.dialog.run')
 
   const shell = openDialogShell(api, {
     id: dialogId,
@@ -2580,7 +2581,7 @@ export function openBrepParamDialog(api, options = {}) {
     hintText: options.hintText,
     fields: [field],
     submitText,
-    busyText: options.busyText ?? '计算中…',
+    busyText: options.busyText ?? t('cad3d.dialog.computing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -2597,25 +2598,25 @@ export function openBrepParamDialog(api, options = {}) {
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '米制小数',
+        hint: t('cad3d.dialog.decimal-in-meters'),
       },
     ],
     validate: (values) => {
       const value = values.value
       if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return { message: `${paramLabel}必须是有效数字（米）。`, index: 0 }
+        return { message: t('cad3d.dialog.p0-must-be-a-valid-number-meters', { p0: paramLabel }), index: 0 }
       }
       if (options.allowNegative === true) {
         return value === 0
-          ? { message: `${paramLabel}不能为 0。`, index: 0 }
+          ? { message: t('cad3d.dialog.p0-cannot-be-0', { p0: paramLabel }), index: 0 }
           : null
       }
-      return value > 0 ? null : { message: `${paramLabel}必须大于 0。`, index: 0 }
+      return value > 0 ? null : { message: t('cad3d.dialog.p0-must-be-greater-than-0', { p0: paramLabel }), index: 0 }
     },
     perform: (values) => options.perform(values.value),
     actionText,
     submitText,
-    busyText: options.busyText ?? '计算中…',
+    busyText: options.busyText ?? t('cad3d.dialog.computing'),
   })
   return { ok: true, opened: true }
 }
@@ -2634,7 +2635,7 @@ export function openBrepParamDialog(api, options = {}) {
 export function openBrepSectionDialog(api, options = {}) {
   const bodies = Array.isArray(options.bodies) ? options.bodies : []
   if (bodies.length !== 2) {
-    const message = `截面需要恰好 2 个实体（当前 ${bodies.length} 个）。`
+    const message = t('cad3d.dialog.section-requires-exactly-2-solids-currently-p0', { p0: bodies.length })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -2644,16 +2645,16 @@ export function openBrepSectionDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_BREP_DIALOG_IDS.section,
-    title: '截面',
+    title: t('cad3d.dialog.section'),
     description: `a = ${labelOf(first)}，b = ${labelOf(second)}。`,
     dialogKind: 'brep-section',
-    actionText: '截面',
+    actionText: t('cad3d.dialog.section'),
     hintText:
       `a：${labelOf(first)}；b：${labelOf(second)}。` +
-      '求两个实体的交线/网格；结果是纯边时不产生新实体，源实体保留。',
+      t('cad3d.dialog.compute-the-intersection-curves-mesh-of-two'),
     fields: [],
-    submitText: '求截面',
-    busyText: '计算中…',
+    submitText: t('cad3d.dialog.compute-section'),
+    busyText: t('cad3d.dialog.computing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -2662,9 +2663,9 @@ export function openBrepSectionDialog(api, options = {}) {
     fields: [],
     perform: () =>
       options.perform({ bodyId: first.id, otherBodyId: second.id }),
-    actionText: '截面',
-    submitText: '求截面',
-    busyText: '计算中…',
+    actionText: t('cad3d.dialog.section'),
+    submitText: t('cad3d.dialog.compute-section'),
+    busyText: t('cad3d.dialog.computing'),
   })
   return { ok: true, opened: true }
 }
@@ -2695,8 +2696,8 @@ export function openSurfaceScalarDialog(api, options = {}) {
   const dialogId =
     options.kind === 'offset-srf' ? GEO_SURFACE_OFFSET_DIALOG_ID : GEO_SURFACE_SHELL_DIALOG_ID
   const dialogKind = options.kind === 'offset-srf' ? 'surface-offset' : 'surface-shell'
-  const actionText = options.title ?? '曲面编辑'
-  const paramLabel = options.paramLabel ?? '数值'
+  const actionText = options.title ?? t('cad3d.dialog.surface-edit')
+  const paramLabel = options.paramLabel ?? t('cad3d.dialog.value')
   const field = {
     key: 'value',
     label: paramLabel,
@@ -2711,8 +2712,8 @@ export function openSurfaceScalarDialog(api, options = {}) {
     actionText,
     hintText: options.hintText,
     fields: [field],
-    submitText: options.submitText ?? '执行',
-    busyText: '预览中…',
+    submitText: options.submitText ?? t('cad3d.dialog.run'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -2727,23 +2728,23 @@ export function openSurfaceScalarDialog(api, options = {}) {
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '米制小数',
+        hint: t('cad3d.dialog.decimal-in-meters'),
       },
     ],
     validate: (values) => {
       const value = values.value
       if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return { message: `${paramLabel}必须是有效数字（米）。`, index: 0 }
+        return { message: t('cad3d.dialog.p0-must-be-a-valid-number-meters', { p0: paramLabel }), index: 0 }
       }
       if (options.allowNegative === true) {
-        return value === 0 ? { message: `${paramLabel}不能为 0。`, index: 0 } : null
+        return value === 0 ? { message: t('cad3d.dialog.p0-cannot-be-0', { p0: paramLabel }), index: 0 } : null
       }
-      return value > 0 ? null : { message: `${paramLabel}必须大于 0。`, index: 0 }
+      return value > 0 ? null : { message: t('cad3d.dialog.p0-must-be-greater-than-0', { p0: paramLabel }), index: 0 }
     },
     perform: (values) => options.perform(values.value),
     actionText,
-    submitText: options.submitText ?? '执行',
-    busyText: '预览中…',
+    submitText: options.submitText ?? t('cad3d.dialog.run'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   return { ok: true, opened: true }
 }
@@ -2770,27 +2771,27 @@ export function openSurfaceFilletEdgeDialog(api, options = {}) {
   const objectLabel =
     typeof options.objectLabel === 'string' && options.objectLabel !== ''
       ? options.objectLabel
-      : '多重曲面'
+      : t('cad3d.panel.polysurface')
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_FILLET_EDGE_DIALOG_ID,
-    title: '边圆角',
-    description: `${objectLabel}：为选中的 ${String(edgeCount)} 条边倒圆角。`,
+    title: t('cad3d.dialog.edge-fillet'),
+    description: t('cad3d.dialog.p0-fillet-the-p1-selected-edges', { p0: objectLabel, p1: String(edgeCount) }),
     dialogKind: 'surface-fillet-edge',
-    actionText: '边圆角',
+    actionText: t('cad3d.dialog.edge-fillet'),
     hintText:
       options.hintText ??
-      '半径必须大于 0 且小于相邻面的可用宽度；确定后先由原生 sidecar 计算' +
-      '（预览），成功才写回同一个多重曲面（一条 undo）。失败保留原对象。',
+      t('cad3d.dialog.the-radius-must-be-greater-than-0-and-smaller') +
+      t('cad3d.dialog.a-preview-and-writes-back-to-the-same'),
     fields: [
       {
         key: 'value',
-        label: '圆角半径（m）',
+        label: t('cad3d.dialog.fillet-radius-m'),
         param: 'radius',
         value: options.defaultValue ?? '0.1',
       },
     ],
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -2799,26 +2800,26 @@ export function openSurfaceFilletEdgeDialog(api, options = {}) {
     fields: [
       {
         key: 'value',
-        label: '圆角半径（m）',
+        label: t('cad3d.dialog.fillet-radius-m'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '米制小数，> 0',
+        hint: t('cad3d.dialog.decimal-in-meters-0'),
       },
     ],
     validate: (values) => {
       const value = values.value
       if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return { message: '圆角半径必须是有效数字（米）。', index: 0 }
+        return { message: t('cad3d.dialog.fillet-radius-must-be-a-valid-number-meters'), index: 0 }
       }
-      return value > 0 ? null : { message: '圆角半径必须大于 0。', index: 0 }
+      return value > 0 ? null : { message: t('cad3d.dialog.fillet-radius-must-be-greater-than-0'), index: 0 }
     },
     perform: (values) => options.perform(values.value),
-    actionText: '边圆角',
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    actionText: t('cad3d.dialog.edge-fillet'),
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   return { ok: true, opened: true }
 }
@@ -2826,9 +2827,9 @@ export function openSurfaceFilletEdgeDialog(api, options = {}) {
 /** BlendEdge 的半径规律选项（P305）。 */
 export const SURFACE_BLEND_RADIUS_MODES = Object.freeze(['constant', 'two-radii', 'variable'])
 export const SURFACE_BLEND_RADIUS_MODE_LABELS = Object.freeze({
-  constant: '常量半径',
-  'two-radii': '两端不同半径',
-  variable: '沿边变半径（控制点）',
+  constant: t('cad3d.dialog.constant-radius'),
+  'two-radii': t('cad3d.dialog.different-radii-at-both-ends'),
+  variable: t('cad3d.dialog.variable-radius-along-the-edge-control-points'),
 })
 
 /** 解析 "t:r, t:r" 文本为变半径控制点；格式错返回 null。 */
@@ -2860,30 +2861,30 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
   const objectLabel =
     typeof options.objectLabel === 'string' && options.objectLabel !== ''
       ? options.objectLabel
-      : '多重曲面'
+      : t('cad3d.panel.polysurface')
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_BLEND_EDGE_DIALOG_ID,
-    title: '边混接',
-    description: `${objectLabel}：为选中的 ${String(edgeCount)} 条边做混接。`,
+    title: t('cad3d.dialog.edge-blend'),
+    description: t('cad3d.dialog.p0-blend-the-p1-selected-edges', { p0: objectLabel, p1: String(edgeCount) }),
     dialogKind: 'surface-blend-edge',
-    actionText: '边混接',
+    actionText: t('cad3d.dialog.edge-blend'),
     hintText:
-      'BlendEdge 使用 OCCT BRepFilletAPI_MakeFillet：连续性 G1/G2 映射为该算法的'
-      + '曲面内部连续性（G2 不承诺与支撑面曲率连续）；半径可常量、两端不同或沿边'
-      + '变半径。闭合边不能用“两端不同”，请改用常量或变半径。失败保留原对象。',
+      t('cad3d.dialog.blendedge-uses-occt-brepfilletapi-makefillet-g1')
+      + t('cad3d.dialog.internal-surface-continuity-g2-does-not-promise')
+      + t('cad3d.dialog.closed-edges-cannot-use-different-radii-at-both'),
     fields: [
       {
-        label: '连续性',
+        label: t('cad3d.dialog.continuity'),
         param: 'continuity',
         control: 'select',
         value: 'G1',
         options: [
-          { value: 'G1', label: 'G1（相切）' },
-          { value: 'G2', label: 'G2（曲面内部 C2，不承诺支撑面曲率）' },
+          { value: 'G1', label: t('cad3d.dialog.g1-tangent') },
+          { value: 'G2', label: t('cad3d.dialog.g2-c2-inside-the-surface-no-support-face') },
         ],
       },
       {
-        label: '半径规律',
+        label: t('cad3d.dialog.radius-mode'),
         param: 'radiusMode',
         control: 'select',
         value: 'constant',
@@ -2892,17 +2893,17 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
           label: SURFACE_BLEND_RADIUS_MODE_LABELS[mode] ?? mode,
         })),
       },
-      { label: '起点半径（m）', param: 'radius', value: options.defaultValue ?? '0.1' },
-      { label: '终点半径（m，两端不同时用）', param: 'endRadius', value: '0.05' },
+      { label: t('cad3d.dialog.start-radius-m'), param: 'radius', value: options.defaultValue ?? '0.1' },
+      { label: t('cad3d.dialog.end-radius-m-used-with-different-ends'), param: 'endRadius', value: '0.05' },
       {
-        label: '变半径控制点（t:半径，逗号分隔）',
+        label: t('cad3d.dialog.variable-radius-control-points-t-radius-comma'),
         param: 'radiusLaw',
         control: 'textarea',
         value: '0:0.02, 0.5:0.05, 1:0.02',
       },
     ],
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -2911,17 +2912,17 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
     fields: [
       {
         key: 'continuity',
-        label: '连续性',
+        label: t('cad3d.dialog.continuity'),
         parse: (text) => (text === 'G1' || text === 'G2' ? text : undefined),
       },
       {
         key: 'radiusMode',
-        label: '半径规律',
+        label: t('cad3d.dialog.radius-mode'),
         parse: (text) => (SURFACE_BLEND_RADIUS_MODES.includes(text) ? text : undefined),
       },
       {
         key: 'radius',
-        label: '起点半径',
+        label: t('cad3d.dialog.start-radius'),
         // 空值给 0：只用变半径时这个输入不参与，不能因为它是空就拦住提交；
         // 需要它的半径规律会在 validate 里报"必须大于 0"。
         parse: (text) => {
@@ -2932,7 +2933,7 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
       },
       {
         key: 'endRadius',
-        label: '终点半径',
+        label: t('cad3d.dialog.end-radius'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return 0
           const value = Number(text.trim())
@@ -2941,20 +2942,20 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
       },
       {
         key: 'radiusLaw',
-        label: '变半径控制点',
+        label: t('cad3d.dialog.variable-radius-control-points'),
         parse: (text) => (typeof text === 'string' ? text : undefined),
       },
     ],
     validate: (values) => {
       if (values.continuity !== 'G1' && values.continuity !== 'G2') {
-        return { message: '连续性只支持 G1 / G2。', index: 0 }
+        return { message: t('cad3d.dialog.only-g1-g2-continuity-is-supported'), index: 0 }
       }
       if (!SURFACE_BLEND_RADIUS_MODES.includes(values.radiusMode)) {
-        return { message: '半径规律只支持常量 / 两端不同 / 沿边变半径。', index: 1 }
+        return { message: t('cad3d.dialog.radius-mode-supports-only-constant-different'), index: 1 }
       }
       if (values.radiusMode === 'constant') {
         if (typeof values.radius !== 'number' || !(values.radius > 0)) {
-          return { message: '常量半径必须大于 0（米）。', index: 2 }
+          return { message: t('cad3d.dialog.constant-radius-must-be-greater-than-0-meters'), index: 2 }
         }
         return null
       }
@@ -2965,14 +2966,14 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
           typeof values.endRadius !== 'number' ||
           !(values.endRadius > 0)
         ) {
-          return { message: '两端不同半径需要起点/终点半径都大于 0（米）。', index: 2 }
+          return { message: t('cad3d.dialog.different-end-radii-require-both-start-and-end'), index: 2 }
         }
         return null
       }
       const points = parseBlendRadiusPoints(values.radiusLaw)
       if (points === null) {
         return {
-          message: '变半径控制点格式应为“t:半径, t:半径”（至少 2 个，t ∈ [0,1]）。',
+          message: t('cad3d.dialog.variable-radius-control-points-must-use-the'),
           index: 4,
         }
       }
@@ -2980,7 +2981,7 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
       for (const point of points) {
         if (point.t < 0 || point.t > 1 || point.t <= previous || !(point.radius > 0)) {
           return {
-            message: '变半径控制点的 t 必须严格递增且在 [0,1]，半径必须大于 0。',
+            message: t('cad3d.dialog.variable-radius-control-point-t-values-must'),
             index: 4,
           }
         }
@@ -2988,7 +2989,7 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
       }
       if (points[0].t !== 0 || points[points.length - 1].t !== 1) {
         return {
-          message: '变半径控制点必须覆盖整条边：首点 t=0、末点 t=1。',
+          message: t('cad3d.dialog.variable-radius-control-points-must-cover-the'),
           index: 4,
         }
       }
@@ -3009,9 +3010,9 @@ export function openSurfaceBlendEdgeDialog(api, options = {}) {
               }
             : { radiusLaw: { type: 'variable', points: parseBlendRadiusPoints(values.radiusLaw) } }),
       }),
-    actionText: '边混接',
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    actionText: t('cad3d.dialog.edge-blend'),
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   return { ok: true, opened: true }
 }
@@ -3027,42 +3028,42 @@ export function openSurfaceBlendSurfaceDialog(api, options = {}) {
   const objectLabel =
     typeof options.objectLabel === 'string' && options.objectLabel !== ''
       ? options.objectLabel
-      : '多重曲面'
+      : t('cad3d.panel.polysurface')
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_BLEND_SURFACE_DIALOG_ID,
-    title: '混接曲面',
-    description: `${objectLabel}：在选中的 ${String(edgeCount)} 条开放边界边之间生成过渡面。`,
+    title: t('cad3d.dialog.blend-surface'),
+    description: t('cad3d.dialog.p0-create-a-transition-surface-between-the-p1', { p0: objectLabel, p1: String(edgeCount) }),
     dialogKind: 'surface-blend',
-    actionText: '混接曲面',
+    actionText: t('cad3d.dialog.blend-surface'),
     hintText:
-      'Surface Blend 使用 OCCT BRepOffsetAPI_MakeFilling：两条边必须是同一个自由'
-      + '边界环上的开放边界边（相邻面恰好 1 张）。G1 由支撑面相切约束计算，实测'
-      + '法向角误差超阈值时明确失败（不把“接近”说成“相切”）；G2 本批不支持。'
-      + '输出“壳”会与输入形状缝合，闭合时成为实体；输出“面”只保留混接面。',
+      t('cad3d.dialog.surface-blend-uses-occt-brepoffsetapi')
+      + t('cad3d.dialog.boundary-loop-each-with-exactly-1-adjacent-face')
+      + t('cad3d.dialog.normal-angle-error-exceeding-the-threshold')
+      + t('cad3d.dialog.output-shell-stitches-onto-the-input-shapes-and'),
     fields: [
       {
-        label: '连续性',
+        label: t('cad3d.dialog.continuity'),
         param: 'continuity',
         control: 'select',
         value: 'G1',
         options: [
-          { value: 'G0', label: 'G0（只贴合边界）' },
-          { value: 'G1', label: 'G1（与支撑面相切）' },
+          { value: 'G0', label: t('cad3d.dialog.g0-boundary-fit-only') },
+          { value: 'G1', label: t('cad3d.dialog.g1-tangent-to-support-faces') },
         ],
       },
       {
-        label: '输出',
+        label: t('cad3d.dialog.output'),
         param: 'output',
         control: 'select',
         value: 'shell',
         options: [
-          { value: 'shell', label: '壳/实体（与输入缝合）' },
-          { value: 'face', label: '只有混接面' },
+          { value: 'shell', label: t('cad3d.dialog.shell-solid-stitched-to-inputs') },
+          { value: 'face', label: t('cad3d.dialog.blend-surface-only') },
         ],
       },
     ],
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3071,28 +3072,28 @@ export function openSurfaceBlendSurfaceDialog(api, options = {}) {
     fields: [
       {
         key: 'continuity',
-        label: '连续性',
+        label: t('cad3d.dialog.continuity'),
         parse: (text) => (text === 'G0' || text === 'G1' ? text : undefined),
       },
       {
         key: 'output',
-        label: '输出',
+        label: t('cad3d.dialog.output'),
         parse: (text) => (text === 'face' || text === 'shell' ? text : undefined),
       },
     ],
     validate: (values) => {
       if (values.continuity !== 'G0' && values.continuity !== 'G1') {
-        return { message: '连续性只支持 G0 / G1（G2 明确不支持）。', index: 0 }
+        return { message: t('cad3d.dialog.only-g0-g1-continuity-is-supported-g2-is'), index: 0 }
       }
       if (values.output !== 'face' && values.output !== 'shell') {
-        return { message: '输出只支持壳/实体或混接面。', index: 1 }
+        return { message: t('cad3d.dialog.output-supports-only-shell-solid-or-blend'), index: 1 }
       }
       return null
     },
     perform: (values) => options.perform(values),
-    actionText: '混接曲面',
-    submitText: '预览并应用',
-    busyText: '预览中…',
+    actionText: t('cad3d.dialog.blend-surface'),
+    submitText: t('cad3d.dialog.preview-and-apply'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   return { ok: true, opened: true }
 }
@@ -3107,25 +3108,25 @@ export function openSurfaceEdgeDialog(api, options = {}) {
   const boundaries = Array.isArray(options.boundaries) ? options.boundaries : []
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_EDGE_DIALOG_ID,
-    title: '边缘曲面',
-    description: `按选择顺序用 ${boundaries.length} 条边界建面。`,
+    title: t('cad3d.dialog.edge-surface'),
+    description: t('cad3d.dialog.build-a-surface-from-p0-boundary-curves-in', { p0: boundaries.length }),
     dialogKind: 'surface-edge-srf',
-    actionText: '边缘曲面',
+    actionText: t('cad3d.dialog.edge-surface'),
     hintText:
       options.hintText ??
-      '2 条边界建直纹面，3–4 条边界建边界约束填充面；来源曲线保留，一条 undo。',
+      t('cad3d.dialog.n-2-boundaries-build-a-ruled-surface-3-4-build'),
     fields: [],
-    submitText: '建面',
-    busyText: '预览中…',
+    submitText: t('cad3d.dialog.build-surface'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
   wireForm(api, shell, {
     fields: [],
     perform: () => options.perform(),
-    actionText: '边缘曲面',
-    submitText: '建面',
-    busyText: '预览中…',
+    actionText: t('cad3d.dialog.edge-surface'),
+    submitText: t('cad3d.dialog.build-surface'),
+    busyText: t('cad3d.dialog.previewing'),
   })
   return { ok: true, opened: true }
 }
@@ -3157,72 +3158,72 @@ export function openSurfaceMatchDialog(api, options = {}) {
   const sourceLabel =
     typeof options.sourceLabel === 'string' && options.sourceLabel !== ''
       ? options.sourceLabel
-      : '源面'
+      : t('cad3d.dialog.source-surface')
   const targetLabel =
     typeof options.targetLabel === 'string' && options.targetLabel !== ''
       ? options.targetLabel
-      : '目标面'
+      : t('cad3d.dialog.target-surface')
   const defaults = options.defaultValue ?? {}
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_MATCH_DIALOG_ID,
-    title: '匹配曲面',
-    description: `把 ${sourceLabel} 的边界匹配到 ${targetLabel} 的边界。`,
+    title: t('cad3d.dialog.match-surface'),
+    description: t('cad3d.dialog.match-the-boundary-of-p0-to-the-boundary-of-p1', { p0: sourceLabel, p1: targetLabel }),
     dialogKind: 'surface-match',
-    actionText: '匹配曲面',
+    actionText: t('cad3d.dialog.match-surface'),
     hintText:
       options.hintText ??
-      '只支持非有理 NURBS 控制网面，且两侧沿边次数/极点数目相同（G1/G2 还需跨边界' +
-      '方向同规格）：匹配直接复制目标边界整行极点，结果由原生 OCCT 实测缝隙/法向夹角/' +
-      '主曲率差，做不到就明确拒绝，不做近似。成功后只改源面极点（一条 undo）。',
+      t('cad3d.dialog.only-non-rational-nurbs-control-net-surfaces') +
+      t('cad3d.dialog.across-boundary-specifications-matching') +
+      t('cad3d.dialog.principal-curvature-difference-and-rejects'),
     fields: [
       {
         key: 'continuity',
         control: 'select',
-        label: '连续级别',
+        label: t('cad3d.dialog.continuity-level'),
         param: 'continuity',
         value: defaults.continuity ?? 'G1',
         options: [
-          { value: 'G0', label: 'G0 位置（只对齐边界）' },
-          { value: 'G1', label: 'G1 切向（同规格时可精确）' },
-          { value: 'G2', label: 'G2 曲率（两侧跨边界同规格时可精确）' },
+          { value: 'G0', label: t('cad3d.dialog.g0-position-align-boundary-only') },
+          { value: 'G1', label: t('cad3d.dialog.g1-tangent-exact-when-specifications-match') },
+          { value: 'G2', label: t('cad3d.dialog.g2-curvature-exact-when-both-sides-match-across') },
         ],
       },
       {
         key: 'sourceSide',
         control: 'select',
-        label: '源面边',
+        label: t('cad3d.dialog.source-edge'),
         param: 'sourceSide',
         value: defaults.sourceSide ?? 'v0',
         options: [
-          { value: 'v0', label: 'V=0 边' },
-          { value: 'v1', label: 'V=1 边' },
-          { value: 'u0', label: 'U=0 边' },
-          { value: 'u1', label: 'U=1 边' },
+          { value: 'v0', label: t('cad3d.dialog.v-0-edge') },
+          { value: 'v1', label: t('cad3d.dialog.v-1-edge') },
+          { value: 'u0', label: t('cad3d.dialog.u-0-edge') },
+          { value: 'u1', label: t('cad3d.dialog.u-1-edge') },
         ],
       },
       {
         key: 'targetSide',
         control: 'select',
-        label: '目标面边',
+        label: t('cad3d.dialog.target-edge'),
         param: 'targetSide',
         value: defaults.targetSide ?? 'v0',
         options: [
-          { value: 'v0', label: 'V=0 边' },
-          { value: 'v1', label: 'V=1 边' },
-          { value: 'u0', label: 'U=0 边' },
-          { value: 'u1', label: 'U=1 边' },
+          { value: 'v0', label: t('cad3d.dialog.v-0-edge') },
+          { value: 'v1', label: t('cad3d.dialog.v-1-edge') },
+          { value: 'u0', label: t('cad3d.dialog.u-0-edge') },
+          { value: 'u1', label: t('cad3d.dialog.u-1-edge') },
         ],
       },
       {
         key: 'keepTarget',
         control: 'checkbox',
-        label: '保留目标面（取消 = 同一条 undo 里删除目标对象）',
+        label: t('cad3d.dialog.keep-target-surface-unchecked-delete-the-target'),
         param: 'keepTarget',
         value: defaults.keepTarget !== false,
       },
     ],
-    submitText: '匹配',
-    busyText: '匹配中…',
+    submitText: t('cad3d.dialog.match'),
+    busyText: t('cad3d.dialog.matching'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3231,41 +3232,41 @@ export function openSurfaceMatchDialog(api, options = {}) {
     fields: [
       {
         key: 'continuity',
-        label: '连续级别',
+        label: t('cad3d.dialog.continuity-level'),
         parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
       },
       {
         key: 'sourceSide',
-        label: '源面边',
+        label: t('cad3d.dialog.source-edge'),
         parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
       },
       {
         key: 'targetSide',
-        label: '目标面边',
+        label: t('cad3d.dialog.target-edge'),
         parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
       },
       {
         key: 'keepTarget',
-        label: '保留目标面',
+        label: t('cad3d.dialog.keep-target-surface'),
         parse: (value) => value === true,
       },
     ],
     validate: (values) => {
       for (const [key, label] of [
-        ['continuity', '连续级别'],
-        ['sourceSide', '源面边'],
-        ['targetSide', '目标面边'],
+        ['continuity', t('cad3d.dialog.continuity-level')],
+        ['sourceSide', t('cad3d.dialog.source-edge')],
+        ['targetSide', t('cad3d.dialog.target-edge')],
       ]) {
         if (typeof values[key] !== 'string' || values[key] === '') {
-          return { message: `${label}必须是有效选项。` }
+          return { message: t('cad3d.dialog.p0-must-be-a-valid-option', { p0: label }) }
         }
       }
       return null
     },
     perform: (values) => options.perform(values),
-    actionText: '匹配曲面',
-    submitText: '匹配',
-    busyText: '匹配中…',
+    actionText: t('cad3d.dialog.match-surface'),
+    submitText: t('cad3d.dialog.match'),
+    busyText: t('cad3d.dialog.matching'),
   })
   return { ok: true, opened: true }
 }
@@ -3298,33 +3299,33 @@ export function openSurfaceTrimDialog(api, options = {}) {
   const surfaceLabel =
     typeof options.surfaceLabel === 'string' && options.surfaceLabel !== ''
       ? options.surfaceLabel
-      : '选中曲面'
+      : t('cad3d.dialog.selected-surface')
   const cplaneLabel =
     typeof options.cplaneLabel === 'string' && options.cplaneLabel !== ''
       ? options.cplaneLabel
-      : '当前工作平面'
+      : t('cad3d.dialog.current-cplane')
   const hintText =
     typeof options.hintText === 'string' && options.hintText !== ''
       ? options.hintText
-      : `曲面：${surfaceLabel}。平面 = ${cplaneLabel} 沿法向偏移 offset（米，` +
-        `−${limit}..${limit}）；保留侧决定留法向一侧还是反向一侧。` +
-        '结果作为新的 B-rep 结果，源曲面保留。'
+      : t('cad3d.dialog.surface-p0-plane-p1-offset-along-its-normal-by', { p0: surfaceLabel, p1: cplaneLabel }) +
+        t('cad3d.dialog.p0-p1-keep-side-chooses-the-normal-side-or-the', { p0: limit, p1: limit }) +
+        t('cad3d.dialog.the-result-is-a-new-b-rep-result-the-source')
 
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_TRIM_DIALOG_ID,
-    title: '修剪曲面',
-    description: `按 ${cplaneLabel} 修剪 ${surfaceLabel}，单位米（m）。`,
+    title: t('cad3d.dialog.trim-surface'),
+    description: t('cad3d.dialog.trim-p1-by-p0-in-meters-m', { p0: cplaneLabel, p1: surfaceLabel }),
     dialogKind: 'surface-trim',
-    actionText: '修剪曲面',
+    actionText: t('cad3d.dialog.trim-surface'),
     hintText,
     fields: [
       {
-        label: `平面偏移（m，−${limit}..${limit}）`,
+        label: t('cad3d.dialog.plane-offset-m-p0-p1', { p0: limit, p1: limit }),
         param: 'offset',
         value: '0',
       },
       {
-        label: '保留侧',
+        label: t('cad3d.dialog.keep-side'),
         param: 'keepSide',
         control: 'select',
         value: 'positive',
@@ -3334,8 +3335,8 @@ export function openSurfaceTrimDialog(api, options = {}) {
         })),
       },
     ],
-    submitText: '修剪',
-    busyText: '计算中…',
+    submitText: t('cad3d.dialog.trim'),
+    busyText: t('cad3d.dialog.computing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3344,7 +3345,7 @@ export function openSurfaceTrimDialog(api, options = {}) {
     fields: [
       {
         key: 'offset',
-        label: `平面偏移（m，−${limit}..${limit}）`,
+        label: t('cad3d.dialog.plane-offset-m-p0-p1', { p0: limit, p1: limit }),
         // 空值/非数字统一在 validate 里报范围原因，避免通用解析器先给一句
         // "不是有效数字"把真正可操作的范围提示盖掉。
         parse: (text) => {
@@ -3352,29 +3353,29 @@ export function openSurfaceTrimDialog(api, options = {}) {
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '米制小数',
+        hint: t('cad3d.dialog.decimal-in-meters'),
       },
       {
         key: 'keepSide',
-        label: '保留侧',
+        label: t('cad3d.dialog.keep-side'),
         parse: (text) =>
           SURFACE_TRIM_KEEP_SIDES.includes(text) ? text : undefined,
       },
     ],
     validate: (values) => {
       if (typeof values.offset !== 'number' || !Number.isFinite(values.offset)) {
-        return { message: '平面偏移必须是有效数字（米）。', index: 0 }
+        return { message: t('cad3d.dialog.plane-offset-must-be-a-valid-number-meters'), index: 0 }
       }
       if (Math.abs(values.offset) > limit) {
-        return { message: `平面偏移必须在 ±${limit} m 以内。`, index: 0 }
+        return { message: t('cad3d.dialog.plane-offset-must-be-within-p0-m', { p0: limit }), index: 0 }
       }
       return null
     },
     perform: (values) =>
       options.perform({ offset: values.offset, keepSide: values.keepSide }),
-    actionText: '修剪曲面',
-    submitText: '修剪',
-    busyText: '计算中…',
+    actionText: t('cad3d.dialog.trim-surface'),
+    submitText: t('cad3d.dialog.trim'),
+    busyText: t('cad3d.dialog.computing'),
   })
   return { ok: true, opened: true }
 }
@@ -3405,33 +3406,33 @@ export function openSurfaceTrimCurveDialog(api, options = {}) {
   const surfaceLabel =
     typeof options.surfaceLabel === 'string' && options.surfaceLabel !== ''
       ? options.surfaceLabel
-      : '选中曲面'
+      : t('cad3d.dialog.selected-surface')
   const cutters = Array.isArray(options.cutterLabels)
     ? options.cutterLabels.filter((label) => typeof label === 'string' && label !== '')
     : []
   const hintText =
     typeof options.hintText === 'string' && options.hintText !== ''
       ? options.hintText
-      : `曲面：${surfaceLabel}；边界：${cutters.length > 0 ? cutters.join('、') : '（未选）'}。` +
-        '保留侧 inside = 每一条边界圈出的区域内部（多条边界取交集）；outside = 同时避开这些区域。' +
-        '结果写成 trimmed-surface 文档对象（source + cutters 历史，一条 undo）；来源曲面不改动。'
+      : t('cad3d.dialog.surface-p0-boundary-p1', { p0: surfaceLabel, p1: cutters.length > 0 ? cutters.join('、') : t('cad3d.dialog.none-selected') }) +
+        t('cad3d.dialog.keep-side-inside-inside-every-region-enclosed') +
+        t('cad3d.dialog.the-result-is-written-as-a-trimmed-surface')
   const capabilityText =
     typeof options.capabilityText === 'string' && options.capabilityText !== ''
       ? options.capabilityText
-      : '内核能力：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；' +
-        '内核级 trimHistory / untrim 是 native-only 能力，wasm 恒不可用——' +
-        '本命令的历史与恢复由文档对象提供，不依赖内核反修剪。'
+      : t('cad3d.dialog.kernel-capability-trim-by-curve-requires-closed') +
+        t('cad3d.dialog.kernel-level-trimhistory-untrim-are-native-only') +
+        t('cad3d.dialog.this-command-s-history-and-restoration-are')
 
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_TRIM_CURVE_DIALOG_ID,
-    title: '按曲线修剪',
-    description: `用 ${cutters.length > 0 ? cutters.length : '选中'} 条闭合边界修剪 ${surfaceLabel}。`,
+    title: t('cad3d.dialog.trim-by-curve'),
+    description: t('cad3d.dialog.trim-p1-with-p0-closed-boundaries', { p0: cutters.length > 0 ? cutters.length : t('cad3d.dialog.selected'), p1: surfaceLabel }),
     dialogKind: 'surface-trim-curve',
-    actionText: '按曲线修剪',
+    actionText: t('cad3d.dialog.trim-by-curve'),
     hintText: `${hintText} ${capabilityText}`,
     fields: [
       {
-        label: '保留侧',
+        label: t('cad3d.dialog.keep-side'),
         param: 'keep',
         control: 'select',
         value: 'inside',
@@ -3441,8 +3442,8 @@ export function openSurfaceTrimCurveDialog(api, options = {}) {
         })),
       },
     ],
-    submitText: '修剪',
-    busyText: '修剪中…',
+    submitText: t('cad3d.dialog.trim'),
+    busyText: t('cad3d.dialog.trimming'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3451,18 +3452,18 @@ export function openSurfaceTrimCurveDialog(api, options = {}) {
     fields: [
       {
         key: 'keep',
-        label: '保留侧',
+        label: t('cad3d.dialog.keep-side'),
         parse: (text) => (SURFACE_TRIM_CURVE_KEEPS.includes(text) ? text : undefined),
       },
     ],
     perform: (values) => options.perform({ keep: values.keep }),
-    actionText: '按曲线修剪',
-    submitText: '修剪',
-    busyText: '修剪中…',
+    actionText: t('cad3d.dialog.trim-by-curve'),
+    submitText: t('cad3d.dialog.trim'),
+    busyText: t('cad3d.dialog.trimming'),
     // 预览/内核失败留在表单里（零写入）：用户改保留侧/边界可以直接重试。
     inlineFailure: true,
     onSuccess: () => {
-      api.notify?.('已按曲线修剪：来源曲面保留，trimmed-surface 已写入（一条 undo）。', 'info')
+      api.notify?.(t('cad3d.dialog.trimmed-by-curve-the-source-surface-is-kept-and'), 'info')
     },
   })
   return { ok: true, opened: true }
@@ -3484,7 +3485,7 @@ export function openSurfaceTrimCurveDialog(api, options = {}) {
 export function openSurfaceJoinDialog(api, options = {}) {
   const sources = Array.isArray(options.sources) ? options.sources.filter((entry) => entry?.id) : []
   if (sources.length < 2) {
-    const message = `连接曲面至少需要 2 个曲面（当前 ${sources.length} 个）。`
+    const message = t('cad3d.dialog.joining-surfaces-requires-at-least-2-surfaces', { p0: sources.length })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -3493,20 +3494,20 @@ export function openSurfaceJoinDialog(api, options = {}) {
   const hintText =
     typeof options.hintText === 'string' && options.hintText !== ''
       ? options.hintText
-      : `来源：${sources.map(labelOf).join('、')}。` +
-        '结果写成 joined-surface 文档对象（保留 sources 历史，一条 undo）；' +
-        '与「缝合曲面…」不同——缝合只产生内核 B-rep 结果，不写文档。'
+      : t('cad3d.dialog.sources-p0', { p0: sources.map(labelOf).join('、') }) +
+        t('cad3d.dialog.the-result-is-written-as-a-joined-surface') +
+        t('cad3d.dialog.unlike-sew-surfaces-sewing-produces-only-a')
 
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_JOIN_DIALOG_ID,
-    title: '连接曲面（保留历史）',
-    description: `把 ${sources.length} 个曲面连接成一个文档对象。`,
+    title: t('cad3d.dialog.join-surfaces-keep-history'),
+    description: t('cad3d.dialog.join-p0-surfaces-into-one-document-object', { p0: sources.length }),
     dialogKind: 'surface-join',
-    actionText: '连接曲面',
+    actionText: t('cad3d.dialog.join-surfaces'),
     hintText,
     fields: [],
-    submitText: '连接',
-    busyText: '连接中…',
+    submitText: t('cad3d.command.geo.join.title'),
+    busyText: t('cad3d.dialog.joining'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3514,12 +3515,12 @@ export function openSurfaceJoinDialog(api, options = {}) {
   wireForm(api, shell, {
     fields: [],
     perform: () => options.perform(),
-    actionText: '连接曲面',
-    submitText: '连接',
-    busyText: '连接中…',
+    actionText: t('cad3d.dialog.join-surfaces'),
+    submitText: t('cad3d.command.geo.join.title'),
+    busyText: t('cad3d.dialog.joining'),
     inlineFailure: true,
     onSuccess: () => {
-      api.notify?.('已连接曲面：来源保留，joined-surface 已写入（一条 undo）。', 'info')
+      api.notify?.(t('cad3d.dialog.joined-surfaces-sources-kept-joined-surface'), 'info')
     },
   })
   return { ok: true, opened: true }
@@ -3551,25 +3552,25 @@ function normalizeProfile(profile) {
 export function openExtrudeSurfaceDialog(api, options = {}) {
   const profile = normalizeProfile(options.profile)
   if (profile === null) {
-    const message = '创建拉伸面需要先拾取至少 3 个不重复的点作为闭合轮廓。'
+    const message = t('cad3d.dialog.creating-an-extruded-surface-requires-picking')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
 
   const shell = openDialogShell(api, {
     id: GEO_EXTRUDE_SURFACE_DIALOG_ID,
-    title: '拉伸面',
-    description: `轮廓 ${profile.length} 个点，输入拉伸向量，单位米（m）。`,
+    title: t('cad3d.dialog.extrude-surface'),
+    description: t('cad3d.dialog.profile-has-p0-points-enter-the-extrusion', { p0: profile.length }),
     dialogKind: 'extrude-surface',
-    actionText: '创建拉伸面',
-    hintText: `轮廓：${profile.join('、')}（按点选顺序闭合）。向量长度必须大于 0。`,
+    actionText: t('cad3d.dialog.create-extrude-surface'),
+    hintText: t('cad3d.dialog.profile-p0-closed-in-pick-order-the-vector', { p0: profile.join('、') }),
     fields: [
-      { key: 'dx', label: 'X 分量（m）', param: 'dx', value: '0' },
-      { key: 'dy', label: 'Y 分量（m）', param: 'dy', value: '0' },
-      { key: 'dz', label: 'Z 分量（m）', param: 'dz', value: '1' },
+      { key: 'dx', label: t('cad3d.dialog.x-component-m'), param: 'dx', value: '0' },
+      { key: 'dy', label: t('cad3d.dialog.y-component-m'), param: 'dy', value: '0' },
+      { key: 'dz', label: t('cad3d.dialog.z-component-m'), param: 'dz', value: '1' },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -3578,14 +3579,14 @@ export function openExtrudeSurfaceDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'dx', label: 'X 分量（m）' },
-      { key: 'dy', label: 'Y 分量（m）' },
-      { key: 'dz', label: 'Z 分量（m）' },
+      { key: 'dx', label: t('cad3d.dialog.x-component-m') },
+      { key: 'dy', label: t('cad3d.dialog.y-component-m') },
+      { key: 'dz', label: t('cad3d.dialog.z-component-m') },
     ],
     validate: (values) =>
       Math.hypot(values.dx, values.dy, values.dz) > 0
         ? null
-        : { message: '拉伸向量长度必须大于 0（dx/dy/dz 不能全为 0）。', index: 2 },
+        : { message: t('cad3d.dialog.extrusion-vector-length-must-be-greater-than-0'), index: 2 },
     perform: (values) =>
       options.session.create({
         kind: 'extrude-surface',
@@ -3594,11 +3595,11 @@ export function openExtrudeSurfaceDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建拉伸面${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-extrude-surface-p0', { p0: created }), 'info')
     },
-    actionText: '创建拉伸面',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-extrude-surface'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -3613,29 +3614,29 @@ export function openExtrudeSurfaceDialog(api, options = {}) {
 export function openRevolveSurfaceDialog(api, options = {}) {
   const profile = normalizeProfile(options.profile)
   if (profile === null) {
-    const message = '创建旋转面需要先拾取至少 3 个不重复的点作为闭合轮廓。'
+    const message = t('cad3d.dialog.creating-a-revolved-surface-requires-picking-at')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
 
   const shell = openDialogShell(api, {
     id: GEO_REVOLVE_SURFACE_DIALOG_ID,
-    title: '旋转面',
-    description: `轮廓 ${profile.length} 个点，输入旋转轴与角度（°）。`,
+    title: t('cad3d.dialog.revolve-surface'),
+    description: t('cad3d.dialog.profile-has-p0-points-enter-the-rotation-axis', { p0: profile.length }),
     dialogKind: 'revolve-surface',
-    actionText: '创建旋转面',
-    hintText: `轮廓：${profile.join('、')}（按点选顺序闭合）。方向向量不能为零，角度在 (0, 360]。`,
+    actionText: t('cad3d.dialog.create-revolve-surface'),
+    hintText: t('cad3d.dialog.profile-p0-closed-in-pick-order-the-direction', { p0: profile.join('、') }),
     fields: [
-      { key: 'ox', label: '轴原点 X（m）', param: 'ox', value: '0' },
-      { key: 'oy', label: '轴原点 Y（m）', param: 'oy', value: '0' },
-      { key: 'oz', label: '轴原点 Z（m）', param: 'oz', value: '0' },
-      { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
-      { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
-      { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
-      { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
+      { key: 'ox', label: t('cad3d.dialog.axis-origin-x-m'), param: 'ox', value: '0' },
+      { key: 'oy', label: t('cad3d.dialog.axis-origin-y-m'), param: 'oy', value: '0' },
+      { key: 'oz', label: t('cad3d.dialog.axis-origin-z-m'), param: 'oz', value: '0' },
+      { key: 'dx', label: t('cad3d.dialog.direction-x'), param: 'dx', value: '0' },
+      { key: 'dy', label: t('cad3d.dialog.direction-y'), param: 'dy', value: '0' },
+      { key: 'dz', label: t('cad3d.dialog.direction-z'), param: 'dz', value: '1' },
+      { key: 'angle', label: t('cad3d.dialog.angle'), param: 'angle', value: '360' },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -3644,20 +3645,20 @@ export function openRevolveSurfaceDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'ox', label: '轴原点 X（m）' },
-      { key: 'oy', label: '轴原点 Y（m）' },
-      { key: 'oz', label: '轴原点 Z（m）' },
-      { key: 'dx', label: '方向 X' },
-      { key: 'dy', label: '方向 Y' },
-      { key: 'dz', label: '方向 Z' },
-      { key: 'angle', label: '角度（°）' },
+      { key: 'ox', label: t('cad3d.dialog.axis-origin-x-m') },
+      { key: 'oy', label: t('cad3d.dialog.axis-origin-y-m') },
+      { key: 'oz', label: t('cad3d.dialog.axis-origin-z-m') },
+      { key: 'dx', label: t('cad3d.dialog.direction-x') },
+      { key: 'dy', label: t('cad3d.dialog.direction-y') },
+      { key: 'dz', label: t('cad3d.dialog.direction-z') },
+      { key: 'angle', label: t('cad3d.dialog.angle') },
     ],
     validate: (values) => {
       if (!(Math.hypot(values.dx, values.dy, values.dz) > 0)) {
-        return { message: '旋转轴方向向量不能为零（dx/dy/dz 不能全为 0）。', index: 3 }
+        return { message: t('cad3d.dialog.the-rotation-axis-direction-vector-cannot-be'), index: 3 }
       }
       if (!(values.angle > 0) || values.angle > 360) {
-        return { message: '旋转角必须在 (0, 360] 度之间（360 表示整圈）。', index: 6 }
+        return { message: t('cad3d.dialog.the-rotation-angle-must-be-in-0-360-degrees-360'), index: 6 }
       }
       return null
     },
@@ -3671,11 +3672,11 @@ export function openRevolveSurfaceDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建旋转面${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-revolve-surface-p0', { p0: created }), 'info')
     },
-    actionText: '创建旋转面',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-revolve-surface'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -3692,19 +3693,19 @@ export function openRevolveSurfaceDialog(api, options = {}) {
 const SURFACE_CREATE_NUMERIC_FIELDS = Object.freeze({
   planar: [],
   extrude: [
-    { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
-    { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
-    { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
-    { key: 'distance', label: '距离（m）', param: 'distance', value: '1' },
+    { key: 'dx', label: t('cad3d.dialog.direction-x'), param: 'dx', value: '0' },
+    { key: 'dy', label: t('cad3d.dialog.direction-y'), param: 'dy', value: '0' },
+    { key: 'dz', label: t('cad3d.dialog.direction-z'), param: 'dz', value: '1' },
+    { key: 'distance', label: t('cad3d.dialog.distance-m'), param: 'distance', value: '1' },
   ],
   revolve: [
-    { key: 'ox', label: '轴原点 X（m）', param: 'ox', value: '0' },
-    { key: 'oy', label: '轴原点 Y（m）', param: 'oy', value: '0' },
-    { key: 'oz', label: '轴原点 Z（m）', param: 'oz', value: '0' },
-    { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
-    { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
-    { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
-    { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
+    { key: 'ox', label: t('cad3d.dialog.axis-origin-x-m'), param: 'ox', value: '0' },
+    { key: 'oy', label: t('cad3d.dialog.axis-origin-y-m'), param: 'oy', value: '0' },
+    { key: 'oz', label: t('cad3d.dialog.axis-origin-z-m'), param: 'oz', value: '0' },
+    { key: 'dx', label: t('cad3d.dialog.direction-x'), param: 'dx', value: '0' },
+    { key: 'dy', label: t('cad3d.dialog.direction-y'), param: 'dy', value: '0' },
+    { key: 'dz', label: t('cad3d.dialog.direction-z'), param: 'dz', value: '1' },
+    { key: 'angle', label: t('cad3d.dialog.angle'), param: 'angle', value: '360' },
   ],
   loft: [],
   sweep: [],
@@ -3721,21 +3722,21 @@ const SURFACE_CREATE_NUMERIC_FIELDS = Object.freeze({
 const SURFACE_CREATE_OPTION_FIELDS = Object.freeze([
   {
     key: 'closed',
-    label: '生成选项：闭合 closed（透传）',
+    label: t('cad3d.dialog.generation-option-closed-passed-through'),
     param: 'closed',
     control: 'checkbox',
     value: false,
   },
   {
     key: 'solid',
-    label: '生成选项：实体 solid（透传）',
+    label: t('cad3d.dialog.generation-option-solid-passed-through'),
     param: 'solid',
     control: 'checkbox',
     value: false,
   },
   {
     key: 'extraOptions',
-    label: '额外选项（JSON 扁平标量，可留空）',
+    label: t('cad3d.dialog.extra-options-flat-json-scalars-optional'),
     param: 'extraOptions',
     control: 'textarea',
     rows: 2,
@@ -3747,12 +3748,12 @@ const SURFACE_CREATE_OPTION_FIELDS = Object.freeze([
 
 const SURFACE_CREATE_HINTS = Object.freeze({
   planar:
-    '平面面 = 1 条闭合平面曲线（外边界）。内核 planar 只支持单环；多选会内联报错、零写入。',
-  extrude: '方向向量会先归一化再乘距离；距离必须大于 0。',
-  revolve: '轴方向不能为零；角度在 (0, 360] 度之间，360 表示整圈。',
-  loft: '各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。',
-  sweep: '按闭合性自动识别：闭合的那条是轮廓，开放的那条是轨道；顺序不限。',
-  patch: '按环顺序选 4 条边界曲线；2–3 条会内联报错并零写入（v4 只支持四边）。',
+    t('cad3d.dialog.planar-surface-1-closed-planar-curve-outer'),
+  extrude: t('cad3d.dialog.the-direction-vector-is-normalized-before'),
+  revolve: t('cad3d.dialog.the-axis-direction-cannot-be-zero-the-angle-is'),
+  loft: t('cad3d.dialog.all-profiles-must-have-the-same-vertex-count'),
+  sweep: t('cad3d.dialog.detected-automatically-by-closure-the-closed'),
+  patch: t('cad3d.dialog.select-4-boundary-curves-in-loop-order-2-3'),
 })
 
 function surfaceCreateFieldIndex(fields, key) {
@@ -3783,7 +3784,7 @@ export function openSurfaceCreateDialog(api, options = {}) {
   const kind = options.kind
   const label = SURFACE_CREATE_LABELS[kind]
   if (label === undefined) {
-    const message = `未知的曲面创建类型：${String(kind)}。`
+    const message = t('cad3d.dialog.unknown-surface-creation-type-p0', { p0: String(kind) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -3796,28 +3797,28 @@ export function openSurfaceCreateDialog(api, options = {}) {
   const selectionText =
     typeof options.selectionText === 'string' && options.selectionText !== ''
       ? options.selectionText
-      : '按当前选择创建。'
+      : t('cad3d.dialog.create-from-the-current-selection')
   const hintText =
     typeof options.hintText === 'string' && options.hintText !== ''
       ? options.hintText
       : kind === 'planar'
-        ? `${SURFACE_CREATE_HINTS[kind]} 平面面 v4 schema 没有 options 字段，因此不提供生成选项。`
+        ? t('cad3d.dialog.the-p0-planar-surface-v4-schema-has-no-options', { p0: SURFACE_CREATE_HINTS[kind] })
         : SURFACE_CREATE_HINTS[kind]
 
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_CREATE_DIALOG_IDS[kind],
-    title: `创建${label}`,
-    description: `${selectionText}；提交时按当前选择复核，失败不写文档。`,
+    title: t('cad3d.dialog.create-p0', { p0: label }),
+    description: t('cad3d.dialog.p0-the-current-selection-is-rechecked-on-submit', { p0: selectionText }),
     dialogKind: `surface-${kind}`,
-    actionText: `创建${label}`,
+    actionText: t('cad3d.dialog.create-p0', { p0: label }),
     hintText:
       `${selectionText}。${hintText}` +
       (kind === 'planar'
         ? ''
-        : ' 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。'),
+        : t('cad3d.dialog.generation-options-closed-solid-extra-json-are')),
     fields,
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -3834,11 +3835,11 @@ export function openSurfaceCreateDialog(api, options = {}) {
       ...(kind === 'planar'
         ? []
         : [
-            { key: 'closed', label: '闭合 closed', parse: (value) => value === true },
-            { key: 'solid', label: '实体 solid', parse: (value) => value === true },
+            { key: 'closed', label: t('cad3d.dialog.closed'), parse: (value) => value === true },
+            { key: 'solid', label: t('cad3d.dialog.solid'), parse: (value) => value === true },
             {
               key: 'extraOptions',
-              label: '额外选项',
+              label: t('cad3d.dialog.extra-options'),
               parse: (text) => (typeof text === 'string' ? text : ''),
             },
           ]),
@@ -3880,11 +3881,11 @@ export function openSurfaceCreateDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建${label}${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-p0-p1', { p0: label, p1: created }), 'info')
     },
-    actionText: `创建${label}`,
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-p0', { p0: label }),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -3921,29 +3922,29 @@ export function openSurfaceCreateDialog(api, options = {}) {
 export function openTransformDialog(api, options = {}) {
   const kind = Object.keys(GEO_TRANSFORM_DIALOG_IDS).includes(options.kind) ? options.kind : ''
   if (kind === '') {
-    const message = `未知的变换类型：${String(options.kind)}。`
+    const message = t('cad3d.dialog.unknown-transform-type-p0', { p0: String(options.kind) })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const fields = Array.isArray(options.fields) ? options.fields : []
   if (fields.length === 0) {
-    const message = '变换对话框缺少参数字段。'
+    const message = t('cad3d.dialog.the-transform-dialog-has-no-parameter-fields')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   if (typeof options.perform !== 'function') {
-    const message = '变换对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-transform-dialog-has-no-submit-action')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
-  const submitText = typeof options.submitText === 'string' ? options.submitText : '应用'
-  const busyText = typeof options.busyText === 'string' ? options.busyText : `${submitText}中…`
+  const submitText = typeof options.submitText === 'string' ? options.submitText : t('cad3d.dialog.apply')
+  const busyText = typeof options.busyText === 'string' ? options.busyText : t('cad3d.dialog.p0', { p0: submitText })
   const shell = openDialogShell(api, {
     id: GEO_TRANSFORM_DIALOG_IDS[kind],
     title: options.title,
     description: options.description,
     dialogKind: `transform-${kind}`,
-    actionText: options.actionText ?? '变换',
+    actionText: options.actionText ?? t('cad3d.dialog.transform'),
     hintText: options.hintText ?? '',
     fields,
     submitText,
@@ -3965,7 +3966,7 @@ export function openTransformDialog(api, options = {}) {
     validate: options.validate,
     perform: options.perform,
     onSuccess: options.onSuccess,
-    actionText: options.actionText ?? '变换',
+    actionText: options.actionText ?? t('cad3d.dialog.transform'),
     submitText,
     busyText,
   })
@@ -3988,27 +3989,27 @@ function parseArrayCount(text) {
 }
 
 const MIRROR_PLANE_OPTIONS = Object.freeze([
-  { value: 'cplane', label: '当前 CPlane' },
-  { value: 'world-xy', label: '世界 XY（法向 +Z）' },
-  { value: 'world-yz', label: '世界 YZ（法向 +X）' },
-  { value: 'world-zx', label: '世界 ZX（法向 +Y）' },
+  { value: 'cplane', get label() { return t('cad3d.dialog.option.plane.cplane') } },
+  { value: 'world-xy', get label() { return t('cad3d.dialog.option.plane.world-xy') } },
+  { value: 'world-yz', get label() { return t('cad3d.dialog.option.plane.world-yz') } },
+  { value: 'world-zx', get label() { return t('cad3d.dialog.option.plane.world-zx') } },
 ])
 
 const MIRROR_MODE_OPTIONS = Object.freeze([
-  { value: 'copy', label: '复制（保留源对象）' },
-  { value: 'move', label: '移动（反射原对象）' },
+  { value: 'copy', get label() { return t('cad3d.dialog.option.mode.copy') } },
+  { value: 'move', get label() { return t('cad3d.dialog.option.mode.move') } },
 ])
 
 const ARRAY_MODE_OPTIONS = Object.freeze([
-  { value: 'rect', label: '矩形阵列' },
-  { value: 'ring', label: '环形阵列' },
+  { value: 'rect', get label() { return t('cad3d.dialog.option.array.rect') } },
+  { value: 'ring', get label() { return t('cad3d.dialog.option.array.ring') } },
 ])
 
 const ARRAY_AXIS_OPTIONS = Object.freeze([
-  { value: 'cplane', label: '当前 CPlane 法向' },
-  { value: 'x', label: '世界 X 轴' },
-  { value: 'y', label: '世界 Y 轴' },
-  { value: 'z', label: '世界 Z 轴' },
+  { value: 'cplane', get label() { return t('cad3d.dialog.option.axis.cplane') } },
+  { value: 'x', get label() { return t('cad3d.dialog.option.axis.x') } },
+  { value: 'y', get label() { return t('cad3d.dialog.option.axis.y') } },
+  { value: 'z', get label() { return t('cad3d.dialog.option.axis.z') } },
 ])
 
 /** 阵列矩形/环形两组字段的归属：隐藏时仍参与解析，但只校验当前模式。 */
@@ -4045,29 +4046,29 @@ const ARRAY_FIELD_MODES = Object.freeze({
  */
 export function openMirrorDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '镜像对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-mirror-dialog-has-no-submit-action')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const cplaneName =
     typeof options.cplaneLabel === 'string' && options.cplaneLabel !== ''
       ? options.cplaneLabel
-      : '当前工作平面'
+      : t('cad3d.dialog.current-cplane')
   const fields = [
     {
       key: 'plane',
-      label: '镜像平面',
+      label: t('cad3d.dialog.mirror-plane'),
       control: 'select',
       param: 'plane',
       value: 'cplane',
       parse: parseSelectValue,
       options: MIRROR_PLANE_OPTIONS.map((option) =>
-        option.value === 'cplane' ? { ...option, label: `当前 CPlane（${cplaneName}）` } : option,
+        option.value === 'cplane' ? { ...option, label: t('cad3d.dialog.current-cplane-p0', { p0: cplaneName }) } : option,
       ),
     },
     {
       key: 'mode',
-      label: '模式',
+      label: t('cad3d.dialog.mode'),
       control: 'select',
       param: 'mode',
       value: 'copy',
@@ -4077,16 +4078,16 @@ export function openMirrorDialog(api, options = {}) {
   ]
   const shell = openDialogShell(api, {
     id: GEO_MIRROR_DIALOG_ID,
-    title: '镜像',
-    description: `${options.selectionText ?? '当前选择'}：关于平面反射，复制保留源对象，移动直接反射原对象。`,
+    title: t('cad3d.dialog.mirror'),
+    description: t('cad3d.dialog.p0-reflects-about-a-plane-copy-keeps-the-source', { p0: options.selectionText ?? t('cad3d.dialog.current-selection') }),
     dialogKind: 'mirror',
-    actionText: '镜像',
+    actionText: t('cad3d.dialog.mirror'),
     hintText:
-      '复制 = 用剪贴板克隆选中对象及依赖点后反射（一条 undo，源保留、副本选中）；' +
-      '移动 = 反射点坐标与圆/椭圆法向、拉伸向量、旋转轴、网格顶点（一条 undo）。',
+      t('cad3d.dialog.copy-clone-the-selected-objects-and-their') +
+      t('cad3d.dialog.move-reflect-point-coordinates-circle-ellipse'),
     fields,
-    submitText: '镜像',
-    busyText: '镜像中…',
+    submitText: t('cad3d.dialog.mirror'),
+    busyText: t('cad3d.dialog.mirroring'),
     session: options.session,
     requireMethod: 'updateBatch',
   })
@@ -4101,18 +4102,18 @@ export function openMirrorDialog(api, options = {}) {
     })),
     validate: (values) => {
       if (!MIRROR_PLANE_OPTIONS.some((option) => option.value === values.plane)) {
-        return { message: '请选择一个镜像平面。', index: 0 }
+        return { message: t('cad3d.dialog.select-a-mirror-plane'), index: 0 }
       }
       if (!MIRROR_MODE_OPTIONS.some((option) => option.value === values.mode)) {
-        return { message: '请选择复制或移动模式。', index: 1 }
+        return { message: t('cad3d.dialog.choose-copy-or-move-mode'), index: 1 }
       }
       return null
     },
     perform: options.perform,
     onSuccess: options.onSuccess,
-    actionText: '镜像',
-    submitText: '镜像',
-    busyText: '镜像中…',
+    actionText: t('cad3d.dialog.mirror'),
+    submitText: t('cad3d.dialog.mirror'),
+    busyText: t('cad3d.dialog.mirroring'),
   })
   return { ok: true, opened: true }
 }
@@ -4134,34 +4135,34 @@ export function openMirrorDialog(api, options = {}) {
  */
 export function openArrayDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '阵列对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-array-dialog-has-no-submit-action')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const fields = [
     {
       key: 'mode',
-      label: '阵列模式',
+      label: t('cad3d.dialog.array-mode'),
       control: 'select',
       param: 'mode',
       value: 'rect',
       parse: parseSelectValue,
       options: ARRAY_MODE_OPTIONS,
     },
-    { key: 'countX', label: 'X 数量', param: 'countX', value: '2', parse: parseArrayCount },
-    { key: 'countY', label: 'Y 数量', param: 'countY', value: '2', parse: parseArrayCount },
-    { key: 'countZ', label: 'Z 数量', param: 'countZ', value: '1', parse: parseArrayCount },
-    { key: 'spacingX', label: 'X 间距（m）', param: 'spacingX', value: '1' },
-    { key: 'spacingY', label: 'Y 间距（m）', param: 'spacingY', value: '1' },
-    { key: 'spacingZ', label: 'Z 间距（m）', param: 'spacingZ', value: '0' },
-    { key: 'count', label: '环形数量', param: 'count', value: '4', parse: parseArrayCount },
-    { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
-    { key: 'centerX', label: '中心 X（m）', param: 'centerX', value: '0' },
-    { key: 'centerY', label: '中心 Y（m）', param: 'centerY', value: '0' },
-    { key: 'centerZ', label: '中心 Z（m）', param: 'centerZ', value: '0' },
+    { key: 'countX', label: t('cad3d.dialog.x-count'), param: 'countX', value: '2', parse: parseArrayCount },
+    { key: 'countY', label: t('cad3d.dialog.y-count'), param: 'countY', value: '2', parse: parseArrayCount },
+    { key: 'countZ', label: t('cad3d.dialog.z-count'), param: 'countZ', value: '1', parse: parseArrayCount },
+    { key: 'spacingX', label: t('cad3d.dialog.x-spacing-m'), param: 'spacingX', value: '1' },
+    { key: 'spacingY', label: t('cad3d.dialog.y-spacing-m'), param: 'spacingY', value: '1' },
+    { key: 'spacingZ', label: t('cad3d.dialog.z-spacing-m'), param: 'spacingZ', value: '0' },
+    { key: 'count', label: t('cad3d.dialog.polar-count'), param: 'count', value: '4', parse: parseArrayCount },
+    { key: 'angle', label: t('cad3d.dialog.angle'), param: 'angle', value: '360' },
+    { key: 'centerX', label: t('cad3d.dialog.center-x-m'), param: 'centerX', value: '0' },
+    { key: 'centerY', label: t('cad3d.dialog.center-y-m'), param: 'centerY', value: '0' },
+    { key: 'centerZ', label: t('cad3d.dialog.center-z-m'), param: 'centerZ', value: '0' },
     {
       key: 'axis',
-      label: '旋转轴',
+      label: t('cad3d.dialog.rotation-axis'),
       control: 'select',
       param: 'axis',
       value: 'cplane',
@@ -4171,17 +4172,17 @@ export function openArrayDialog(api, options = {}) {
   ]
   const shell = openDialogShell(api, {
     id: GEO_ARRAY_DIALOG_ID,
-    title: '阵列',
-    description: `${options.selectionText ?? '当前选择'}：复制模式，源对象保留；一次批量创建 = 一条 undo。`,
+    title: t('cad3d.dialog.array'),
+    description: t('cad3d.dialog.p0-copy-mode-keeps-the-source-object-a-single', { p0: options.selectionText ?? t('cad3d.dialog.current-selection') }),
     dialogKind: 'array',
-    actionText: '阵列',
+    actionText: t('cad3d.dialog.array'),
     hintText:
-      '矩形：数量 1–50/向，总数 ≤500；零位移那一份也在副本里。' +
-      '环形：数量 2–200；360° 闭合环步长 360/N，小于 360° 时首尾落在角度边界。' +
-      '所有副本进入当前图层并被选中。',
+      t('cad3d.dialog.rectangular-1-50-per-direction-total-500-the') +
+      t('cad3d.dialog.polar-2-200-a-360-closed-ring-uses-a-360-n-step') +
+      t('cad3d.dialog.all-copies-go-on-the-current-layer-and-are'),
     fields,
-    submitText: '阵列',
-    busyText: '阵列中…',
+    submitText: t('cad3d.dialog.array'),
+    busyText: t('cad3d.dialog.arraying'),
     session: options.session,
     requireMethod: 'createBatch',
   })
@@ -4214,14 +4215,14 @@ export function openArrayDialog(api, options = {}) {
     })),
     validate: (values) => {
       if (!ARRAY_MODE_OPTIONS.some((option) => option.value === values.mode)) {
-        return { message: '请选择矩形或环形阵列。', index: fieldIndexOf.get('mode') }
+        return { message: t('cad3d.dialog.choose-a-rectangular-or-polar-array'), index: fieldIndexOf.get('mode') }
       }
       if (values.mode === 'rect') {
         for (const key of ['countX', 'countY', 'countZ']) {
           const value = values[key]
           if (!Number.isInteger(value) || value < 1 || value > 50) {
             return {
-              message: `${fields[fieldIndexOf.get(key)].label}须为 1–50 的整数。`,
+              message: t('cad3d.dialog.p0-must-be-an-integer-from-1-to-50', { p0: fields[fieldIndexOf.get(key)].label }),
               index: fieldIndexOf.get(key),
             }
           }
@@ -4229,7 +4230,7 @@ export function openArrayDialog(api, options = {}) {
         const total = values.countX * values.countY * values.countZ
         if (total > 500) {
           return {
-            message: `阵列总数 ${total} 超过上限 500；请减少某一方向的数量。`,
+            message: t('cad3d.dialog.the-total-array-count-p0-exceeds-the-limit-of', { p0: total }),
             index: fieldIndexOf.get('countX'),
           }
         }
@@ -4237,26 +4238,26 @@ export function openArrayDialog(api, options = {}) {
       }
       if (!Number.isInteger(values.count) || values.count < 2 || values.count > 200) {
         return {
-          message: '环形数量须为 2–200 的整数。',
+          message: t('cad3d.dialog.the-polar-count-must-be-an-integer-from-2-to-200'),
           index: fieldIndexOf.get('count'),
         }
       }
       if (values.angle < 0 || values.angle > 360) {
         return {
-          message: '环形角度须在 0–360 度之间。',
+          message: t('cad3d.dialog.the-polar-angle-must-be-between-0-and-360'),
           index: fieldIndexOf.get('angle'),
         }
       }
       if (!ARRAY_AXIS_OPTIONS.some((option) => option.value === values.axis)) {
-        return { message: '请选择旋转轴。', index: fieldIndexOf.get('axis') }
+        return { message: t('cad3d.dialog.select-a-rotation-axis'), index: fieldIndexOf.get('axis') }
       }
       return null
     },
     perform: options.perform,
     onSuccess: options.onSuccess,
-    actionText: '阵列',
-    submitText: '阵列',
-    busyText: '阵列中…',
+    actionText: t('cad3d.dialog.array'),
+    submitText: t('cad3d.dialog.array'),
+    busyText: t('cad3d.dialog.arraying'),
   })
   return { ok: true, opened: true }
 }
@@ -4303,24 +4304,24 @@ function normalizeLayerColor(color) {
 export function openLayerNewDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_LAYER_NEW_DIALOG_ID,
-    title: '新建图层',
-    description: '输入图层名称与颜色（可选），新建对象会进入当前图层。',
+    title: t('cad3d.dialog.new-layer'),
+    description: t('cad3d.dialog.enter-a-layer-name-and-optional-color-new'),
     dialogKind: 'layer-new',
-    actionText: '新建图层',
-    hintText: '名称 1–64 字符、不区分大小写唯一；颜色留空表示继承主题色。',
+    actionText: t('cad3d.dialog.new-layer'),
+    hintText: t('cad3d.dialog.names-are-1-64-characters-and-unique-case'),
     fields: [
-      { key: 'name', label: '名称', param: 'name', value: '', inputMode: 'text' },
+      { key: 'name', label: t('cad3d.dialog.name'), param: 'name', value: '', inputMode: 'text' },
       {
         key: 'color',
-        label: '颜色（#RRGGBB）',
+        label: t('cad3d.dialog.color-rrggbb'),
         param: 'color',
         value: '',
         inputMode: 'text',
-        placeholder: '留空 = 继承主题',
+        placeholder: t('cad3d.dialog.empty-inherit-theme'),
       },
     ],
-    submitText: '新建',
-    busyText: '新建中…',
+    submitText: t('cad3d.dialog.create-2'),
+    busyText: t('cad3d.dialog.creating-2'),
     session: options.session,
     requireMethod: 'createLayer',
   })
@@ -4329,15 +4330,15 @@ export function openLayerNewDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'name', label: '名称', parse: parseLayerText, hint: '1–64 字符' },
-      { key: 'color', label: '颜色', parse: parseLayerText, hint: '#RRGGBB 或留空' },
+      { key: 'name', label: t('cad3d.dialog.name'), parse: parseLayerText, hint: t('cad3d.dialog.n-1-64-characters') },
+      { key: 'color', label: t('cad3d.dialog.color'), parse: parseLayerText, hint: t('cad3d.dialog.rrggbb-or-empty') },
     ],
     validate: (values) => {
       if (!isValidLayerName(values.name)) {
-        return { message: '图层名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.the-layer-name-must-be-1-64-characters-non'), index: 0 }
       }
       if (values.color !== '' && !isValidLayerColor(values.color)) {
-        return { message: '颜色必须是 #RRGGBB（6 位十六进制），或留空继承主题。', index: 1 }
+        return { message: t('cad3d.dialog.the-color-must-be-rrggbb-6-hex-digits-or-empty'), index: 1 }
       }
       return null
     },
@@ -4348,11 +4349,11 @@ export function openLayerNewDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`已创建图层${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.created-layer-p0', { p0: created }), 'info')
     },
-    actionText: '新建图层',
-    submitText: '新建',
-    busyText: '新建中…',
+    actionText: t('cad3d.dialog.new-layer'),
+    submitText: t('cad3d.dialog.create-2'),
+    busyText: t('cad3d.dialog.creating-2'),
   })
   return { ok: true, opened: true }
 }
@@ -4371,7 +4372,7 @@ export function openLayerEditDialog(api, options = {}) {
   const document = session?.getState?.()?.document
   const layer = findLayer(document, layerId)
   if (layer === undefined) {
-    const message = `图层 ${layerId === '' ? '（未指定）' : layerId} 不存在，无法编辑。`
+    const message = t('cad3d.dialog.layer-p0-does-not-exist-and-cannot-be-edited', { p0: layerId === '' ? t('cad3d.dialog.unspecified') : layerId })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -4379,24 +4380,24 @@ export function openLayerEditDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_LAYER_EDIT_DIALOG_ID,
-    title: mode === 'color' ? '图层颜色' : '重命名图层',
-    description: `图层 ${layer.id}：修改名称与颜色（颜色 #RRGGBB，留空表示保持不变）。`,
+    title: mode === 'color' ? t('cad3d.dialog.layer-color') : t('cad3d.dialog.rename-layer'),
+    description: t('cad3d.dialog.layer-p0-change-its-name-and-color-color-as', { p0: layer.id }),
     dialogKind: 'layer-edit',
-    actionText: mode === 'color' ? '修改图层颜色' : '重命名图层',
-    hintText: `当前名称：${layer.name}；颜色：${layer.color ?? '继承主题'}。名称 1–64 字符。`,
+    actionText: mode === 'color' ? t('cad3d.dialog.change-layer-color') : t('cad3d.dialog.rename-layer'),
+    hintText: t('cad3d.dialog.current-name-p0-color-p1-name-length-1-64', { p0: layer.name, p1: layer.color ?? t('cad3d.dialog.inherit-theme') }),
     fields: [
-      { key: 'name', label: '名称', param: 'name', value: layer.name, inputMode: 'text' },
+      { key: 'name', label: t('cad3d.dialog.name'), param: 'name', value: layer.name, inputMode: 'text' },
       {
         key: 'color',
-        label: '颜色（#RRGGBB）',
+        label: t('cad3d.dialog.color-rrggbb'),
         param: 'color',
         value: layer.color ?? '',
         inputMode: 'text',
-        placeholder: '留空 = 保持不变',
+        placeholder: t('cad3d.dialog.empty-unchanged'),
       },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
     session,
     requireMethod: 'updateLayer',
   })
@@ -4405,15 +4406,15 @@ export function openLayerEditDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'name', label: '名称', parse: parseLayerText, hint: '1–64 字符' },
-      { key: 'color', label: '颜色', parse: parseLayerText, hint: '#RRGGBB 或留空' },
+      { key: 'name', label: t('cad3d.dialog.name'), parse: parseLayerText, hint: t('cad3d.dialog.n-1-64-characters') },
+      { key: 'color', label: t('cad3d.dialog.color'), parse: parseLayerText, hint: t('cad3d.dialog.rrggbb-or-empty') },
     ],
     validate: (values) => {
       if (!isValidLayerName(values.name)) {
-        return { message: '图层名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.the-layer-name-must-be-1-64-characters-non'), index: 0 }
       }
       if (values.color !== '' && !isValidLayerColor(values.color)) {
-        return { message: '颜色必须是 #RRGGBB（6 位十六进制），或留空保持不变。', index: 1 }
+        return { message: t('cad3d.dialog.the-color-must-be-rrggbb-6-hex-digits-or-empty-2'), index: 1 }
       }
       return null
     },
@@ -4429,14 +4430,14 @@ export function openLayerEditDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       if (result.unchanged === true) {
-        api.notify?.('图层没有改动，未发送请求。', 'info')
+        api.notify?.(t('cad3d.dialog.no-layer-changes-nothing-was-sent'), 'info')
         return
       }
-      api.notify?.(`已更新图层 ${layer.id}。`, 'info')
+      api.notify?.(t('cad3d.dialog.updated-layer-p0', { p0: layer.id }), 'info')
     },
-    actionText: mode === 'color' ? '修改图层颜色' : '重命名图层',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: mode === 'color' ? t('cad3d.dialog.change-layer-color') : t('cad3d.dialog.rename-layer'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -4457,18 +4458,18 @@ export function openAssignLayerDialog(api, options = {}) {
     (id) => typeof id === 'string' && id !== '',
   )
   if (ids.length === 0) {
-    const message = '先选择要移到图层的几何对象。'
+    const message = t('cad3d.dialog.select-the-geometry-objects-to-move-to-a-layer')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   if (layersOf(document).length === 0) {
-    const message = '当前文档没有图层信息，无法移动对象。'
+    const message = t('cad3d.dialog.the-current-document-has-no-layer-information')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const rows = layerRows(document)
   if (rows.length === 0) {
-    const message = '当前文档没有可用的目标图层。'
+    const message = t('cad3d.dialog.the-current-document-has-no-target-layer')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -4480,26 +4481,26 @@ export function openAssignLayerDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_ASSIGN_LAYER_DIALOG_ID,
-    title: '移到图层',
-    description: `把选中的 ${ids.length} 个对象移到一个目标图层。`,
+    title: t('cad3d.dialog.move-to-layer'),
+    description: t('cad3d.dialog.move-the-p0-selected-objects-to-a-target-layer', { p0: ids.length }),
     dialogKind: 'assign-layer',
-    actionText: '移到图层',
-    hintText: `已选 ${ids.length} 个对象（${ids.join('、')}）。`,
+    actionText: t('cad3d.dialog.move-to-layer'),
+    hintText: t('cad3d.dialog.p0-objects-selected-p1', { p0: ids.length, p1: ids.join('、') }),
     fields: [
       {
         key: 'layer',
-        label: '目标图层',
+        label: t('cad3d.dialog.target-layer'),
         param: 'layer',
         control: 'select',
         value: preferred,
         options: rows.map((row) => ({
           value: row.id,
-          label: `${row.name}（${row.count} 个对象）`,
+          label: t('cad3d.dialog.p0-p1-objects', { p0: row.name, p1: row.count }),
         })),
       },
     ],
-    submitText: '移动',
-    busyText: '移动中…',
+    submitText: t('cad3d.dialog.move'),
+    busyText: t('cad3d.dialog.moving'),
     session,
     requireMethod: 'assignLayer',
   })
@@ -4512,14 +4513,14 @@ export function openAssignLayerDialog(api, options = {}) {
     fields: [
       {
         key: 'layer',
-        label: '目标图层',
+        label: t('cad3d.dialog.target-layer'),
         parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
       },
     ],
     validate: (values) =>
       rows.some((row) => row.id === values.layer)
         ? null
-        : { message: '请选择目标图层。', index: 0 },
+        : { message: t('cad3d.dialog.select-a-target-layer'), index: 0 },
     perform: async (values) => {
       const objects = Array.isArray(document?.objects) ? document.objects : []
       const already = ids.every(
@@ -4531,16 +4532,16 @@ export function openAssignLayerDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       if (result.unchanged === true) {
-        api.notify?.('选中对象已经在目标图层上，未发送请求。', 'info')
+        api.notify?.(t('cad3d.dialog.the-selected-objects-are-already-on-the-target'), 'info')
         return
       }
       const movedCount = Array.isArray(result.ids) ? result.ids.length : ids.length
       const targetName = layerNameOfId(result.layerId ?? preferred)
-      api.notify?.(`已把 ${movedCount} 个对象移到图层 ${targetName}。`, 'info')
+      api.notify?.(t('cad3d.dialog.moved-p0-objects-to-layer-p1', { p0: movedCount, p1: targetName }), 'info')
     },
-    actionText: '移到图层',
-    submitText: '移动',
-    busyText: '移动中…',
+    actionText: t('cad3d.dialog.move-to-layer'),
+    submitText: t('cad3d.dialog.move'),
+    busyText: t('cad3d.dialog.moving'),
   })
   return { ok: true, opened: true }
 }
@@ -4564,13 +4565,13 @@ export function openDeleteLayerDialog(api, options = {}) {
   const document = session?.getState?.()?.document
   const layerId = typeof options.layer?.id === 'string' ? options.layer.id : ''
   if (layerId === '') {
-    const message = '删除图层需要指定图层 id。'
+    const message = t('cad3d.dialog.deleting-a-layer-requires-a-layer-id')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const knownLayer = findLayer(document, layerId)
   if (knownLayer === undefined && options.layer === undefined) {
-    const message = `图层 ${layerId} 不存在，无法删除。`
+    const message = t('cad3d.dialog.layer-p0-does-not-exist-and-cannot-be-deleted', { p0: layerId })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -4591,41 +4592,41 @@ export function openDeleteLayerDialog(api, options = {}) {
           : layerId
   const targets = layerDeleteTargets(rows, layerId)
   if (count > 0 && targets.length === 0) {
-    const message = `图层 ${name} 上有 ${count} 个对象，但没有其它图层可以作为迁移目标。`
+    const message = t('cad3d.dialog.layer-p0-has-p1-objects-but-no-other-layer-is', { p0: name, p1: count })
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
 
   const needsMoveTo = count > 0
-  const submitText = needsMoveTo ? '迁移并删除' : '删除'
+  const submitText = needsMoveTo ? t('cad3d.dialog.migrate-and-delete') : t('cad3d.dialog.delete')
   const shell = openDialogShell(api, {
     id: GEO_LAYER_DELETE_DIALOG_ID,
-    title: '删除图层',
+    title: t('cad3d.dialog.delete-layer'),
     description: needsMoveTo
-      ? `图层「${name}」上有 ${count} 个对象，删除前请选择迁移目标图层。`
-      : `图层「${name}」为空，直接删除。`,
+      ? t('cad3d.dialog.layer-p0-has-p1-objects-choose-a-target-layer', { p0: name, p1: count })
+      : t('cad3d.dialog.layer-p0-is-empty-and-will-be-deleted-directly', { p0: name }),
     dialogKind: 'layer-delete',
-    actionText: '删除图层',
+    actionText: t('cad3d.dialog.delete-layer'),
     hintText: needsMoveTo
-      ? `对象会迁移到目标图层；被删除的是图层「${name}」（${layerId}）。`
-      : '图层为空，直接删除；此操作不可撤销。',
+      ? t('cad3d.dialog.objects-will-move-to-the-target-layer-layer-p0', { p0: name, p1: layerId })
+      : t('cad3d.dialog.the-layer-is-empty-and-will-be-deleted-directly'),
     fields: needsMoveTo
       ? [
           {
             key: 'moveTo',
-            label: '迁移目标图层',
+            label: t('cad3d.dialog.migration-target-layer'),
             param: 'moveTo',
             control: 'select',
             value: targets[0]?.id ?? '',
             options: targets.map((target) => ({
               value: target.id,
-              label: `${target.name}（${target.count} 个对象）`,
+              label: t('cad3d.dialog.p0-p1-objects', { p0: target.name, p1: target.count }),
             })),
           },
         ]
       : [],
     submitText,
-    busyText: '删除中…',
+    busyText: t('cad3d.dialog.deleting'),
     session,
     requireMethod: 'deleteLayer',
   })
@@ -4637,7 +4638,7 @@ export function openDeleteLayerDialog(api, options = {}) {
       ? [
           {
             key: 'moveTo',
-            label: '迁移目标图层',
+            label: t('cad3d.dialog.migration-target-layer'),
             parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
           },
         ]
@@ -4646,7 +4647,7 @@ export function openDeleteLayerDialog(api, options = {}) {
       if (!needsMoveTo) return null
       return targets.some((target) => target.id === values.moveTo)
         ? null
-        : { message: '请选择有效的迁移目标图层。', index: 0 }
+        : { message: t('cad3d.dialog.select-a-valid-migration-target-layer'), index: 0 }
     },
     perform: (values) => {
       const built = buildDeleteLayerPayload(
@@ -4663,14 +4664,14 @@ export function openDeleteLayerDialog(api, options = {}) {
         typeof result.deleted === 'string' && result.deleted !== '' ? result.deleted : layerId
       const moved = Array.isArray(result.moved) ? result.moved.length : 0
       if (moved > 0) {
-        api.notify?.(`已删除图层 ${deleted}，迁移 ${moved} 个对象。`, 'info')
+        api.notify?.(t('cad3d.dialog.deleted-layer-p0-and-migrated-p1-objects', { p0: deleted, p1: moved }), 'info')
         return
       }
-      api.notify?.(`已删除图层 ${deleted}。`, 'info')
+      api.notify?.(t('cad3d.dialog.deleted-layer-p0', { p0: deleted }), 'info')
     },
-    actionText: '删除图层',
+    actionText: t('cad3d.dialog.delete-layer'),
     submitText,
-    busyText: '删除中…',
+    busyText: t('cad3d.dialog.deleting'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -4702,7 +4703,7 @@ function isRecordValue(value) {
  */
 export function parseScriptText(text) {
   if (typeof text !== 'string' || text.trim() === '') {
-    return { ok: false, message: '脚本不能为空；请填入 JSON actions 或点击“填入示例”。' }
+    return { ok: false, message: t('cad3d.dialog.the-script-cannot-be-empty-enter-json-actions') }
   }
   let parsed
   try {
@@ -4710,7 +4711,7 @@ export function parseScriptText(text) {
   } catch (error) {
     return {
       ok: false,
-      message: `脚本不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+      message: t('cad3d.dialog.the-script-is-not-valid-json-p0', { p0: error instanceof Error ? error.message : String(error) }),
     }
   }
   const actions = Array.isArray(parsed)
@@ -4719,20 +4720,20 @@ export function parseScriptText(text) {
       ? parsed.actions
       : undefined
   if (!Array.isArray(actions)) {
-    return { ok: false, message: '脚本必须是 actions 数组，或带 actions 数组的对象。' }
+    return { ok: false, message: t('cad3d.dialog.the-script-must-be-an-actions-array-or-an') }
   }
   if (actions.length === 0) {
-    return { ok: false, message: '脚本至少需要一个动作（create/update/delete）。' }
+    return { ok: false, message: t('cad3d.dialog.the-script-needs-at-least-one-action-create') }
   }
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index]
     if (!isRecordValue(action)) {
-      return { ok: false, message: `actions[${index}] 必须是对象 {op,...}。` }
+      return { ok: false, message: t('cad3d.dialog.actions-p0-must-be-an-object-op', { p0: index }) }
     }
     if (action.op !== 'create' && action.op !== 'update' && action.op !== 'delete') {
       return {
         ok: false,
-        message: `actions[${index}].op 必须是 create/update/delete。`,
+        message: t('cad3d.dialog.actions-p0-op-must-be-create-update-delete', { p0: index }),
       }
     }
   }
@@ -4753,11 +4754,11 @@ export function parseAiArgsText(text) {
   } catch (error) {
     return {
       ok: false,
-      message: `参数不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+      message: t('cad3d.dialog.arguments-are-not-valid-json-p0', { p0: error instanceof Error ? error.message : String(error) }),
     }
   }
   if (!isRecordValue(parsed)) {
-    return { ok: false, message: '参数必须是 JSON 对象 {...}（不能是数组/null）。' }
+    return { ok: false, message: t('cad3d.dialog.arguments-must-be-a-json-object-not-an-array-or') }
   }
   return { ok: true, args: parsed }
 }
@@ -4772,34 +4773,34 @@ export function parseAiArgsText(text) {
  * @param {object} result
  */
 export function formatAiCallSummary(tool, result) {
-  const name = typeof tool === 'string' && tool !== '' ? tool : 'AI 工具'
+  const name = typeof tool === 'string' && tool !== '' ? tool : t('cad3d.dialog.ai-tools')
   if (Array.isArray(result?.ids) && result.ids.length > 0) {
-    return `${name} 完成：${result.ids.length} 个对象（${result.ids.join('、')}）。`
+    return t('cad3d.dialog.p0-completed-p1-objects-p2', { p0: name, p1: result.ids.length, p2: result.ids.join('、') })
   }
   if (typeof result?.count === 'number') {
-    return `${name} 完成：${result.count} 个对象。`
+    return t('cad3d.dialog.p0-completed-p1-objects', { p0: name, p1: result.count })
   }
   if (Array.isArray(result?.objects)) {
-    return `${name} 完成：${result.objects.length} 个对象。`
+    return t('cad3d.dialog.p0-completed-p1-objects', { p0: name, p1: result.objects.length })
   }
   if (isRecordValue(result?.summary) && typeof result.summary.objectCount === 'number') {
-    return `${name} 完成：文档共 ${result.summary.objectCount} 个对象。`
+    return t('cad3d.dialog.p0-completed-the-document-now-has-p1-objects', { p0: name, p1: result.summary.objectCount })
   }
   if (Array.isArray(result?.results)) {
     const touched = result.results.reduce(
       (total, entry) => total + (Array.isArray(entry?.ids) ? entry.ids.length : 0),
       0,
     )
-    return `${name} 完成：${result.results.length} 个动作、${touched} 个对象。`
+    return t('cad3d.dialog.p0-completed-p1-actions-p2-objects', { p0: name, p1: result.results.length, p2: touched })
   }
-  return `${name} 完成。`
+  return t('cad3d.dialog.p0-completed', { p0: name })
 }
 
 /** 影响面中文名（对话框 select 里显示）。 */
 const AI_IMPACT_LABELS = Object.freeze({
-  read: '只读',
-  create: '创建',
-  destructive: '删除（需确认）',
+  read: t('cad3d.dialog.read-only'),
+  create: t('cad3d.ribbon.group.curve-create'),
+  destructive: t('cad3d.dialog.delete-confirmation-required'),
 })
 
 /** 各工具的参数示例：切换工具时只改描述，不覆盖用户已改的参数。 */
@@ -4838,21 +4839,21 @@ function defaultAiArgs(toolName) {
 export function openGeoScriptDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_SCRIPT_DIALOG_ID,
-    title: '运行几何脚本',
+    title: t('cad3d.dialog.run-geometry-script'),
     description:
-      '一次提交 create / update / delete 动作：原子执行，任一失败零写入，整次只产生一条撤销。',
+      t('cad3d.dialog.submit-create-update-delete-actions-at-once'),
     dialogKind: 'geo-script',
-    actionText: '运行脚本',
+    actionText: t('cad3d.dialog.run-script'),
     hintText:
-      'JSON 形如 {"actions":[{"op":"create","objects":[...]}, {"op":"update","patches":[...]}, {"op":"delete","ids":[...]}]}；' +
-      '同一脚本里的 create 按顺序生效，后一个动作用新 id 时请先确认计数器。',
+      t('cad3d.dialog.json-looks-like-actions-op-create-objects-op') +
+      t('cad3d.dialog.create-actions-in-one-script-apply-in-order-if'),
     // 脚本动辄多行：wide 档（720×600）比 compact 更适合看 JSON；过低时
     // 正文仍可滚动，但关键按钮/确认框必须落在首屏。
     size: 'wide',
     fields: [
       {
         key: 'script',
-        label: '脚本 JSON',
+        label: t('cad3d.dialog.script-json'),
         control: 'textarea',
         param: 'script',
         value: GEO_SCRIPT_SAMPLE,
@@ -4860,8 +4861,8 @@ export function openGeoScriptDialog(api, options = {}) {
         placeholder: GEO_SCRIPT_SAMPLE,
       },
     ],
-    submitText: '运行',
-    busyText: '执行中…',
+    submitText: t('cad3d.dialog.run-2'),
+    busyText: t('cad3d.dialog.running'),
     session: options.session,
     requireMethod: 'script',
   })
@@ -4873,7 +4874,7 @@ export function openGeoScriptDialog(api, options = {}) {
   const exampleButton = shell.doc.createElement('button')
   exampleButton.type = 'button'
   exampleButton.className = 'bio-geo-btn bio-geo-dialog-example'
-  exampleButton.textContent = '填入示例'
+  exampleButton.textContent = t('cad3d.dialog.fill-example')
   exampleButton.setAttribute('data-geo-action', 'script-example')
   exampleButton.addEventListener('click', () => {
     if (textarea !== undefined) {
@@ -4890,7 +4891,7 @@ export function openGeoScriptDialog(api, options = {}) {
     fields: [
       {
         key: 'script',
-        label: '脚本 JSON',
+        label: t('cad3d.dialog.script-json'),
         parse: (text) => (typeof text === 'string' ? text : ''),
       },
     ],
@@ -4908,19 +4909,19 @@ export function openGeoScriptDialog(api, options = {}) {
       const label =
         typeof result.history?.undoLabel === 'string' && result.history.undoLabel !== ''
           ? result.history.undoLabel
-          : '运行几何脚本'
+          : t('cad3d.dialog.run-geometry-script')
       if (ids.length === 0) {
-        api.notify?.(`脚本已执行（一条撤销：${label}）。`, 'info')
+        api.notify?.(t('cad3d.dialog.script-executed-one-undo-p0', { p0: label }), 'info')
         return
       }
       api.notify?.(
-        `脚本已执行：新建 ${ids.length} 个对象（${ids.join('、')}）；一条撤销（${label}）。`,
+        t('cad3d.dialog.script-executed-created-p0-objects-p1-one-undo', { p0: ids.length, p1: ids.join('、'), p2: label }),
         'info',
       )
     },
-    actionText: '运行脚本',
-    submitText: '运行',
-    busyText: '执行中…',
+    actionText: t('cad3d.dialog.run-script'),
+    submitText: t('cad3d.dialog.run-2'),
+    busyText: t('cad3d.dialog.running'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -4941,7 +4942,7 @@ export function openGeoScriptDialog(api, options = {}) {
 export async function openGeoAiToolsDialog(api, options = {}) {
   const session = options.session
   if (session === null || typeof session !== 'object' || typeof session.aiTools !== 'function') {
-    const message = '当前宿主没有 AI 工具能力，无法打开工具对话框。'
+    const message = t('cad3d.dialog.the-current-host-has-no-ai-tools-capability-the')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -4950,13 +4951,13 @@ export async function openGeoAiToolsDialog(api, options = {}) {
     const message =
       typeof listed?.message === 'string' && listed.message !== ''
         ? listed.message
-        : '读取 AI 工具表失败。'
+        : t('cad3d.dialog.failed-to-read-the-ai-tool-table')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const tools = Array.isArray(listed.tools) ? listed.tools : []
   if (tools.length === 0) {
-    const message = 'AI 工具表为空，无法调用。'
+    const message = t('cad3d.dialog.the-ai-tool-table-is-empty-nothing-can-be-called')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -4968,22 +4969,22 @@ export async function openGeoAiToolsDialog(api, options = {}) {
   }
   const names = [...toolByName.keys()]
   if (names.length === 0) {
-    const message = 'AI 工具表没有可用的工具名。'
+    const message = t('cad3d.dialog.the-ai-tool-table-has-no-usable-tool-names')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const shell = openDialogShell(api, {
     id: GEO_AI_TOOLS_DIALOG_ID,
-    title: 'AI 工具调用',
+    title: t('cad3d.dialog.ai-tool-call'),
     description:
-      '按工具表构造一次调用：read 返回状态/对象摘要，create 走批量创建（一条撤销），destructive 必须勾选确认。',
+      t('cad3d.dialog.build-one-call-from-the-tool-table-read-returns'),
     dialogKind: 'geo-ai-tools',
-    actionText: '调用 AI 工具',
-    hintText: '参数是 JSON 对象；删除工具未勾选确认时服务端返回 409 geo-confirm-required。',
+    actionText: t('cad3d.dialog.call-ai-tool'),
+    hintText: t('cad3d.dialog.arguments-are-a-json-object-if-a-delete-tool-is'),
     fields: [
       {
         key: 'tool',
-        label: '工具',
+        label: t('cad3d.dialog.tool'),
         control: 'select',
         param: 'tool',
         value: names[0],
@@ -4995,7 +4996,7 @@ export async function openGeoAiToolsDialog(api, options = {}) {
       },
       {
         key: 'args',
-        label: '参数 JSON',
+        label: t('cad3d.dialog.arguments-json'),
         control: 'textarea',
         param: 'args',
         value: defaultAiArgs(names[0]),
@@ -5004,7 +5005,7 @@ export async function openGeoAiToolsDialog(api, options = {}) {
       },
       {
         key: 'confirm',
-        label: '确认执行删除（destructive 必勾）',
+        label: t('cad3d.dialog.confirm-deletion-required-for-destructive-tools'),
         control: 'checkbox',
         param: 'confirm',
         value: false,
@@ -5012,8 +5013,8 @@ export async function openGeoAiToolsDialog(api, options = {}) {
     ],
     // standard（520×440）：select + 6 行参数 + confirm 勾选都在首屏。
     size: 'standard',
-    submitText: '调用',
-    busyText: '调用中…',
+    submitText: t('cad3d.dialog.call'),
+    busyText: t('cad3d.dialog.calling'),
     session,
     requireMethod: 'aiCall',
   })
@@ -5042,15 +5043,15 @@ export async function openGeoAiToolsDialog(api, options = {}) {
     fields: [
       {
         key: 'tool',
-        label: '工具',
+        label: t('cad3d.dialog.tool'),
         parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
       },
-      { key: 'args', label: '参数 JSON', parse: (text) => (typeof text === 'string' ? text : '') },
-      { key: 'confirm', label: '确认' },
+      { key: 'args', label: t('cad3d.dialog.arguments-json'), parse: (text) => (typeof text === 'string' ? text : '') },
+      { key: 'confirm', label: t('cad3d.dialog.confirm') },
     ],
     validate: (values) => {
       if (!toolByName.has(values.tool)) {
-        return { message: '请选择 AI 工具。', index: 0 }
+        return { message: t('cad3d.dialog.select-an-ai-tool'), index: 0 }
       }
       const parsed = parseAiArgsText(values.args)
       if (!parsed.ok) return { message: parsed.message, index: 1 }
@@ -5058,7 +5059,7 @@ export async function openGeoAiToolsDialog(api, options = {}) {
     },
     perform: async (values) => {
       const tool = toolByName.get(values.tool)
-      if (tool === undefined) return { ok: false, message: '请选择 AI 工具。' }
+      if (tool === undefined) return { ok: false, message: t('cad3d.dialog.select-an-ai-tool') }
       const parsed = parseAiArgsText(values.args)
       if (!parsed.ok) return { ok: false, message: parsed.message }
       const result = await options.session.aiCall(
@@ -5069,12 +5070,12 @@ export async function openGeoAiToolsDialog(api, options = {}) {
       return result.ok ? { ...result, tool: tool.name } : result
     },
     onSuccess: (result) => {
-      const tool = typeof result.tool === 'string' ? result.tool : 'AI 工具'
+      const tool = typeof result.tool === 'string' ? result.tool : t('cad3d.dialog.ai-tools')
       api.notify?.(formatAiCallSummary(tool, result), 'info')
     },
-    actionText: '调用 AI 工具',
-    submitText: '调用',
-    busyText: '调用中…',
+    actionText: t('cad3d.dialog.call-ai-tool'),
+    submitText: t('cad3d.dialog.call'),
+    busyText: t('cad3d.dialog.calling'),
     inlineFailure: true,
   })
   return { ok: true, opened: true }
@@ -5111,20 +5112,20 @@ export function openSectionDialog(api, options = {}) {
   const fields = [
     {
       key: 'enabled',
-      label: '启用剖切',
+      label: t('cad3d.dialog.enable-section'),
       param: 'enabled',
       control: 'checkbox',
       value: current.enabled === true,
     },
     {
       key: 'offset',
-      label: '偏移（m）',
+      label: t('cad3d.dialog.offset-m'),
       param: 'offset',
       value: String(offset),
     },
     {
       key: 'flip',
-      label: '翻转保留侧',
+      label: t('cad3d.dialog.flip-kept-side'),
       param: 'flip',
       control: 'checkbox',
       value: current.flipped === true,
@@ -5133,33 +5134,33 @@ export function openSectionDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_VIEW_SECTION_DIALOG_ID,
-    title: '剖切平面',
-    description: `以当前工作平面（${cplaneLabel}）为剖切面，隐藏剖切面负侧的部分。`,
+    title: t('cad3d.dialog.section-plane'),
+    description: t('cad3d.dialog.use-the-current-cplane-p0-as-the-section-plane', { p0: cplaneLabel }),
     dialogKind: 'view-section',
-    actionText: '应用剖切',
+    actionText: t('cad3d.dialog.apply-section'),
     hintText:
-      `offset 沿工作平面法向平移（−${SECTION_OFFSET_LIMIT}..${SECTION_OFFSET_LIMIT} m）；` +
-      `flip 反转保留侧。当前模型有效范围参考 ±${limit.toFixed(2)} m。`,
+      t('cad3d.dialog.offset-moves-along-the-cplane-normal-p0-p1-m', { p0: SECTION_OFFSET_LIMIT, p1: SECTION_OFFSET_LIMIT }) +
+      t('cad3d.dialog.flip-reverses-the-kept-side-current-model', { p0: limit.toFixed(2) }),
     fields,
-    submitText: '应用',
-    busyText: '应用中…',
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.applying'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
 
   wireForm(api, shell, {
     fields: [
-      { key: 'enabled', label: '启用剖切' },
-      { key: 'offset', label: '偏移（m）' },
-      { key: 'flip', label: '翻转保留侧' },
+      { key: 'enabled', label: t('cad3d.dialog.enable-section') },
+      { key: 'offset', label: t('cad3d.dialog.offset-m') },
+      { key: 'flip', label: t('cad3d.dialog.flip-kept-side') },
     ],
     validate: (values) => {
       if (!Number.isFinite(values.offset)) {
-        return { message: '偏移必须是有限数字（米）。', index: 1 }
+        return { message: t('cad3d.dialog.offset-must-be-a-finite-number-meters'), index: 1 }
       }
       if (values.offset < -SECTION_OFFSET_LIMIT || values.offset > SECTION_OFFSET_LIMIT) {
         return {
-          message: `偏移必须在 −${SECTION_OFFSET_LIMIT}..${SECTION_OFFSET_LIMIT} m 之间。`,
+          message: t('cad3d.dialog.offset-must-be-between-p0-and-p1-m', { p0: SECTION_OFFSET_LIMIT, p1: SECTION_OFFSET_LIMIT }),
           index: 1,
         }
       }
@@ -5169,14 +5170,14 @@ export function openSectionDialog(api, options = {}) {
     onSuccess: (result) => {
       if (result?.enabled === true) {
         const text = Number.isFinite(result.offset) ? result.offset.toFixed(2) : '0.00'
-        api.notify?.(`剖切已开启（offset ${text} m）。`, 'info')
+        api.notify?.(t('cad3d.dialog.section-enabled-offset-p0-m', { p0: text }), 'info')
       } else {
-        api.notify?.('剖切已关闭。', 'info')
+        api.notify?.(t('cad3d.dialog.section-disabled'), 'info')
       }
     },
-    actionText: '应用剖切',
-    submitText: '应用',
-    busyText: '应用中…',
+    actionText: t('cad3d.dialog.apply-section'),
+    submitText: t('cad3d.dialog.apply'),
+    busyText: t('cad3d.dialog.applying'),
   })
   return { ok: true, opened: true }
 }
@@ -5200,7 +5201,7 @@ export function openSnapSettingsDialog(api, options = {}) {
     typeof settings.setType !== 'function' ||
     typeof settings.setRadiusPx !== 'function'
   ) {
-    const message = '捕捉状态尚未就绪，无法打开捕捉设置。'
+    const message = t('cad3d.dialog.snap-state-is-not-ready-snap-settings-cannot-be')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -5214,10 +5215,10 @@ export function openSnapSettingsDialog(api, options = {}) {
   }))
   const radiusField = {
     key: 'radius',
-    label: '捕捉半径（像素）',
+    label: t('cad3d.dialog.snap-radius-pixels'),
     param: 'radius',
     value: String(Number.isFinite(current.radiusPx) ? current.radiusPx : SNAP_RADIUS_MIN),
-    hint: `${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} 像素`,
+    hint: t('cad3d.dialog.p0-p1-pixels', { p0: SNAP_RADIUS_MIN, p1: SNAP_RADIUS_MAX }),
     inputMode: 'numeric',
   }
   const fields = [...typeFields, radiusField]
@@ -5225,16 +5226,16 @@ export function openSnapSettingsDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_SNAP_SETTINGS_DIALOG_ID,
-    title: '捕捉设置',
+    title: t('cad3d.dialog.snap-settings'),
     description:
-      `逐类型开关对象捕捉，并设置捕捉半径（${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px）。` +
-      '保存后立即生效。',
+      t('cad3d.dialog.toggle-object-snap-types-and-set-the-snap', { p0: SNAP_RADIUS_MIN, p1: SNAP_RADIUS_MAX }) +
+      t('cad3d.dialog.takes-effect-immediately-after-saving'),
     dialogKind: 'snap-settings',
-    actionText: '保存捕捉设置',
-    hintText: '取消勾选的类型不再参与捕捉；半径越大越容易吸附（Rhino 默认约 10 px）。',
+    actionText: t('cad3d.dialog.save-snap-settings'),
+    hintText: t('cad3d.dialog.unchecked-types-no-longer-snap-a-larger-radius'),
     fields,
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5244,11 +5245,11 @@ export function openSnapSettingsDialog(api, options = {}) {
     validate: (values) => {
       const radius = values.radius
       if (!Number.isFinite(radius)) {
-        return { message: `捕捉半径需在 ${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px 之间。`, index: radiusIndex }
+        return { message: t('cad3d.dialog.snap-radius-must-be-between-p0-and-p1-px', { p0: SNAP_RADIUS_MIN, p1: SNAP_RADIUS_MAX }), index: radiusIndex }
       }
       if (radius < SNAP_RADIUS_MIN || radius > SNAP_RADIUS_MAX) {
         return {
-          message: `捕捉半径需在 ${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px 之间。`,
+          message: t('cad3d.dialog.snap-radius-must-be-between-p0-and-p1-px', { p0: SNAP_RADIUS_MIN, p1: SNAP_RADIUS_MAX }),
           index: radiusIndex,
         }
       }
@@ -5260,12 +5261,12 @@ export function openSnapSettingsDialog(api, options = {}) {
       }
       settings.setRadiusPx(values.radius)
       const updated = settings.get()
-      api.notify?.(`捕捉设置已更新：半径 ${updated.radiusPx} px。`, 'info')
+      api.notify?.(t('cad3d.dialog.snap-settings-updated-radius-p0-px', { p0: updated.radiusPx }), 'info')
       return { ok: true, radiusPx: updated.radiusPx, types: updated.types }
     },
-    actionText: '保存捕捉设置',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-snap-settings'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -5301,7 +5302,7 @@ export function openCPlaneSaveDialog(api, options = {}) {
     typeof store.find !== 'function' ||
     typeof store.save !== 'function'
   ) {
-    const message = '工作平面存储尚未就绪，无法保存工作平面。'
+    const message = t('cad3d.dialog.cplane-storage-is-not-ready-the-cplane-cannot')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -5311,24 +5312,24 @@ export function openCPlaneSaveDialog(api, options = {}) {
       : ''
   const shell = openDialogShell(api, {
     id: GEO_CPLANE_SAVE_DIALOG_ID,
-    title: '保存工作平面',
+    title: t('cad3d.dialog.save-cplane'),
     description:
-      '把当前工作平面保存为命名平面；只写本机浏览器（localStorage），不写模型文档、不上传服务端。',
+      t('cad3d.dialog.save-the-current-cplane-as-a-named-plane-it-is'),
     dialogKind: 'cplane-save',
-    actionText: '保存工作平面',
-    hintText: `当前平面：${cplaneDetailText(options.plane)}。名称 1–64 字符；重名会先提示确认覆盖。`,
+    actionText: t('cad3d.dialog.save-cplane'),
+    hintText: t('cad3d.dialog.current-plane-p0-name-length-1-64-a-duplicate', { p0: cplaneDetailText(options.plane) }),
     fields: [
       {
         key: 'name',
-        label: '名称',
+        label: t('cad3d.panel.name'),
         param: 'name',
         value: currentName,
         inputMode: 'text',
-        placeholder: '例如：斜屋面',
+        placeholder: t('cad3d.dialog.e-g-sloped-roof'),
       },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5337,30 +5338,30 @@ export function openCPlaneSaveDialog(api, options = {}) {
   // 改名后必须重新确认：否则用户第一次确认了 A，改成 B 再提交会“顺手”覆盖 B。
   shell.inputs[0]?.addEventListener('input', () => {
     overwriteArmed = false
-    shell.submitButton.textContent = '保存'
+    shell.submitButton.textContent = t('cad3d.dialog.save')
   })
 
   wireForm(api, shell, {
     fields: [
       {
         key: 'name',
-        label: '名称',
+        label: t('cad3d.panel.name'),
         parse: (text) => (typeof text === 'string' ? text : ''),
       },
     ],
     validate: (values) => {
       if (!isValidCPlaneName(values.name)) {
         return {
-          message: '工作平面名称必须是 1–64 字符、非空且不含控制字符。',
+          message: t('cad3d.dialog.the-cplane-name-must-be-1-64-characters-non'),
           index: 0,
         }
       }
       const existing = store.find(values.name)
       if (existing?.ok === true && existing.found === true && overwriteArmed !== true) {
         overwriteArmed = true
-        shell.submitButton.textContent = '覆盖保存'
+        shell.submitButton.textContent = t('cad3d.dialog.overwrite')
         return {
-          message: `已存在同名工作平面「${existing.entry.name}」；再点一次「覆盖保存」将覆盖旧平面。`,
+          message: t('cad3d.dialog.a-cplane-named-p0-already-exists-click', { p0: existing.entry.name }),
           index: 0,
         }
       }
@@ -5375,14 +5376,14 @@ export function openCPlaneSaveDialog(api, options = {}) {
       options.onSaved?.(result)
       api.notify?.(
         result?.overwritten === true
-          ? `已覆盖保存工作平面「${name}」。`
-          : `已保存工作平面「${name}」。`,
+          ? t('cad3d.dialog.overwrote-cplane-p0', { p0: name })
+          : t('cad3d.dialog.saved-cplane-p0', { p0: name }),
         'info',
       )
     },
-    actionText: '保存工作平面',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-cplane'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -5411,7 +5412,7 @@ export function openCPlaneManageDialog(api, options = {}) {
     typeof store.load !== 'function' ||
     typeof store.remove !== 'function'
   ) {
-    const message = '工作平面存储尚未就绪，无法管理工作平面。'
+    const message = t('cad3d.dialog.cplane-storage-is-not-ready-cplanes-cannot-be')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -5421,21 +5422,21 @@ export function openCPlaneManageDialog(api, options = {}) {
       : null
   const shell = openDialogShell(api, {
     id: GEO_CPLANE_MANAGE_DIALOG_ID,
-    title: '管理工作平面',
-    description: '加载或删除本机保存的工作平面（localStorage）。',
+    title: t('cad3d.dialog.manage-cplanes'),
+    description: t('cad3d.dialog.load-or-delete-cplanes-saved-on-this-machine'),
     dialogKind: 'cplane-manage',
-    actionText: '管理工作平面',
-    hintText: '加载会立即切换当前工作平面；删除只影响本机保存，不改变当前视图。',
+    actionText: t('cad3d.dialog.manage-cplanes'),
+    hintText: t('cad3d.dialog.loading-switches-the-current-cplane-immediately'),
     fields: [],
-    submitText: '关闭',
-    busyText: '处理中…',
+    submitText: t('cad3d.index.disabled'),
+    busyText: t('cad3d.dialog.working'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
 
   // 这个窗口只有列表与行内按钮，没有表单要提交：去掉主按钮，关闭走取消键。
   shell.submitButton.remove()
-  shell.cancelButton.textContent = '关闭'
+  shell.cancelButton.textContent = t('cad3d.index.disabled')
 
   const list = shell.doc.createElement('div')
   list.className = 'bio-geo-cplane-list'
@@ -5460,7 +5461,7 @@ export function openCPlaneManageDialog(api, options = {}) {
     if (activeName !== null && entry.name.toLowerCase() === activeName.toLowerCase()) {
       const badge = shell.doc.createElement('span')
       badge.className = 'bio-geo-cplane-badge'
-      badge.textContent = '当前'
+      badge.textContent = t('cad3d.dialog.current')
       name.append(badge)
     }
 
@@ -5470,7 +5471,7 @@ export function openCPlaneManageDialog(api, options = {}) {
     const loadButton = shell.doc.createElement('button')
     loadButton.type = 'button'
     loadButton.className = 'bio-geo-btn'
-    loadButton.textContent = '加载'
+    loadButton.textContent = t('cad3d.dialog.load')
     loadButton.setAttribute('data-action', 'cplane-load')
     loadButton.setAttribute('data-cplane-name', entry.name)
     loadButton.addEventListener('click', () => {
@@ -5489,7 +5490,7 @@ export function openCPlaneManageDialog(api, options = {}) {
     const deleteButton = shell.doc.createElement('button')
     deleteButton.type = 'button'
     deleteButton.className = 'bio-geo-btn'
-    deleteButton.textContent = '删除'
+    deleteButton.textContent = t('cad3d.dialog.delete')
     deleteButton.setAttribute('data-action', 'cplane-delete')
     deleteButton.setAttribute('data-cplane-name', entry.name)
     deleteButton.addEventListener('click', () => {
@@ -5527,7 +5528,7 @@ export function openCPlaneManageDialog(api, options = {}) {
       const empty = shell.doc.createElement('p')
       empty.className = 'bio-geo-cplane-empty'
       empty.setAttribute('data-role', 'cplane-empty')
-      empty.textContent = '还没有保存的工作平面。用「保存工作平面…」把当前平面存起来。'
+      empty.textContent = t('cad3d.dialog.no-saved-cplanes-yet-use-save-cplane-to-store')
       list.append(empty)
       return
     }
@@ -5559,25 +5560,25 @@ export function openGroupDialog(api, options = {}) {
   const existingGroups = groupNamesInDocument(document)
   const shell = openDialogShell(api, {
     id: GEO_GROUP_DIALOG_ID,
-    title: '编组',
-    description: '把选中的对象命名为一个组；组只是用户命名集合，不改变图层归属。',
+    title: t('cad3d.ribbon.group.group'),
+    description: t('cad3d.dialog.name-the-selected-objects-as-a-group-groups-are'),
     dialogKind: 'group',
-    actionText: '编组',
+    actionText: t('cad3d.ribbon.group.group'),
     hintText:
-      `${options.selectionText ?? '当前选择'}。名称 1–64 字符；` +
-      '与已有组同名会并入该组；一次批量更新 = 一条 undo，选择保留。',
+      t('cad3d.dialog.p0-name-length-1-64', { p0: options.selectionText ?? t('cad3d.dialog.current-selection') }) +
+      t('cad3d.dialog.a-name-matching-an-existing-group-joins-that'),
     fields: [
       {
         key: 'name',
-        label: '组名',
+        label: t('cad3d.dialog.group-name'),
         param: 'name',
         value: suggestGroupName(document),
         inputMode: 'text',
-        placeholder: '例如：组A',
+        placeholder: t('cad3d.dialog.e-g-groupa'),
       },
     ],
-    submitText: '编组',
-    busyText: '编组中…',
+    submitText: t('cad3d.ribbon.group.group'),
+    busyText: t('cad3d.dialog.grouping'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5586,28 +5587,28 @@ export function openGroupDialog(api, options = {}) {
   // 改名后必须重新确认：否则确认了 A、再改成 B 提交会“顺手”并进 B。
   shell.inputs[0]?.addEventListener('input', () => {
     mergeArmed = false
-    shell.submitButton.textContent = '编组'
+    shell.submitButton.textContent = t('cad3d.ribbon.group.group')
   })
 
   wireForm(api, shell, {
     fields: [
       {
         key: 'name',
-        label: '组名',
+        label: t('cad3d.dialog.group-name'),
         parse: (text) => (typeof text === 'string' ? text : ''),
       },
     ],
     validate: (values) => {
       if (!isValidGroupName(values.name)) {
-        return { message: '组名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.group-name-must-be-1-64-characters-non-empty'), index: 0 }
       }
       const normalized = values.name.trim().toLowerCase()
       const existing = existingGroups.find((name) => name.toLowerCase() === normalized)
       if (existing !== undefined && mergeArmed !== true) {
         mergeArmed = true
-        shell.submitButton.textContent = '并入该组'
+        shell.submitButton.textContent = t('cad3d.dialog.add-to-group')
         return {
-          message: `已存在同名组「${existing}」；再点一次「并入该组」会把选中对象并进去。`,
+          message: t('cad3d.dialog.a-group-named-p0-already-exists-click-add-to', { p0: existing }),
           index: 0,
         }
       }
@@ -5617,11 +5618,11 @@ export function openGroupDialog(api, options = {}) {
     onSuccess: (result) => {
       options.onSaved?.(result)
       const name = result?.name ?? ''
-      api.notify?.(`已编组「${name}」：${result?.count ?? 0} 个对象（一条 undo）。`, 'info')
+      api.notify?.(t('cad3d.dialog.grouped-p0-p1-objects-one-undo', { p0: name, p1: result?.count ?? 0 }), 'info')
     },
-    actionText: '编组',
-    submitText: '编组',
-    busyText: '编组中…',
+    actionText: t('cad3d.ribbon.group.group'),
+    submitText: t('cad3d.ribbon.group.group'),
+    busyText: t('cad3d.dialog.grouping'),
   })
   return { ok: true, opened: true }
 }
@@ -5635,23 +5636,23 @@ export function openGroupDialog(api, options = {}) {
 export function openGroupRenameDialog(api, options = {}) {
   const group = options.group
   if (group === null || typeof group !== 'object') {
-    const message = '先选择一个文档组。'
+    const message = t('cad3d.dialog.select-a-document-group-first')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const document = options.document
   const shell = openDialogShell(api, {
     id: GEO_GROUP_RENAME_DIALOG_ID,
-    title: '重命名组',
-    description: `文档组 ${group.id}：修改组名（成员不变）。`,
+    title: t('cad3d.dialog.rename-group'),
+    description: t('cad3d.dialog.document-group-p0-change-its-name-members-stay', { p0: group.id }),
     dialogKind: 'group-rename',
-    actionText: '重命名组',
-    hintText: `当前名称：${group.name}。名称 1–64 字符、文档内不区分大小写唯一；不会与其它组合并。`,
+    actionText: t('cad3d.dialog.rename-group'),
+    hintText: t('cad3d.dialog.current-name-p0-name-length-1-64-case', { p0: group.name }),
     fields: [
-      { key: 'name', label: '组名', param: 'name', value: group.name, inputMode: 'text' },
+      { key: 'name', label: t('cad3d.dialog.group-name'), param: 'name', value: group.name, inputMode: 'text' },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
     ...(options.session === undefined ? {} : { session: options.session }),
     requireMethod: undefined,
   })
@@ -5661,13 +5662,13 @@ export function openGroupRenameDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '组名',
+        label: t('cad3d.dialog.group-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
       },
     ],
     validate: (values) => {
       if (!isValidGroupName(values.name)) {
-        return { message: '组名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.group-name-must-be-1-64-characters-non-empty'), index: 0 }
       }
       if (values.name === group.name) return null
       const wanted = values.name.toLowerCase()
@@ -5675,7 +5676,7 @@ export function openGroupRenameDialog(api, options = {}) {
         (name) => name.toLowerCase() === wanted && name !== group.name,
       )
       if (duplicate !== undefined) {
-        return { message: `已经存在同名组「${duplicate}」；重命名不能把两个组合并。`, index: 0 }
+        return { message: t('cad3d.dialog.a-group-named-p0-already-exists-renaming-cannot', { p0: duplicate }), index: 0 }
       }
       return null
     },
@@ -5683,15 +5684,15 @@ export function openGroupRenameDialog(api, options = {}) {
       values.name === group.name ? { ok: true, unchanged: true } : options.perform(values.name),
     onSuccess: (result) => {
       if (result?.unchanged === true) {
-        api.notify?.('组名没有改动，未发送请求。', 'info')
+        api.notify?.(t('cad3d.dialog.group-name-unchanged-nothing-was-sent'), 'info')
         return
       }
       options.onSuccess?.(result)
-      api.notify?.(`已重命名文档组「${group.name}」→「${result?.name ?? ''}」。`, 'info')
+      api.notify?.(t('cad3d.dialog.renamed-document-group-p0-p1', { p0: group.name, p1: result?.name ?? '' }), 'info')
     },
-    actionText: '重命名组',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.rename-group'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -5703,25 +5704,25 @@ export function openSelectionSetSaveDialog(api, options = {}) {
   const document = options.document
   const shell = openDialogShell(api, {
     id: GEO_SELECTION_SET_SAVE_DIALOG_ID,
-    title: '保存选择集',
-    description: '把当前选择存成命名选择集；选择集只记录对象 id，不改变图层/样式/分组。',
+    title: t('cad3d.dialog.save-selection-set'),
+    description: t('cad3d.dialog.save-the-current-selection-as-a-named-selection'),
     dialogKind: 'selection-set-save',
-    actionText: '保存选择集',
+    actionText: t('cad3d.dialog.save-selection-set'),
     hintText:
-      `${options.selectionText ?? '当前选择'}。名称 1–64 字符；同名选择集会**覆盖成员**` +
-      '（命名选择是当前选择的快照）。一次写入 = 一条 undo。',
+      t('cad3d.dialog.p0-name-length-1-64-a-same-named-selection-set', { p0: options.selectionText ?? t('cad3d.dialog.current-selection') }) +
+      t('cad3d.dialog.a-named-selection-is-a-snapshot-of-the-current'),
     fields: [
       {
         key: 'name',
-        label: '选择集名称',
+        label: t('cad3d.dialog.selection-set-name'),
         param: 'name',
         value: suggestSelectionSetName(document),
         inputMode: 'text',
-        placeholder: '例如：屋面构件',
+        placeholder: t('cad3d.dialog.e-g-roof-members'),
       },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5729,13 +5730,13 @@ export function openSelectionSetSaveDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '选择集名称',
+        label: t('cad3d.dialog.selection-set-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
       },
     ],
     validate: (values) => {
       if (!isValidGroupName(values.name)) {
-        return { message: '选择集名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.selection-set-name-must-be-1-64-characters-non'), index: 0 }
       }
       return null
     },
@@ -5744,13 +5745,13 @@ export function openSelectionSetSaveDialog(api, options = {}) {
       options.onSuccess?.(result)
       const name = result?.name ?? ''
       api.notify?.(
-        `${result?.replaced === true ? '已覆盖' : '已保存'}选择集「${name}」：${result?.count ?? 0} 个对象（一条 undo）。`,
+        t('cad3d.dialog.p0-selection-set-p1-p2-objects-one-undo', { p0: result?.replaced === true ? t('cad3d.dialog.overwrote') : t('cad3d.dialog.saved'), p1: name, p2: result?.count ?? 0 }),
         'info',
       )
     },
-    actionText: '保存选择集',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-selection-set'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -5759,23 +5760,23 @@ export function openSelectionSetSaveDialog(api, options = {}) {
 export function openSelectionSetRenameDialog(api, options = {}) {
   const set = options.set
   if (set === null || typeof set !== 'object') {
-    const message = '先选择一个选择集。'
+    const message = t('cad3d.dialog.select-a-selection-set-first')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const document = options.document
   const shell = openDialogShell(api, {
     id: GEO_SELECTION_SET_RENAME_DIALOG_ID,
-    title: '重命名选择集',
-    description: `选择集 ${set.id}：修改名称（成员不变）。`,
+    title: t('cad3d.dialog.rename-selection-set'),
+    description: t('cad3d.dialog.selection-set-p0-change-its-name-members-stay', { p0: set.id }),
     dialogKind: 'selection-set-rename',
-    actionText: '重命名选择集',
-    hintText: `当前名称：${set.name}。名称 1–64 字符、文档内不区分大小写唯一。`,
+    actionText: t('cad3d.dialog.rename-selection-set'),
+    hintText: t('cad3d.dialog.current-name-p0-name-length-1-64-case-2', { p0: set.name }),
     fields: [
-      { key: 'name', label: '选择集名称', param: 'name', value: set.name, inputMode: 'text' },
+      { key: 'name', label: t('cad3d.dialog.selection-set-name'), param: 'name', value: set.name, inputMode: 'text' },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5783,20 +5784,20 @@ export function openSelectionSetRenameDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '选择集名称',
+        label: t('cad3d.dialog.selection-set-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
       },
     ],
     validate: (values) => {
       if (!isValidGroupName(values.name)) {
-        return { message: '选择集名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.selection-set-name-must-be-1-64-characters-non'), index: 0 }
       }
       if (values.name === set.name) return null
       const duplicate = selectionSetNamesInDocument(document).find(
         (name) => name.toLowerCase() === values.name.toLowerCase() && name !== set.name,
       )
       if (duplicate !== undefined) {
-        return { message: `已经存在同名选择集「${duplicate}」。`, index: 0 }
+        return { message: t('cad3d.dialog.a-selection-set-named-p0-already-exists', { p0: duplicate }), index: 0 }
       }
       return null
     },
@@ -5804,15 +5805,15 @@ export function openSelectionSetRenameDialog(api, options = {}) {
       values.name === set.name ? { ok: true, unchanged: true } : options.perform(values.name),
     onSuccess: (result) => {
       if (result?.unchanged === true) {
-        api.notify?.('选择集名称没有改动，未发送请求。', 'info')
+        api.notify?.(t('cad3d.dialog.selection-set-name-unchanged-nothing-was-sent'), 'info')
         return
       }
       options.onSuccess?.(result)
-      api.notify?.(`已重命名选择集「${set.name}」→「${result?.name ?? ''}」。`, 'info')
+      api.notify?.(t('cad3d.dialog.renamed-selection-set-p0-p1', { p0: set.name, p1: result?.name ?? '' }), 'info')
     },
-    actionText: '重命名选择集',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.rename-selection-set'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -5821,33 +5822,33 @@ export function openSelectionSetRenameDialog(api, options = {}) {
 export function openSelectionSetRestoreDialog(api, options = {}) {
   const sets = Array.isArray(options.sets) ? options.sets : []
   if (sets.length === 0) {
-    const message = '当前文档还没有选择集；先选中对象并「保存选择集…」。'
+    const message = t('cad3d.dialog.the-current-document-has-no-selection-sets-yet')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const optionsList = sets.map((set) => ({
     value: set.id,
-    label: `${set.name}（${set.count} 个对象）`,
+    label: t('cad3d.dialog.p0-p1-objects', { p0: set.name, p1: set.count }),
   }))
   const shell = openDialogShell(api, {
     id: GEO_SELECTION_SET_RESTORE_DIALOG_ID,
-    title: '恢复选择集',
-    description: '从命名选择集恢复选择；没有改动文档，不产生 undo。',
+    title: t('cad3d.dialog.restore-selection-set'),
+    description: t('cad3d.dialog.restore-the-selection-from-a-named-selection'),
     dialogKind: 'selection-set-restore',
-    actionText: '恢复选择集',
-    hintText: '隐藏/锁定/被选择过滤器排除的成员不会进入选择，动作层会说明数量。',
+    actionText: t('cad3d.dialog.restore-selection-set'),
+    hintText: t('cad3d.dialog.members-that-are-hidden-locked-excluded-by-the'),
     fields: [
       {
         key: 'id',
-        label: '选择集',
+        label: t('cad3d.ribbon.group.selection-set'),
         param: 'id',
         control: 'select',
         value: optionsList[0]?.value ?? '',
         options: optionsList,
       },
     ],
-    submitText: '恢复',
-    busyText: '恢复中…',
+    submitText: t('cad3d.dialog.restore'),
+    busyText: t('cad3d.dialog.restoring'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5855,13 +5856,13 @@ export function openSelectionSetRestoreDialog(api, options = {}) {
     fields: [
       {
         key: 'id',
-        label: '选择集',
+        label: t('cad3d.ribbon.group.selection-set'),
         parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
       },
     ],
     validate: (values) =>
       findSelectionSet(options.document, values.id) === undefined
-        ? { message: '选择集不存在（可能已被删除）。', index: 0 }
+        ? { message: t('cad3d.dialog.the-selection-set-does-not-exist-it-may-have'), index: 0 }
         : null,
     perform: (values) => options.perform(values.id),
     onSuccess: (result) => {
@@ -5869,14 +5870,14 @@ export function openSelectionSetRestoreDialog(api, options = {}) {
       const name = result?.name ?? ''
       const excluded = Number.isFinite(result?.excluded) ? result.excluded : 0
       api.notify?.(
-        `已恢复选择集「${name}」：${result?.count ?? 0} 个对象` +
-          `${excluded > 0 ? `（${excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+        t('cad3d.dialog.restored-selection-set-p0-p1-objects', { p0: name, p1: result?.count ?? 0 }) +
+          `${excluded > 0 ? t('cad3d.dialog.p0-hidden-locked-excluded-by-filter', { p0: excluded }) : ''}。`,
         'info',
       )
     },
-    actionText: '恢复选择集',
-    submitText: '恢复',
-    busyText: '恢复中…',
+    actionText: t('cad3d.dialog.restore-selection-set'),
+    submitText: t('cad3d.dialog.restore'),
+    busyText: t('cad3d.dialog.restoring'),
   })
   return { ok: true, opened: true }
 }
@@ -5903,7 +5904,7 @@ export function openNamedViewSaveDialog(api, options = {}) {
     typeof store.find !== 'function' ||
     typeof store.save !== 'function'
   ) {
-    const message = '命名视图存储尚未就绪，无法保存视图。'
+    const message = t('cad3d.dialog.named-view-storage-is-not-ready-the-view-cannot')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -5913,27 +5914,27 @@ export function openNamedViewSaveDialog(api, options = {}) {
       : ''
   const shell = openDialogShell(api, {
     id: GEO_VIEW_SAVE_DIALOG_ID,
-    title: '保存视图',
+    title: t('cad3d.dialog.save-view'),
     description:
-      '把当前相机（位置/目标/up/视场角/缩放）与显示模式保存为命名视图；' +
-      '只写本机浏览器（localStorage），不写模型文档、不占 undo。',
+      t('cad3d.dialog.save-the-current-camera-position-target-up-fov') +
+      t('cad3d.dialog.it-is-written-only-to-this-browser-localstorage'),
     dialogKind: 'view-save',
-    actionText: '保存视图',
+    actionText: t('cad3d.dialog.save-view'),
     hintText:
-      '名称 1–64 字符；重名会先提示覆盖。加载后状态栏显示「视图：<name>」，' +
-      '预设顶/前/右视图不会覆盖命名视图。',
+      t('cad3d.dialog.name-length-1-64-a-duplicate-name-first-asks') +
+      t('cad3d.dialog.and-the-preset-top-front-right-views-do-not'),
     fields: [
       {
         key: 'name',
-        label: '名称',
+        label: t('cad3d.panel.name'),
         param: 'name',
         value: currentName,
         inputMode: 'text',
-        placeholder: '例如：视角1',
+        placeholder: t('cad3d.dialog.e-g-view1'),
       },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -5941,27 +5942,27 @@ export function openNamedViewSaveDialog(api, options = {}) {
   let overwriteArmed = false
   shell.inputs[0]?.addEventListener('input', () => {
     overwriteArmed = false
-    shell.submitButton.textContent = '保存'
+    shell.submitButton.textContent = t('cad3d.dialog.save')
   })
 
   wireForm(api, shell, {
     fields: [
       {
         key: 'name',
-        label: '名称',
+        label: t('cad3d.panel.name'),
         parse: (text) => (typeof text === 'string' ? text : ''),
       },
     ],
     validate: (values) => {
       if (!isValidViewName(values.name)) {
-        return { message: '视图名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.view-name-must-be-1-64-characters-non-empty-and'), index: 0 }
       }
       const existing = store.find(values.name)
       if (existing?.ok === true && existing.found === true && overwriteArmed !== true) {
         overwriteArmed = true
-        shell.submitButton.textContent = '覆盖保存'
+        shell.submitButton.textContent = t('cad3d.dialog.overwrite')
         return {
-          message: `已存在同名视图「${existing.entry.name}」；再点一次「覆盖保存」将覆盖旧视图。`,
+          message: t('cad3d.dialog.a-view-named-p0-already-exists-click-overwrite', { p0: existing.entry.name }),
           index: 0,
         }
       }
@@ -5970,7 +5971,7 @@ export function openNamedViewSaveDialog(api, options = {}) {
     perform: (values) => {
       const camera = typeof options.getCamera === 'function' ? options.getCamera() : null
       if (camera === null || camera === undefined) {
-        return { ok: false, message: '三维视口尚未就绪，无法保存视图。' }
+        return { ok: false, message: t('cad3d.dialog.the-3d-viewport-is-not-ready-the-view-cannot-be') }
       }
       const displayMode =
         typeof options.getDisplayMode === 'function' ? options.getDisplayMode() : undefined
@@ -5981,14 +5982,14 @@ export function openNamedViewSaveDialog(api, options = {}) {
       const name = result?.entry?.name ?? ''
       api.notify?.(
         result?.overwritten === true
-          ? `已覆盖保存视图「${name}」。`
-          : `已保存视图「${name}」。`,
+          ? t('cad3d.dialog.overwrote-view-p0', { p0: name })
+          : t('cad3d.dialog.saved-view-p0', { p0: name }),
         'info',
       )
     },
-    actionText: '保存视图',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-view'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -6016,7 +6017,7 @@ export function openNamedViewManageDialog(api, options = {}) {
     typeof store.load !== 'function' ||
     typeof store.remove !== 'function'
   ) {
-    const message = '命名视图存储尚未就绪，无法管理视图。'
+    const message = t('cad3d.dialog.named-view-storage-is-not-ready-views-cannot-be')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6026,21 +6027,21 @@ export function openNamedViewManageDialog(api, options = {}) {
       : null
   const shell = openDialogShell(api, {
     id: GEO_VIEW_MANAGE_DIALOG_ID,
-    title: '管理视图',
-    description: '加载或删除本机保存的命名视图（localStorage）。',
+    title: t('cad3d.dialog.manage-views'),
+    description: t('cad3d.dialog.load-or-delete-named-views-saved-on-this'),
     dialogKind: 'view-manage',
-    actionText: '管理视图',
-    hintText: '加载会立即恢复相机与显示模式；删除只影响本机保存，不改变当前视图。',
+    actionText: t('cad3d.dialog.manage-views'),
+    hintText: t('cad3d.dialog.loading-restores-the-camera-and-display-mode'),
     fields: [],
-    submitText: '关闭',
-    busyText: '处理中…',
+    submitText: t('cad3d.index.disabled'),
+    busyText: t('cad3d.dialog.working'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
 
   // 这个窗口只有列表与行内按钮，没有表单要提交：去掉主按钮，关闭走取消键。
   shell.submitButton.remove()
-  shell.cancelButton.textContent = '关闭'
+  shell.cancelButton.textContent = t('cad3d.index.disabled')
 
   const list = shell.doc.createElement('div')
   list.className = 'bio-geo-view-list'
@@ -6066,7 +6067,7 @@ export function openNamedViewManageDialog(api, options = {}) {
       const badge = shell.doc.createElement('span')
       badge.className = 'bio-geo-view-badge'
       badge.setAttribute('data-role', 'view-current')
-      badge.textContent = '当前'
+      badge.textContent = t('cad3d.dialog.current')
       name.append(badge)
     }
 
@@ -6076,7 +6077,7 @@ export function openNamedViewManageDialog(api, options = {}) {
     const loadButton = shell.doc.createElement('button')
     loadButton.type = 'button'
     loadButton.className = 'bio-geo-btn'
-    loadButton.textContent = '加载'
+    loadButton.textContent = t('cad3d.dialog.load')
     loadButton.setAttribute('data-action', 'view-load')
     loadButton.setAttribute('data-view-name', entry.name)
     loadButton.addEventListener('click', () => {
@@ -6095,7 +6096,7 @@ export function openNamedViewManageDialog(api, options = {}) {
     const deleteButton = shell.doc.createElement('button')
     deleteButton.type = 'button'
     deleteButton.className = 'bio-geo-btn'
-    deleteButton.textContent = '删除'
+    deleteButton.textContent = t('cad3d.dialog.delete')
     deleteButton.setAttribute('data-action', 'view-delete')
     deleteButton.setAttribute('data-view-name', entry.name)
     deleteButton.addEventListener('click', () => {
@@ -6133,7 +6134,7 @@ export function openNamedViewManageDialog(api, options = {}) {
       const empty = shell.doc.createElement('p')
       empty.className = 'bio-geo-view-empty'
       empty.setAttribute('data-role', 'view-empty')
-      empty.textContent = '还没有保存的命名视图。用「保存视图…」把当前相机存起来。'
+      empty.textContent = t('cad3d.dialog.no-saved-named-views-yet-use-save-view-to-store')
       list.append(empty)
       return
     }
@@ -6168,7 +6169,7 @@ export function openSelectFilterDialog(api, options = {}) {
     typeof filters.get !== 'function' ||
     typeof filters.set !== 'function'
   ) {
-    const message = '选择过滤器状态尚未就绪，无法打开过滤器。'
+    const message = t('cad3d.dialog.selection-filter-state-is-not-ready-the-filter')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6185,15 +6186,15 @@ export function openSelectFilterDialog(api, options = {}) {
     })),
     {
       key: 'layer',
-      label: '图层',
+      label: t('cad3d.panel.layer'),
       param: 'layer',
       control: 'select',
       value: current.layerId ?? '',
       options: [
-        { value: '', label: `全部图层（${rows.length} 层）` },
+        { value: '', label: t('cad3d.dialog.all-layers-p0-layers', { p0: rows.length }) },
         ...rows.map((row) => ({
           value: row.id,
-          label: `${row.name}（${row.count} 个对象）`,
+          label: t('cad3d.dialog.p0-p1-objects', { p0: row.name, p1: row.count }),
         })),
       ],
     },
@@ -6202,18 +6203,18 @@ export function openSelectFilterDialog(api, options = {}) {
 
   const shell = openDialogShell(api, {
     id: GEO_SELECT_FILTER_DIALOG_ID,
-    title: '选择过滤器',
-    description: '只让匹配类型与图层的对象参与选择；保存后立即生效。',
+    title: t('cad3d.dialog.selection-filter'),
+    description: t('cad3d.dialog.only-objects-matching-the-types-and-layer-can'),
     dialogKind: 'select-filter',
-    actionText: '保存选择过滤器',
+    actionText: t('cad3d.dialog.save-selection-filter'),
     // 12 个类型 + 图层下拉比 compact 高：用 wide 档，避免用户以为只有 8 类。
     size: 'wide',
     hintText:
-      '单击/框选/全选/反选都遵守过滤器；被排除的对象仍会显示，只是选不中。' +
-      '「生成曲面」覆盖拉伸/旋转/放样/扫掠/补面五种。',
+      t('cad3d.dialog.click-window-select-all-invert-all-follow-the') +
+      t('cad3d.dialog.generated-surface-covers-extrude-revolve-loft'),
     fields: formFields,
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -6223,17 +6224,17 @@ export function openSelectFilterDialog(api, options = {}) {
       ...GEO_FILTER_TYPES.map((type) => ({ key: `type-${type.key}`, label: type.label })),
       {
         key: 'layer',
-        label: '图层',
+        label: t('cad3d.panel.layer'),
         parse: (text) => (typeof text === 'string' ? text : ''),
       },
     ],
     validate: (values) => {
       const enabled = GEO_FILTER_TYPES.filter((type) => values[`type-${type.key}`] === true)
       if (enabled.length === 0) {
-        return { message: '至少勾选一种类型（全不勾 = 什么都选不中）。', index: 0 }
+        return { message: t('cad3d.dialog.check-at-least-one-type-none-checked-nothing'), index: 0 }
       }
       if (values.layer !== '' && findLayer(document, values.layer) === undefined) {
-        return { message: '所选图层已不存在，请重新打开过滤器。', index: layerIndex }
+        return { message: t('cad3d.dialog.the-selected-layer-no-longer-exists-reopen-the'), index: layerIndex }
       }
       return null
     },
@@ -6246,21 +6247,21 @@ export function openSelectFilterDialog(api, options = {}) {
       const matched = filterIds(document, selectableObjectIds(document), next).length
       const layerName =
         next.layerId === null
-          ? '全部'
+          ? t('cad3d.dialog.all')
           : `${findLayer(document, next.layerId)?.name ?? next.layerId}`
       const typeText =
         next.types.length === GEO_FILTER_TYPES.length
-          ? '全部'
+          ? t('cad3d.dialog.all')
           : next.types.map((key) => filterTypeLabel(key)).join('、')
       api.notify?.(
-        `选择过滤器已生效：类型 ${typeText} · 图层 ${layerName}（可选 ${matched} 个对象）。`,
+        t('cad3d.dialog.selection-filter-active-types-p0-layer-p1-p2', { p0: typeText, p1: layerName, p2: matched }),
         'info',
       )
       return { ok: true, types: next.types, layerId: next.layerId, matched }
     },
-    actionText: '保存选择过滤器',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-selection-filter'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -6271,7 +6272,7 @@ export function openSelectFilterDialog(api, options = {}) {
 function annotationTarget(api, session, id, kind, actionText) {
   const object = findObject(session?.getState?.().document, id)
   if (object === undefined || object.kind !== kind || !isAnnotationKind(object.kind)) {
-    const message = `找不到要编辑的${kind === 'linear-dimension' ? '线性尺寸' : actionText}对象（${String(id)}）。`
+    const message = t('cad3d.dialog.could-not-find-the-p0-object-to-edit-p1', { p0: kind === 'linear-dimension' ? t('cad3d.dialog.linear-dimension') : actionText, p1: String(id) })
     api?.notify?.(message, 'error')
     return null
   }
@@ -6295,12 +6296,12 @@ const MAX_PRECISION = GEO_ANNOTATION_MAX_PRECISION
 function annotationTextValidation(values, textKey, precisionKey, textIndex, precisionIndex) {
   const text = values[textKey]
   if (typeof text === 'string' && text.length > MAX_TEXT) {
-    return { message: `文字不能超过 ${MAX_TEXT} 个字符（当前 ${text.length} 个）。`, index: textIndex }
+    return { message: t('cad3d.dialog.text-cannot-exceed-p0-characters-currently-p1', { p0: MAX_TEXT, p1: text.length }), index: textIndex }
   }
   if (precisionKey !== undefined) {
     const precision = values[precisionKey]
     if (!Number.isInteger(precision) || precision < 0 || precision > MAX_PRECISION) {
-      return { message: `精度必须是 0..${MAX_PRECISION} 的整数。`, index: precisionIndex }
+      return { message: t('cad3d.dialog.precision-must-be-an-integer-from-0-to-p0', { p0: MAX_PRECISION }), index: precisionIndex }
     }
   }
   return null
@@ -6318,13 +6319,13 @@ export function openAnnotationDimensionDialog(api, options = {}) {
   const editing = options.annotation !== undefined && options.annotation !== null
   const target = editing ? options.annotation : null
   if (editing) {
-    const checked = annotationTarget(api, session, target.id, 'linear-dimension', '线性尺寸')
-    if (checked === null) return { ok: false, message: '找不到要编辑的线性尺寸。' }
+    const checked = annotationTarget(api, session, target.id, 'linear-dimension', t('cad3d.dialog.linear-dimension'))
+    if (checked === null) return { ok: false, message: t('cad3d.dialog.could-not-find-the-linear-dimension-to-edit') }
   }
   const startId = editing ? String(target.start) : String(options.startId ?? '')
   const endId = editing ? String(target.end) : String(options.endId ?? '')
   if (startId === '' || endId === '') {
-    const message = '标注线性尺寸需要先点选两个点。'
+    const message = t('cad3d.dialog.creating-a-linear-dimension-requires-picking')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6334,27 +6335,27 @@ export function openAnnotationDimensionDialog(api, options = {}) {
     editing && typeof target.textOverride === 'string' ? target.textOverride : ''
   const shell = openDialogShell(api, {
     id: GEO_ANNOTATION_DIALOG_IDS.dimension,
-    title: editing ? '编辑线性尺寸' : '标注线性尺寸',
-    description: `测量点 ${startId} → ${endId}；偏移是尺寸线的米制位移向量。`,
+    title: editing ? t('cad3d.dialog.edit-linear-dimension') : t('cad3d.dialog.annotate-linear-dimension'),
+    description: t('cad3d.dialog.measurement-points-p0-p1-offset-is-the', { p0: startId, p1: endId }),
     dialogKind: 'annotation-dimension',
-    actionText: editing ? '更新线性尺寸' : '创建线性尺寸',
+    actionText: editing ? t('cad3d.dialog.update-linear-dimension') : t('cad3d.dialog.create-linear-dimension'),
     hintText:
-      '偏移单位 m（尺寸线相对测量线平移）；精度 0..6；覆盖文字留空 = 自动显示测量值。',
+      t('cad3d.dialog.offset-in-m-the-dimension-line-translates'),
     fields: [
-      { key: 'dx', label: '偏移 dx（m）', param: 'dx', value: String(offset[0] ?? 0) },
-      { key: 'dy', label: '偏移 dy（m）', param: 'dy', value: String(offset[1] ?? 0) },
-      { key: 'dz', label: '偏移 dz（m）', param: 'dz', value: String(offset[2] ?? 0.5) },
-      { key: 'precision', label: '精度（0..6）', param: 'precision', value: String(precision) },
+      { key: 'dx', label: t('cad3d.dialog.offset-dx-m'), param: 'dx', value: String(offset[0] ?? 0) },
+      { key: 'dy', label: t('cad3d.dialog.offset-dy-m'), param: 'dy', value: String(offset[1] ?? 0) },
+      { key: 'dz', label: t('cad3d.dialog.offset-dz-m'), param: 'dz', value: String(offset[2] ?? 0.5) },
+      { key: 'precision', label: t('cad3d.dialog.precision-0-6'), param: 'precision', value: String(precision) },
       {
         key: 'textOverride',
-        label: '覆盖文字（可选）',
+        label: t('cad3d.dialog.override-text-optional'),
         param: 'textOverride',
         value: override,
         inputMode: 'text',
       },
     ],
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
     session,
     requireMethod: editing ? 'update' : 'create',
   })
@@ -6363,11 +6364,11 @@ export function openAnnotationDimensionDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'dx', label: '偏移 dx（m）' },
-      { key: 'dy', label: '偏移 dy（m）' },
-      { key: 'dz', label: '偏移 dz（m）' },
-      { key: 'precision', label: '精度（0..6）', parse: parsePrecisionInput },
-      { key: 'textOverride', label: '覆盖文字（可选）', parse: parseAnnotationText },
+      { key: 'dx', label: t('cad3d.dialog.offset-dx-m') },
+      { key: 'dy', label: t('cad3d.dialog.offset-dy-m') },
+      { key: 'dz', label: t('cad3d.dialog.offset-dz-m') },
+      { key: 'precision', label: t('cad3d.dialog.precision-0-6'), parse: parsePrecisionInput },
+      { key: 'textOverride', label: t('cad3d.dialog.override-text-optional'), parse: parseAnnotationText },
     ],
     validate: (values) => {
       const common = annotationTextValidation(
@@ -6379,7 +6380,7 @@ export function openAnnotationDimensionDialog(api, options = {}) {
       )
       if (common !== null) return common
       if (!editing && startId === endId) {
-        return { message: '尺寸的两个测量点不能是同一个点。', index: 0 }
+        return { message: t('cad3d.dialog.the-two-measurement-points-of-a-dimension'), index: 0 }
       }
       if (
         editing &&
@@ -6388,7 +6389,7 @@ export function openAnnotationDimensionDialog(api, options = {}) {
         values.textOverride === ''
       ) {
         return {
-          message: '编辑时不能清空覆盖文字（补丁不支持删除字段）；请保留或输入新值。',
+          message: t('cad3d.dialog.override-text-cannot-be-cleared-while-editing'),
           index: 4,
         }
       }
@@ -6410,11 +6411,11 @@ export function openAnnotationDimensionDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`${editing ? '已更新' : '已创建'}线性尺寸${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.p0-linear-dimension-p1', { p0: editing ? t('cad3d.dialog.updated') : t('cad3d.dialog.created'), p1: created }), 'info')
     },
-    actionText: editing ? '更新线性尺寸' : '创建线性尺寸',
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    actionText: editing ? t('cad3d.dialog.update-linear-dimension') : t('cad3d.dialog.create-linear-dimension'),
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -6428,12 +6429,12 @@ export function openAnnotationTextDialog(api, options = {}) {
   const editing = options.annotation !== undefined && options.annotation !== null
   const target = editing ? options.annotation : null
   if (editing) {
-    const checked = annotationTarget(api, session, target.id, 'text', '文字')
-    if (checked === null) return { ok: false, message: '找不到要编辑的文字。' }
+    const checked = annotationTarget(api, session, target.id, 'text', t('cad3d.ribbon.group.annotate-text'))
+    if (checked === null) return { ok: false, message: t('cad3d.dialog.could-not-find-the-text-to-edit') }
   }
   const positionId = editing ? String(target.position) : String(options.pointId ?? '')
   if (positionId === '') {
-    const message = '创建文字需要先点选一个点作为锚点。'
+    const message = t('cad3d.dialog.creating-text-requires-picking-a-point-as-the')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6442,23 +6443,23 @@ export function openAnnotationTextDialog(api, options = {}) {
   const text = editing && typeof target.text === 'string' ? target.text : ''
   const shell = openDialogShell(api, {
     id: GEO_ANNOTATION_DIALOG_IDS.text,
-    title: editing ? '编辑文字' : '创建文字',
-    description: `锚点 ${positionId}；字高单位 m，旋转角单位度（°）。`,
+    title: editing ? t('cad3d.dialog.edit-text') : t('cad3d.dialog.create-text'),
+    description: t('cad3d.dialog.anchor-p0-text-height-in-m-rotation-in-degrees', { p0: positionId }),
     dialogKind: 'annotation-text',
-    actionText: editing ? '更新文字' : '创建文字',
-    hintText: '文字 1..512 字符；字高 > 0 m；旋转角按度输入，文档存弧度。',
+    actionText: editing ? t('cad3d.dialog.update-text') : t('cad3d.dialog.create-text'),
+    hintText: t('cad3d.dialog.text-1-512-characters-text-height-0-m-rotation'),
     fields: [
-      { key: 'text', label: '文字', param: 'text', value: text, inputMode: 'text' },
-      { key: 'height', label: '字高（m）', param: 'height', value: String(height) },
+      { key: 'text', label: t('cad3d.ribbon.group.annotate-text'), param: 'text', value: text, inputMode: 'text' },
+      { key: 'height', label: t('cad3d.dialog.text-height-m'), param: 'height', value: String(height) },
       {
         key: 'rotation',
-        label: '旋转角（°）',
+        label: t('cad3d.dialog.rotation'),
         param: 'rotation',
         value: String((rotation * 180) / Math.PI),
       },
     ],
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
     session,
     requireMethod: editing ? 'update' : 'create',
   })
@@ -6467,16 +6468,16 @@ export function openAnnotationTextDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'text', label: '文字', parse: parseAnnotationText },
-      { key: 'height', label: '字高（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
-      { key: 'rotation', label: '旋转角（°）' },
+      { key: 'text', label: t('cad3d.ribbon.group.annotate-text'), parse: parseAnnotationText },
+      { key: 'height', label: t('cad3d.dialog.text-height-m'), parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') },
+      { key: 'rotation', label: t('cad3d.dialog.rotation') },
     ],
     validate: (values) => {
       if (values.text === '') {
-        return { message: '文字不能为空（1..512 字符）。', index: 0 }
+        return { message: t('cad3d.dialog.text-cannot-be-empty-1-512-characters'), index: 0 }
       }
       if (values.text.length > MAX_TEXT) {
-        return { message: `文字不能超过 ${MAX_TEXT} 个字符。`, index: 0 }
+        return { message: t('cad3d.dialog.text-cannot-exceed-p0-characters', { p0: MAX_TEXT }), index: 0 }
       }
       return null
     },
@@ -6496,11 +6497,11 @@ export function openAnnotationTextDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`${editing ? '已更新' : '已创建'}文字${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.p0-text-p1', { p0: editing ? t('cad3d.dialog.updated') : t('cad3d.dialog.created'), p1: created }), 'info')
     },
-    actionText: editing ? '更新文字' : '创建文字',
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    actionText: editing ? t('cad3d.dialog.update-text') : t('cad3d.dialog.create-text'),
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -6514,8 +6515,8 @@ export function openAnnotationLeaderDialog(api, options = {}) {
   const editing = options.annotation !== undefined && options.annotation !== null
   const target = editing ? options.annotation : null
   if (editing) {
-    const checked = annotationTarget(api, session, target.id, 'leader', '引线')
-    if (checked === null) return { ok: false, message: '找不到要编辑的引线。' }
+    const checked = annotationTarget(api, session, target.id, 'leader', t('cad3d.dialog.leader'))
+    if (checked === null) return { ok: false, message: t('cad3d.dialog.could-not-find-the-leader-to-edit') }
   }
   const pointIds = editing
     ? Array.isArray(target.points)
@@ -6525,7 +6526,7 @@ export function openAnnotationLeaderDialog(api, options = {}) {
       ? [...options.pointIds]
       : []
   if (pointIds.length < 2) {
-    const message = '创建引线至少需要点选 2 个点。'
+    const message = t('cad3d.dialog.creating-a-leader-requires-picking-at-least-2')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6533,17 +6534,17 @@ export function openAnnotationLeaderDialog(api, options = {}) {
   const height = editing && Number.isFinite(target.height) ? target.height : 0.25
   const shell = openDialogShell(api, {
     id: GEO_ANNOTATION_DIALOG_IDS.leader,
-    title: editing ? '编辑引线' : '创建引线',
-    description: `引线 ${pointIds.length} 个顶点；文字显示在末端，字高单位 m。`,
+    title: editing ? t('cad3d.dialog.edit-leader') : t('cad3d.dialog.create-leader'),
+    description: t('cad3d.dialog.leader-has-p0-vertices-text-appears-at-the-end', { p0: pointIds.length }),
     dialogKind: 'annotation-leader',
-    actionText: editing ? '更新引线' : '创建引线',
-    hintText: '文字 1..512 字符；字高 > 0 m；折线顶点已由点选确定，编辑这里只改文字/字高。',
+    actionText: editing ? t('cad3d.dialog.update-leader') : t('cad3d.dialog.create-leader'),
+    hintText: t('cad3d.dialog.text-1-512-characters-text-height-0-m-the'),
     fields: [
-      { key: 'text', label: '文字', param: 'text', value: text, inputMode: 'text' },
-      { key: 'height', label: '字高（m）', param: 'height', value: String(height) },
+      { key: 'text', label: t('cad3d.ribbon.group.annotate-text'), param: 'text', value: text, inputMode: 'text' },
+      { key: 'height', label: t('cad3d.dialog.text-height-m'), param: 'height', value: String(height) },
     ],
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
     session,
     requireMethod: editing ? 'update' : 'create',
   })
@@ -6552,13 +6553,13 @@ export function openAnnotationLeaderDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'text', label: '文字', parse: parseAnnotationText },
-      { key: 'height', label: '字高（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
+      { key: 'text', label: t('cad3d.ribbon.group.annotate-text'), parse: parseAnnotationText },
+      { key: 'height', label: t('cad3d.dialog.text-height-m'), parse: parsePositiveLength, hint: t('cad3d.dialog.decimal-in-meters-greater-than-0') },
     ],
     validate: (values) => {
-      if (values.text === '') return { message: '引线文字不能为空（1..512 字符）。', index: 0 }
+      if (values.text === '') return { message: t('cad3d.dialog.leader-text-cannot-be-empty-1-512-characters'), index: 0 }
       if (values.text.length > MAX_TEXT) {
-        return { message: `文字不能超过 ${MAX_TEXT} 个字符。`, index: 0 }
+        return { message: t('cad3d.dialog.text-cannot-exceed-p0-characters', { p0: MAX_TEXT }), index: 0 }
       }
       return null
     },
@@ -6573,11 +6574,11 @@ export function openAnnotationLeaderDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`${editing ? '已更新' : '已创建'}引线${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.p0-leader-p1', { p0: editing ? t('cad3d.dialog.updated') : t('cad3d.dialog.created'), p1: created }), 'info')
     },
-    actionText: editing ? '更新引线' : '创建引线',
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    actionText: editing ? t('cad3d.dialog.update-leader') : t('cad3d.dialog.create-leader'),
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -6591,12 +6592,12 @@ export function openAnnotationLevelDialog(api, options = {}) {
   const editing = options.annotation !== undefined && options.annotation !== null
   const target = editing ? options.annotation : null
   if (editing) {
-    const checked = annotationTarget(api, session, target.id, 'level', '标高')
-    if (checked === null) return { ok: false, message: '找不到要编辑的标高。' }
+    const checked = annotationTarget(api, session, target.id, 'level', t('cad3d.dialog.elevation'))
+    if (checked === null) return { ok: false, message: t('cad3d.dialog.could-not-find-the-elevation-to-edit') }
   }
   const pointId = editing ? String(target.point) : String(options.pointId ?? '')
   if (pointId === '') {
-    const message = '创建标高需要先点选一个点。'
+    const message = t('cad3d.dialog.creating-an-elevation-requires-picking-a-point')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6605,23 +6606,23 @@ export function openAnnotationLevelDialog(api, options = {}) {
     editing && typeof target.textOverride === 'string' ? target.textOverride : ''
   const shell = openDialogShell(api, {
     id: GEO_ANNOTATION_DIALOG_IDS.level,
-    title: editing ? '编辑标高' : '创建标高',
-    description: `锚点 ${pointId}；标高值自动取该点 Z 坐标，精度 0..6。`,
+    title: editing ? t('cad3d.dialog.edit-elevation') : t('cad3d.dialog.create-elevation'),
+    description: t('cad3d.dialog.anchor-p0-the-elevation-value-is-taken', { p0: pointId }),
     dialogKind: 'annotation-level',
-    actionText: editing ? '更新标高' : '创建标高',
-    hintText: '覆盖文字留空 = 自动显示 Z=... m；覆盖文字用于 ±0.000 这类本地写法。',
+    actionText: editing ? t('cad3d.dialog.update-elevation') : t('cad3d.dialog.create-elevation'),
+    hintText: t('cad3d.dialog.leave-override-text-empty-to-show-z-m'),
     fields: [
       {
         key: 'textOverride',
-        label: '覆盖文字（可选）',
+        label: t('cad3d.dialog.override-text-optional'),
         param: 'textOverride',
         value: override,
         inputMode: 'text',
       },
-      { key: 'precision', label: '精度（0..6）', param: 'precision', value: String(precision) },
+      { key: 'precision', label: t('cad3d.dialog.precision-0-6'), param: 'precision', value: String(precision) },
     ],
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
     session,
     requireMethod: editing ? 'update' : 'create',
   })
@@ -6630,8 +6631,8 @@ export function openAnnotationLevelDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'textOverride', label: '覆盖文字（可选）', parse: parseAnnotationText },
-      { key: 'precision', label: '精度（0..6）', parse: parsePrecisionInput },
+      { key: 'textOverride', label: t('cad3d.dialog.override-text-optional'), parse: parseAnnotationText },
+      { key: 'precision', label: t('cad3d.dialog.precision-0-6'), parse: parsePrecisionInput },
     ],
     validate: (values) => {
       const common = annotationTextValidation(values, 'textOverride', 'precision', 0, 1)
@@ -6643,7 +6644,7 @@ export function openAnnotationLevelDialog(api, options = {}) {
         values.textOverride === ''
       ) {
         return {
-          message: '编辑时不能清空覆盖文字（补丁不支持删除字段）；请保留或输入新值。',
+          message: t('cad3d.dialog.override-text-cannot-be-cleared-while-editing'),
           index: 0,
         }
       }
@@ -6661,11 +6662,11 @@ export function openAnnotationLevelDialog(api, options = {}) {
     },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
-      api.notify?.(`${editing ? '已更新' : '已创建'}标高${created}。`, 'info')
+      api.notify?.(t('cad3d.dialog.p0-elevation-p1', { p0: editing ? t('cad3d.dialog.updated') : t('cad3d.dialog.created'), p1: created }), 'info')
     },
-    actionText: editing ? '更新标高' : '创建标高',
-    submitText: editing ? '保存' : '创建',
-    busyText: editing ? '保存中…' : '创建中…',
+    actionText: editing ? t('cad3d.dialog.update-elevation') : t('cad3d.dialog.create-elevation'),
+    submitText: editing ? t('cad3d.dialog.save') : t('cad3d.ribbon.group.curve-create'),
+    busyText: editing ? t('cad3d.dialog.saving') : t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -6717,43 +6718,43 @@ function parseBlockSelect(text) {
  */
 export function openBlockCreateDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '创建块对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-create-block-dialog-has-no-submit-action')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const objectCount = Number.isFinite(options.objectCount) ? options.objectCount : 0
   if (objectCount <= 0) {
-    const message = '先选择要做成块的几何对象。'
+    const message = t('cad3d.dialog.select-the-geometry-objects-to-make-into-a')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const suggestedName =
     typeof options.suggestedName === 'string' && options.suggestedName.trim() !== ''
       ? options.suggestedName.trim()
-      : '块1'
+      : t('cad3d.dialog.block1')
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_CREATE_DIALOG_ID,
-    title: '创建块',
-    description: `把选中的 ${objectCount} 个对象复制成块定义；定义不占模型空间，插入实例后才显示。`,
+    title: t('cad3d.dialog.create-block'),
+    description: t('cad3d.dialog.copy-the-p0-selected-objects-into-a-block', { p0: objectCount }),
     dialogKind: 'block-create',
-    actionText: '创建块',
-    hintText: `${options.selectionText ?? `当前选择 ${objectCount} 个对象`}。名称 1–64 字符；替换会删除原对象但保留当前画面。`,
+    actionText: t('cad3d.dialog.create-block'),
+    hintText: t('cad3d.dialog.p0-name-length-1-64-replacing-deletes-the', { p0: options.selectionText ?? t('cad3d.dialog.current-selection-p0-objects', { p0: objectCount }) }),
     fields: [
-      { key: 'name', label: '块名', param: 'name', value: suggestedName, inputMode: 'text' },
+      { key: 'name', label: t('cad3d.panel.block-name'), param: 'name', value: suggestedName, inputMode: 'text' },
       {
         key: 'mode',
-        label: '原对象',
+        label: t('cad3d.dialog.original-objects'),
         param: 'mode',
         control: 'select',
         value: 'keep',
         options: [
-          { value: 'keep', label: '保留原对象' },
-          { value: 'replace', label: '替换为块实例（删除原对象）' },
+          { value: 'keep', label: t('cad3d.dialog.keep-original-objects') },
+          { value: 'replace', label: t('cad3d.dialog.replace-with-block-instance-delete-originals') },
         ],
       },
     ],
-    submitText: '创建',
-    busyText: '创建中…',
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
     session: options.session,
     requireMethod: 'script',
   })
@@ -6764,18 +6765,18 @@ export function openBlockCreateDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '块名',
+        label: t('cad3d.panel.block-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
-        hint: '1–64 字符',
+        hint: t('cad3d.dialog.n-1-64-characters'),
       },
-      { key: 'mode', label: '原对象', parse: parseBlockSelect },
+      { key: 'mode', label: t('cad3d.dialog.original-objects'), parse: parseBlockSelect },
     ],
     validate: (values) => {
       if (!isValidBlockName(values.name)) {
-        return { message: '块名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.block-name-must-be-1-64-characters-non-empty'), index: 0 }
       }
       if (values.mode !== 'keep' && values.mode !== 'replace') {
-        return { message: '请选择保留原对象或替换为块实例。', index: 1 }
+        return { message: t('cad3d.dialog.choose-whether-to-keep-the-original-objects-or'), index: 1 }
       }
       return null
     },
@@ -6789,14 +6790,14 @@ export function openBlockCreateDialog(api, options = {}) {
       const name = result?.name ?? ''
       api.notify?.(
         result?.replaced === true
-          ? `已创建块「${name}」并替换为实例 ${result?.instanceId ?? ''}（一条 undo）。`
-          : `已创建块「${name}」${result?.definitionId === undefined ? '' : `（${result.definitionId}）`}，原对象保留。`,
+          ? t('cad3d.dialog.created-block-p0-and-replaced-with-instance-p1', { p0: name, p1: result?.instanceId ?? '' })
+          : t('cad3d.dialog.created-block-p0-p1-original-objects-kept', { p0: name, p1: result?.definitionId === undefined ? '' : `（${result.definitionId}）` }),
         'info',
       )
     },
-    actionText: '创建块',
-    submitText: '创建',
-    busyText: '创建中…',
+    actionText: t('cad3d.dialog.create-block'),
+    submitText: t('cad3d.ribbon.group.curve-create'),
+    busyText: t('cad3d.dialog.creating'),
   })
   return { ok: true, opened: true }
 }
@@ -6816,13 +6817,13 @@ export function openBlockCreateDialog(api, options = {}) {
  */
 export function openBlockInsertDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '插入块对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-insert-block-dialog-has-no-submit-action')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const definitions = Array.isArray(options.definitions) ? options.definitions : []
   if (definitions.length === 0) {
-    const message = '文档里还没有块定义；先用「创建块…」建立一个。'
+    const message = t('cad3d.dialog.the-document-has-no-block-definitions-yet')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6831,15 +6832,15 @@ export function openBlockInsertDialog(api, options = {}) {
   const insert = Array.isArray(options.insert) ? options.insert : [0, 0, 0]
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_INSERT_DIALOG_ID,
-    title: '插入块',
-    description: '选择块定义并给出插入点/旋转角/缩放；一次插入 = 一条 undo。',
+    title: t('cad3d.dialog.insert-block'),
+    description: t('cad3d.dialog.choose-a-block-definition-and-provide-the'),
     dialogKind: 'block-insert',
-    actionText: '插入块',
-    hintText: '插入点单位 m；旋转角单位为度（文档存弧度）；缩放必须 > 0，等比缩放才能炸开。',
+    actionText: t('cad3d.dialog.insert-block'),
+    hintText: t('cad3d.dialog.insertion-point-in-m-rotation-in-degrees-stored'),
     fields: [
       {
         key: 'definitionId',
-        label: '块定义',
+        label: t('cad3d.dialog.block-definition'),
         param: 'definitionId',
         control: 'select',
         value: initial?.id,
@@ -6848,14 +6849,14 @@ export function openBlockInsertDialog(api, options = {}) {
           label: definition.label ?? `${definition.name}（${definition.id}）`,
         })),
       },
-      { key: 'x', label: '插入点 X', param: 'insertX', value: formatPlainNumber(insert[0]) },
-      { key: 'y', label: '插入点 Y', param: 'insertY', value: formatPlainNumber(insert[1]) },
-      { key: 'z', label: '插入点 Z', param: 'insertZ', value: formatPlainNumber(insert[2]) },
-      { key: 'rotation', label: '旋转角（°）', param: 'rotation', value: '0' },
-      { key: 'scale', label: '缩放', param: 'scale', value: '1' },
+      { key: 'x', label: t('cad3d.dialog.insertion-point-x'), param: 'insertX', value: formatPlainNumber(insert[0]) },
+      { key: 'y', label: t('cad3d.dialog.insertion-point-y'), param: 'insertY', value: formatPlainNumber(insert[1]) },
+      { key: 'z', label: t('cad3d.dialog.insertion-point-z'), param: 'insertZ', value: formatPlainNumber(insert[2]) },
+      { key: 'rotation', label: t('cad3d.dialog.rotation'), param: 'rotation', value: '0' },
+      { key: 'scale', label: t('cad3d.panel.scale'), param: 'scale', value: '1' },
     ],
-    submitText: '插入',
-    busyText: '插入中…',
+    submitText: t('cad3d.dialog.insert'),
+    busyText: t('cad3d.dialog.inserting'),
     session: options.session,
     requireMethod: 'create',
   })
@@ -6864,19 +6865,19 @@ export function openBlockInsertDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'definitionId', label: '块定义', parse: parseBlockSelect },
-      { key: 'x', label: '插入点 X', parse: parseCoordinate, hint: '米' },
-      { key: 'y', label: '插入点 Y', parse: parseCoordinate, hint: '米' },
-      { key: 'z', label: '插入点 Z', parse: parseCoordinate, hint: '米' },
-      { key: 'rotation', label: '旋转角', parse: parseCoordinate, hint: '度' },
-      { key: 'scale', label: '缩放', parse: parsePositiveLength, hint: '> 0' },
+      { key: 'definitionId', label: t('cad3d.dialog.block-definition'), parse: parseBlockSelect },
+      { key: 'x', label: t('cad3d.dialog.insertion-point-x'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'y', label: t('cad3d.dialog.insertion-point-y'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'z', label: t('cad3d.dialog.insertion-point-z'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'rotation', label: t('cad3d.panel.rotation-angle'), parse: parseCoordinate, hint: t('cad3d.dialog.degrees') },
+      { key: 'scale', label: t('cad3d.panel.scale'), parse: parsePositiveLength, hint: '> 0' },
     ],
     validate: (values) => {
       if (!definitions.some((definition) => definition.id === values.definitionId)) {
-        return { message: '请选择一个存在的块定义。', index: 0 }
+        return { message: t('cad3d.dialog.select-an-existing-block-definition'), index: 0 }
       }
       if (!(values.scale > 0)) {
-        return { message: '缩放必须是大于 0 的有限数。', index: 5 }
+        return { message: t('cad3d.dialog.scale-must-be-a-finite-number-greater-than-0'), index: 5 }
       }
       return null
     },
@@ -6889,11 +6890,11 @@ export function openBlockInsertDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       options.onSuccess?.(result)
-      api.notify?.(`已插入块实例 ${result?.id ?? ''}。`, 'info')
+      api.notify?.(t('cad3d.dialog.inserted-block-instance-p0', { p0: result?.id ?? '' }), 'info')
     },
-    actionText: '插入块',
-    submitText: '插入',
-    busyText: '插入中…',
+    actionText: t('cad3d.dialog.insert-block'),
+    submitText: t('cad3d.dialog.insert'),
+    busyText: t('cad3d.dialog.inserting'),
   })
   return { ok: true, opened: true }
 }
@@ -6914,13 +6915,13 @@ export function openBlockInsertDialog(api, options = {}) {
  */
 export function openBlockEditDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '块实例变换对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-block-instance-transform-dialog-has-no')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const instance = options.instance
   if (instance === null || typeof instance !== 'object') {
-    const message = '先选择一个块实例。'
+    const message = t('cad3d.dialog.select-a-block-instance-first')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -6929,27 +6930,27 @@ export function openBlockEditDialog(api, options = {}) {
   const rotation = Number.isFinite(instance.rotation) ? instance.rotation : 0
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_EDIT_DIALOG_ID,
-    title: '块实例变换',
-    description: `编辑 ${instance.id}${options.definitionName === undefined ? '' : `（${options.definitionName}）`} 的插入点/旋转/缩放。`,
+    title: t('cad3d.dialog.block-instance-transform'),
+    description: t('cad3d.dialog.edit-the-insertion-point-rotation-scale-of-p0-p1', { p0: instance.id, p1: options.definitionName === undefined ? '' : `（${options.definitionName}）` }),
     dialogKind: 'block-edit',
-    actionText: '变换块实例',
-    hintText: '只改实例变换，定义内部几何不变；旋转绕世界 Z 轴，倾斜/剪切没有文档字段。',
+    actionText: t('cad3d.dialog.transform-block-instance'),
+    hintText: t('cad3d.dialog.changes-only-the-instance-transform-the'),
     fields: [
-      { key: 'x', label: '插入点 X', param: 'insertX', value: formatPlainNumber(insert[0]) },
-      { key: 'y', label: '插入点 Y', param: 'insertY', value: formatPlainNumber(insert[1]) },
-      { key: 'z', label: '插入点 Z', param: 'insertZ', value: formatPlainNumber(insert[2]) },
+      { key: 'x', label: t('cad3d.dialog.insertion-point-x'), param: 'insertX', value: formatPlainNumber(insert[0]) },
+      { key: 'y', label: t('cad3d.dialog.insertion-point-y'), param: 'insertY', value: formatPlainNumber(insert[1]) },
+      { key: 'z', label: t('cad3d.dialog.insertion-point-z'), param: 'insertZ', value: formatPlainNumber(insert[2]) },
       {
         key: 'rotation',
-        label: '旋转角（°）',
+        label: t('cad3d.dialog.rotation'),
         param: 'rotation',
         value: radiansToDegreesText(rotation),
       },
-      { key: 'scaleX', label: '缩放 X', param: 'scaleX', value: formatPlainNumber(scale[0]) },
-      { key: 'scaleY', label: '缩放 Y', param: 'scaleY', value: formatPlainNumber(scale[1]) },
-      { key: 'scaleZ', label: '缩放 Z', param: 'scaleZ', value: formatPlainNumber(scale[2]) },
+      { key: 'scaleX', label: t('cad3d.dialog.scale-x'), param: 'scaleX', value: formatPlainNumber(scale[0]) },
+      { key: 'scaleY', label: t('cad3d.dialog.scale-y'), param: 'scaleY', value: formatPlainNumber(scale[1]) },
+      { key: 'scaleZ', label: t('cad3d.dialog.scale-z'), param: 'scaleZ', value: formatPlainNumber(scale[2]) },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
     session: options.session,
     requireMethod: 'update',
   })
@@ -6958,17 +6959,17 @@ export function openBlockEditDialog(api, options = {}) {
 
   wireForm(api, shell, {
     fields: [
-      { key: 'x', label: '插入点 X', parse: parseCoordinate, hint: '米' },
-      { key: 'y', label: '插入点 Y', parse: parseCoordinate, hint: '米' },
-      { key: 'z', label: '插入点 Z', parse: parseCoordinate, hint: '米' },
-      { key: 'rotation', label: '旋转角', parse: parseCoordinate, hint: '度' },
-      { key: 'scaleX', label: '缩放 X', parse: parsePositiveLength, hint: '> 0' },
-      { key: 'scaleY', label: '缩放 Y', parse: parsePositiveLength, hint: '> 0' },
-      { key: 'scaleZ', label: '缩放 Z', parse: parsePositiveLength, hint: '> 0' },
+      { key: 'x', label: t('cad3d.dialog.insertion-point-x'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'y', label: t('cad3d.dialog.insertion-point-y'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'z', label: t('cad3d.dialog.insertion-point-z'), parse: parseCoordinate, hint: t('cad3d.dialog.m') },
+      { key: 'rotation', label: t('cad3d.panel.rotation-angle'), parse: parseCoordinate, hint: t('cad3d.dialog.degrees') },
+      { key: 'scaleX', label: t('cad3d.dialog.scale-x'), parse: parsePositiveLength, hint: '> 0' },
+      { key: 'scaleY', label: t('cad3d.dialog.scale-y'), parse: parsePositiveLength, hint: '> 0' },
+      { key: 'scaleZ', label: t('cad3d.dialog.scale-z'), parse: parsePositiveLength, hint: '> 0' },
     ],
     validate: (values) => {
       if (!(values.scaleX > 0 && values.scaleY > 0 && values.scaleZ > 0)) {
-        return { message: '缩放三个分量都必须大于 0。', index: 4 }
+        return { message: t('cad3d.dialog.all-three-scale-components-must-be-greater-than'), index: 4 }
       }
       return null
     },
@@ -6980,11 +6981,11 @@ export function openBlockEditDialog(api, options = {}) {
       }),
     onSuccess: (result) => {
       options.onSuccess?.(result)
-      api.notify?.(`已更新块实例 ${instance.id} 的变换。`, 'info')
+      api.notify?.(t('cad3d.dialog.updated-the-transform-of-block-instance-p0', { p0: instance.id }), 'info')
     },
-    actionText: '变换块实例',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.transform-block-instance'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -6997,13 +6998,13 @@ export function openBlockEditDialog(api, options = {}) {
  */
 export function openBlockDefinitionEditDialog(api, options = {}) {
   if (typeof options.perform !== 'function') {
-    const message = '编辑块定义对话框缺少提交动作。'
+    const message = t('cad3d.dialog.the-edit-block-definition-dialog-has-no-submit')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const definitions = Array.isArray(options.definitions) ? options.definitions : []
   if (definitions.length === 0) {
-    const message = '文档里还没有块定义；先用「创建块…」建立一个。'
+    const message = t('cad3d.dialog.the-document-has-no-block-definitions-yet')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
@@ -7011,16 +7012,16 @@ export function openBlockDefinitionEditDialog(api, options = {}) {
   const initial = definitions.find((definition) => definition.id === wanted) ?? definitions[0]
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_OPEN_DIALOG_ID,
-    title: '编辑块定义',
-    description: '打开定义后，内部几何会成为临时文档；保存写回定义（一条 undo），取消丢弃改动。',
+    title: t('cad3d.dialog.edit-block-definition'),
+    description: t('cad3d.dialog.after-opening-a-definition-its-internal'),
     dialogKind: 'block-open',
-    actionText: '编辑块定义',
+    actionText: t('cad3d.dialog.edit-block-definition'),
     hintText:
-      '嵌套定义只读：含嵌套实例的定义暂不支持在块编辑器中编辑，请先编辑内层或炸开嵌套实例。',
+      t('cad3d.dialog.nested-definitions-are-read-only-definitions'),
     fields: [
       {
         key: 'definitionId',
-        label: '块定义',
+        label: t('cad3d.dialog.block-definition'),
         param: 'definitionId',
         control: 'select',
         value: initial?.id,
@@ -7030,18 +7031,18 @@ export function openBlockDefinitionEditDialog(api, options = {}) {
         })),
       },
     ],
-    submitText: '打开编辑',
-    busyText: '打开中…',
+    submitText: t('cad3d.dialog.open-for-editing'),
+    busyText: t('cad3d.dialog.opening'),
     session: options.session,
     requireMethod: 'openBlockDefinition',
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
   wireForm(api, shell, {
-    fields: [{ key: 'definitionId', label: '块定义', parse: parseBlockSelect }],
+    fields: [{ key: 'definitionId', label: t('cad3d.dialog.block-definition'), parse: parseBlockSelect }],
     validate: (values) => {
       if (!definitions.some((definition) => definition.id === values.definitionId)) {
-        return { message: '请选择一个存在的块定义。', index: 0 }
+        return { message: t('cad3d.dialog.select-an-existing-block-definition'), index: 0 }
       }
       return null
     },
@@ -7050,13 +7051,13 @@ export function openBlockDefinitionEditDialog(api, options = {}) {
       options.onSuccess?.(result)
       const name = result?.blockEdit?.name ?? ''
       api.notify?.(
-        `已进入块编辑${name === '' ? '' : `「${name}」`}；保存后所有实例随动（一条 undo）。`,
+        t('cad3d.dialog.entered-block-editing-p0-after-saving-all', { p0: name === '' ? '' : `「${name}」` }),
         'info',
       )
     },
-    actionText: '编辑块定义',
-    submitText: '打开编辑',
-    busyText: '打开中…',
+    actionText: t('cad3d.dialog.edit-block-definition'),
+    submitText: t('cad3d.dialog.open-for-editing'),
+    busyText: t('cad3d.dialog.opening'),
   })
   return { ok: true, opened: true }
 }
@@ -7068,22 +7069,22 @@ export function openBlockRenameDialog(api, options = {}) {
   const session = options.session
   const definition = options.definition
   if (definition === null || typeof definition !== 'object') {
-    const message = '先选择一个块定义。'
+    const message = t('cad3d.dialog.select-a-block-definition-first')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_RENAME_DIALOG_ID,
-    title: '重命名块定义',
-    description: `块定义 ${definition.id}：修改显示名称（不改变内部几何与实例）。`,
+    title: t('cad3d.dialog.rename-block-definition'),
+    description: t('cad3d.dialog.block-definition-p0-change-its-display-name', { p0: definition.id }),
     dialogKind: 'block-rename',
-    actionText: '重命名块定义',
-    hintText: `当前名称：${definition.name}。名称 1–64 字符、文档内不区分大小写唯一。`,
+    actionText: t('cad3d.dialog.rename-block-definition'),
+    hintText: t('cad3d.dialog.current-name-p0-name-length-1-64-case-2', { p0: definition.name }),
     fields: [
-      { key: 'name', label: '块名', param: 'name', value: definition.name, inputMode: 'text' },
+      { key: 'name', label: t('cad3d.panel.block-name'), param: 'name', value: definition.name, inputMode: 'text' },
     ],
-    submitText: '保存',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
     session,
     requireMethod: 'update',
   })
@@ -7093,14 +7094,14 @@ export function openBlockRenameDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '块名',
+        label: t('cad3d.panel.block-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
-        hint: '1–64 字符',
+        hint: t('cad3d.dialog.n-1-64-characters'),
       },
     ],
     validate: (values) => {
       if (!isValidBlockName(values.name)) {
-        return { message: '块名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.block-name-must-be-1-64-characters-non-empty'), index: 0 }
       }
       return null
     },
@@ -7110,15 +7111,15 @@ export function openBlockRenameDialog(api, options = {}) {
         : options.perform(values.name),
     onSuccess: (result) => {
       if (result?.unchanged === true) {
-        api.notify?.('块名没有改动，未发送请求。', 'info')
+        api.notify?.(t('cad3d.dialog.block-name-unchanged-nothing-was-sent'), 'info')
         return
       }
       options.onSuccess?.(result)
-      api.notify?.(`已重命名块定义 ${definition.id}。`, 'info')
+      api.notify?.(t('cad3d.dialog.renamed-block-definition-p0', { p0: definition.id }), 'info')
     },
-    actionText: '重命名块定义',
-    submitText: '保存',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.rename-block-definition'),
+    submitText: t('cad3d.dialog.save'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }
@@ -7132,24 +7133,24 @@ export function openBlockRenameDialog(api, options = {}) {
 export function openBlockDeleteDialog(api, options = {}) {
   const definition = options.definition
   if (definition === null || typeof definition !== 'object') {
-    const message = '先选择一个块定义。'
+    const message = t('cad3d.dialog.select-a-block-definition-first')
     api?.notify?.(message, 'error')
     return { ok: false, message }
   }
   const instanceCount = Number.isFinite(options.instanceCount) ? options.instanceCount : 0
   const shell = openDialogShell(api, {
     id: GEO_BLOCK_DELETE_DIALOG_ID,
-    title: '删除块定义',
-    description: `删除块定义「${definition.name}」（${definition.id}）。`,
+    title: t('cad3d.dialog.delete-block-definition'),
+    description: t('cad3d.dialog.delete-block-definition-p0-p1', { p0: definition.name, p1: definition.id }),
     dialogKind: 'block-delete',
-    actionText: '删除块定义',
+    actionText: t('cad3d.dialog.delete-block-definition'),
     hintText:
       instanceCount > 0
-        ? `该定义被 ${instanceCount} 个实例引用：服务端会拒绝删除并列出引用者。先炸开/删除实例后再删定义。`
-        : '定义没有被任何实例引用，可以删除；一次删除 = 一条 undo。',
+        ? t('cad3d.dialog.the-definition-is-referenced-by-p0-instances', { p0: instanceCount })
+        : t('cad3d.dialog.the-definition-is-not-referenced-by-any'),
     fields: [],
-    submitText: '删除',
-    busyText: '删除中…',
+    submitText: t('cad3d.dialog.delete'),
+    busyText: t('cad3d.dialog.deleting'),
     session: options.session,
     requireMethod: 'remove',
   })
@@ -7160,11 +7161,11 @@ export function openBlockDeleteDialog(api, options = {}) {
     perform: () => options.perform(),
     onSuccess: (result) => {
       options.onSuccess?.(result)
-      api.notify?.(`已删除块定义 ${definition.id}（一条 undo）。`, 'info')
+      api.notify?.(t('cad3d.dialog.deleted-block-definition-p0-one-undo', { p0: definition.id }), 'info')
     },
-    actionText: '删除块定义',
-    submitText: '删除',
-    busyText: '删除中…',
+    actionText: t('cad3d.dialog.delete-block-definition'),
+    submitText: t('cad3d.dialog.delete'),
+    busyText: t('cad3d.dialog.deleting'),
   })
   return { ok: true, opened: true }
 }
@@ -7184,17 +7185,17 @@ export function openSurfaceDraftDialog(api, options = {}) {
   const labels = options.labels ?? {}
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_ANALYZE_DRAFT_DIALOG_ID,
-    title: '曲面拔模角',
-    description: options.description ?? '按拉拔方向计算逐面拔模角（只读，不写文档）。',
+    title: t('cad3d.dialog.surface-draft-angle'),
+    description: options.description ?? t('cad3d.dialog.compute-per-face-draft-angles-along-the-pull'),
     dialogKind: 'surface-analysis-draft',
-    actionText: '曲面拔模角',
+    actionText: t('cad3d.dialog.surface-draft-angle'),
     hintText:
       options.hintText ??
-      '拔模角 = 面法向与拉拔方向的夹角：竖直面 0°、同向水平面 +90°、背向 −90°（负值 = 倒扣）。',
+      t('cad3d.dialog.draft-angle-angle-between-face-normal-and-pull'),
     fields: [
       {
         key: 'direction',
-        label: '拉拔方向',
+        label: t('cad3d.dialog.pull-direction'),
         param: 'direction',
         control: 'select',
         value: options.direction ?? 'z',
@@ -7205,13 +7206,13 @@ export function openSurfaceDraftDialog(api, options = {}) {
       },
       {
         key: 'tolerance',
-        label: '竖直/水平容差（°）',
+        label: t('cad3d.dialog.vertical-horizontal-tolerance'),
         param: 'toleranceDeg',
         value: options.toleranceDeg ?? '0.5',
       },
     ],
-    submitText: '分析',
-    busyText: '分析中…',
+    submitText: t('cad3d.ribbon.group.surface-analysis'),
+    busyText: t('cad3d.dialog.analyzing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -7219,32 +7220,32 @@ export function openSurfaceDraftDialog(api, options = {}) {
     fields: [
       {
         key: 'direction',
-        label: '拉拔方向',
+        label: t('cad3d.dialog.pull-direction'),
         parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
       },
       {
         key: 'tolerance',
-        label: '竖直/水平容差（°）',
+        label: t('cad3d.dialog.vertical-horizontal-tolerance'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '0..90 的度数',
+        hint: t('cad3d.dialog.degrees-from-0-to-90'),
       },
     ],
     validate: (values) => {
       const tolerance = values.tolerance
       if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0 || tolerance > 90) {
-        return { message: '容差必须是 0..90° 的有限数。', index: 1 }
+        return { message: t('cad3d.dialog.tolerance-must-be-a-finite-number-from-0-to-90'), index: 1 }
       }
       return null
     },
     perform: (values) =>
       options.perform({ direction: values.direction, toleranceDeg: values.tolerance }),
-    actionText: '曲面拔模角',
-    submitText: '分析',
-    busyText: '分析中…',
+    actionText: t('cad3d.dialog.surface-draft-angle'),
+    submitText: t('cad3d.ribbon.group.surface-analysis'),
+    busyText: t('cad3d.dialog.analyzing'),
   })
   return { ok: true, opened: true }
 }
@@ -7258,35 +7259,35 @@ export function openSurfaceDraftDialog(api, options = {}) {
 export function openSurfaceSectionDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_ANALYZE_SECTION_DIALOG_ID,
-    title: '曲面断面',
-    description: options.description ?? '按当前工作平面切一刀，求曲面网格的断面（只读）。',
+    title: t('cad3d.dialog.surface-section'),
+    description: options.description ?? t('cad3d.dialog.cut-once-with-the-current-cplane-to-get-the'),
     dialogKind: 'surface-analysis-section',
-    actionText: '曲面断面',
+    actionText: t('cad3d.dialog.surface-section'),
     hintText:
       options.hintText ??
-      '断面平面 = 当前工作平面沿法向平移 offset（米）；翻转只改法向、不移动平面。' +
-      '结果给线段数/总长/闭合环，不写文档。',
+      t('cad3d.dialog.section-plane-current-cplane-translated-along') +
+      t('cad3d.dialog.results-give-segment-count-total-length-closed'),
     fields: [
       {
         key: 'offset',
-        label: '偏移（m）',
+        label: t('cad3d.dialog.offset-m'),
         param: 'offset',
         value: String(options.offset ?? 0),
       },
       {
         key: 'flipped',
-        label: '翻转保留侧',
+        label: t('cad3d.dialog.flip-kept-side'),
         param: 'flipped',
         control: 'select',
         value: options.flipped === true ? 'on' : 'off',
         options: [
-          { value: 'off', label: '否（法向一侧）' },
-          { value: 'on', label: '是（反向）' },
+          { value: 'off', label: t('cad3d.dialog.no-normal-side') },
+          { value: 'on', label: t('cad3d.dialog.yes-reversed') },
         ],
       },
     ],
-    submitText: '切一刀',
-    busyText: '分析中…',
+    submitText: t('cad3d.dialog.cut-once'),
+    busyText: t('cad3d.dialog.analyzing'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -7294,34 +7295,34 @@ export function openSurfaceSectionDialog(api, options = {}) {
     fields: [
       {
         key: 'offset',
-        label: '偏移（m）',
+        label: t('cad3d.dialog.offset-m'),
         parse: (text) => {
           if (typeof text !== 'string' || text.trim() === '') return undefined
           const value = Number(text.trim())
           return Number.isFinite(value) ? value : undefined
         },
-        hint: '米制小数（±50）',
+        hint: t('cad3d.dialog.decimal-in-meters-50'),
       },
       {
         key: 'flipped',
-        label: '翻转保留侧',
+        label: t('cad3d.dialog.flip-kept-side'),
         parse: (text) => text === 'on',
       },
     ],
     validate: (values) => {
       const offset = values.offset
       if (typeof offset !== 'number' || !Number.isFinite(offset)) {
-        return { message: '偏移必须是有限数（米）。', index: 0 }
+        return { message: t('cad3d.dialog.offset-must-be-a-finite-number-meters-2'), index: 0 }
       }
       if (Math.abs(offset) > 50) {
-        return { message: '偏移必须在 ±50 m 以内。', index: 0 }
+        return { message: t('cad3d.dialog.offset-must-be-within-50-m'), index: 0 }
       }
       return null
     },
     perform: (values) => options.perform({ offset: values.offset, flipped: values.flipped === true }),
-    actionText: '曲面断面',
-    submitText: '切一刀',
-    busyText: '分析中…',
+    actionText: t('cad3d.dialog.surface-section'),
+    submitText: t('cad3d.dialog.cut-once'),
+    busyText: t('cad3d.dialog.analyzing'),
   })
   return { ok: true, opened: true }
 }
@@ -7343,25 +7344,25 @@ export function openControlPoleDialog(api, options = {}) {
   const point = Array.isArray(initial.point) ? initial.point : [0, 0, 0]
   const shell = openDialogShell(api, {
     id: GEO_SURFACE_CONTROL_POLE_DIALOG_ID,
-    title: '移动极点',
+    title: t('cad3d.dialog.move-pole'),
     description:
       options.description ??
-      `原生控制网 ${String(options.surfaceId ?? '')}：改一个极点并重建未修剪面（SetPole）。`,
+      t('cad3d.dialog.native-control-net-p0-change-one-pole-and', { p0: String(options.surfaceId ?? '') }),
     dialogKind: 'surface-control-pole',
-    actionText: '移动极点',
+    actionText: t('cad3d.dialog.move-pole'),
     hintText:
       options.hintText ??
-      `极点 (u,v) 是 0 基下标；当前范围 u 0..${maxU}、v 0..${maxV}。` +
-      '改极点后由原生 sidecar 重建未修剪面，控制网与网格一起更新；不写文档。',
+      t('cad3d.dialog.pole-u-v-uses-0-based-indices-current-ranges', { p0: maxU, p1: maxV }) +
+      t('cad3d.dialog.after-changing-the-pole-the-native-sidecar'),
     fields: [
-      { key: 'u', label: '极点行 u', param: 'u', value: String(initial.u ?? 0) },
-      { key: 'v', label: '极点列 v', param: 'v', value: String(initial.v ?? 0) },
+      { key: 'u', label: t('cad3d.dialog.pole-row-u'), param: 'u', value: String(initial.u ?? 0) },
+      { key: 'v', label: t('cad3d.dialog.pole-column-v'), param: 'v', value: String(initial.v ?? 0) },
       { key: 'x', label: 'X（m）', param: 'x', value: String(point[0] ?? 0) },
       { key: 'y', label: 'Y（m）', param: 'y', value: String(point[1] ?? 0) },
       { key: 'z', label: 'Z（m）', param: 'z', value: String(point[2] ?? 0) },
     ],
-    submitText: '移动',
-    busyText: '提交中…',
+    submitText: t('cad3d.dialog.move'),
+    busyText: t('cad3d.dialog.submitting'),
   })
   if (shell.failure !== undefined) return shell.failure
   if (shell.focused !== undefined) return shell.focused
@@ -7372,8 +7373,8 @@ export function openControlPoleDialog(api, options = {}) {
   }
   wireForm(api, shell, {
     fields: [
-      { key: 'u', label: '极点行 u', parse: parseNumber, hint: '0 基整数' },
-      { key: 'v', label: '极点列 v', parse: parseNumber, hint: '0 基整数' },
+      { key: 'u', label: t('cad3d.dialog.pole-row-u'), parse: parseNumber, hint: t('cad3d.dialog.n-0-based-integer') },
+      { key: 'v', label: t('cad3d.dialog.pole-column-v'), parse: parseNumber, hint: t('cad3d.dialog.n-0-based-integer') },
       { key: 'x', label: 'X（m）', parse: parseNumber },
       { key: 'y', label: 'Y（m）', parse: parseNumber },
       { key: 'z', label: 'Z（m）', parse: parseNumber },
@@ -7385,7 +7386,7 @@ export function openControlPoleDialog(api, options = {}) {
       ]) {
         const value = values[field]
         if (!Number.isInteger(value) || value < 0 || value > max) {
-          return { message: `${field} 必须是 0..${max} 的整数。`, index }
+          return { message: t('cad3d.dialog.p0-must-be-an-integer-from-0-to-p1', { p0: field, p1: max }), index }
         }
       }
       return null
@@ -7396,9 +7397,9 @@ export function openControlPoleDialog(api, options = {}) {
         v: values.v,
         point: [values.x, values.y, values.z],
       }),
-    actionText: '移动极点',
-    submitText: '移动',
-    busyText: '提交中…',
+    actionText: t('cad3d.dialog.move-pole'),
+    submitText: t('cad3d.dialog.move'),
+    busyText: t('cad3d.dialog.submitting'),
   })
   return { ok: true, opened: true }
 }
@@ -7413,26 +7414,26 @@ export function openControlPoleDialog(api, options = {}) {
 export function openSaveAsDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: 'cad3d.geo.save-as',
-    title: '另存为',
+    title: t('cad3d.dialog.save-as'),
     description:
-      '把当前几何文档另存为服务端数据目录下的 JSON 文件；不改当前文档、不占 undo。',
+      t('cad3d.dialog.save-the-current-geometry-document-as-a-json'),
     dialogKind: 'geo-save-as',
-    actionText: '另存为',
+    actionText: t('cad3d.dialog.save-as'),
     hintText:
-      '文件名 1–80 字符，不能包含路径分隔符；没有 .json 后缀会自动补上。' +
-      '文件写到服务端数据目录，成功后显示真实绝对路径。',
+      t('cad3d.dialog.file-names-are-1-80-characters-and-cannot') +
+      t('cad3d.dialog.the-file-is-written-to-the-server-data'),
     fields: [
       {
         key: 'name',
-        label: '文件名',
+        label: t('cad3d.dialog.file-name'),
         param: 'name',
         value: typeof options.suggestName === 'string' ? options.suggestName : 'arch-geo',
         inputMode: 'text',
-        placeholder: '例如：方案A',
+        placeholder: t('cad3d.dialog.e-g-plana'),
       },
     ],
-    submitText: '另存为',
-    busyText: '保存中…',
+    submitText: t('cad3d.dialog.save-as'),
+    busyText: t('cad3d.dialog.saving'),
     session: options.session,
     requireMethod: 'saveAs',
   })
@@ -7443,17 +7444,17 @@ export function openSaveAsDialog(api, options = {}) {
     fields: [
       {
         key: 'name',
-        label: '文件名',
+        label: t('cad3d.dialog.file-name'),
         parse: (text) => (typeof text === 'string' ? text.trim() : ''),
       },
     ],
     validate: (values) => {
-      if (values.name === '') return { message: '文件名不能为空。', index: 0 }
+      if (values.name === '') return { message: t('cad3d.dialog.file-name-cannot-be-empty'), index: 0 }
       if (values.name.length > 80) {
-        return { message: '文件名最长 80 个字符。', index: 0 }
+        return { message: t('cad3d.dialog.file-name-can-be-at-most-80-characters'), index: 0 }
       }
       if (values.name === '.' || values.name === '..' || /[\u0000-\u001f\u007f/\\]/.test(values.name)) {
-        return { message: '文件名不能包含路径分隔符或控制字符。', index: 0 }
+        return { message: t('cad3d.dialog.file-name-cannot-contain-path-separators-or'), index: 0 }
       }
       return null
     },
@@ -7461,13 +7462,13 @@ export function openSaveAsDialog(api, options = {}) {
     onSuccess: (result) => {
       const path = typeof result?.path === 'string' && result.path !== '' ? result.path : ''
       api.notify?.(
-        path === '' ? '几何文档已另存为。' : `几何文档已另存为：${path}`,
+        path === '' ? t('cad3d.dialog.geometry-document-saved') : t('cad3d.dialog.geometry-document-saved-as-p0', { p0: path }),
         'info',
       )
     },
-    actionText: '另存为',
-    submitText: '另存为',
-    busyText: '保存中…',
+    actionText: t('cad3d.dialog.save-as'),
+    submitText: t('cad3d.dialog.save-as'),
+    busyText: t('cad3d.dialog.saving'),
   })
   return { ok: true, opened: true }
 }

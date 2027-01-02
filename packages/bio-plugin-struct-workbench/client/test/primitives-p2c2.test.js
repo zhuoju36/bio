@@ -318,7 +318,7 @@ test('荷载组合：校验错误就地显示 + 确定禁用；锁定态不关�
 
   byClass(record.root, 'combination-name').value = '锁定组合'
   byClass(record.root, 'combination-name').dispatch('input')
-  byClass(record.root, 'combination-add').dispatch('click')
+  // 新建默认已有首条兼容工况行，直接修改它，避免留下空行造成校验失败。
   const caseSelect = byClass(record.root, 'combination-factor-case-0')
   caseSelect.value = '不存在的工况'
   caseSelect.dispatch('change')

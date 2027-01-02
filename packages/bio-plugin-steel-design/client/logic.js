@@ -5,6 +5,7 @@
  * `node --test client/*.test.js` 里直接测。
  */
 
+import { t } from './i18n.js'
 import { utilizationTone } from '../bio-plugin-struct/result-color.js'
 
 /** 数字格式化；非有限数写 `—`（不把 NaN 当 0 展示）。 */
@@ -20,8 +21,8 @@ export function formatNumber(value, digits = 3) {
  */
 export function formatDc(value) {
   if (typeof value !== 'number' || Number.isNaN(value)) return '—'
-  if (!Number.isFinite(value)) return '越界'
-  if (Math.abs(value) >= 1e9) return '越界'
+  if (!Number.isFinite(value)) return t('steel.ui.out-of-range')
+  if (Math.abs(value) >= 1e9) return t('steel.ui.out-of-range')
   if (Math.abs(value) >= 1e6) return value.toExponential(2)
   return value.toFixed(4)
 }
@@ -30,11 +31,11 @@ export function formatDc(value) {
 export function statusLabel(status) {
   switch (status) {
     case 'pass':
-      return '通过'
+      return t('steel.ui.pass')
     case 'fail':
-      return '失败'
+      return t('steel.ui.fail')
     case 'skipped':
-      return '跳过'
+      return t('steel.ui.skipped')
     default:
       return '—'
   }
@@ -238,7 +239,7 @@ export function dcColor(value) {
 export function formatSummary(summary, fallbackMemberCount) {
   if (summary === null || typeof summary !== 'object') {
     const count = typeof fallbackMemberCount === 'number' ? fallbackMemberCount : '—'
-    return `构件 ${count} 根`
+    return t('steel.ui.count-members-2', { count: count })
   }
   const memberCount =
     typeof summary.memberCount === 'number' ? summary.memberCount : fallbackMemberCount ?? '—'
@@ -266,17 +267,21 @@ export function formatSummary(summary, fallbackMemberCount) {
       : summary.failCount
   const main =
     failedMembers === null
-      ? `构件 ${memberCount}`
-      : `构件通过 ${passedMembers ?? '—'} / 已检 ${checkedCount} 根（失败 ${failedMembers} 根` +
-        `${uncheckedCount > 0 ? `，未检 ${uncheckedCount} 根` : ''}）`
+      ? t('steel.ui.members-membercount', { memberCount: memberCount })
+      : t('steel.ui.member-pass-summary', {
+          passed: passedMembers ?? '—',
+          checked: checkedCount,
+          failed: failedMembers,
+          unchecked: uncheckedCount > 0 ? t('steel.ui.member-pass-unchecked', { count: uncheckedCount }) : '',
+        })
   const outOfDomain =
     typeof summary.outOfDomainCount === 'number' && summary.outOfDomainCount > 0
-      ? ` · 越界判据 ${summary.outOfDomainCount}`
+      ? t('steel.ui.out-of-range-checks-count', { count: summary.outOfDomainCount })
       : ''
   return (
-    `${main} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `判据通过 ${summary.passCount} / 失败 ${failedEntries} / 跳过 ${summary.skipCount}${outOfDomain} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
+    t('steel.ui.main-stations-stations-combinations-combinations', { main: main, stations: summary.stationCount, combinations: summary.combinationCount }) +
+    t('steel.ui.checks-pass-pass-fail-fail-skipped-skipped-outofdomain', { pass: summary.passCount, fail: failedEntries, skipped: summary.skipCount, outOfDomain: outOfDomain }) +
+    t('steel.ui.max-d-c-dc', { dc: formatDc(summary.maxDc) })
   )
 }
 
@@ -295,7 +300,7 @@ export function responseSummaryOf(response) {
 
 /** 摘要行文本（从 result 取 summary；result 可以是旧完整结果或轻量结果）。 */
 export function summaryText(result) {
-  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
+  if (result === null || typeof result !== 'object' || result.summary === undefined) return t('steel.ui.not-checked-yet')
   return formatSummary(result.summary)
 }
 

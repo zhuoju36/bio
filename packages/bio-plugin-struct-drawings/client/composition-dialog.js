@@ -716,7 +716,10 @@ export function openSystemCompositionDialog(api, options = {}) {
     }
     if (items.length > shown.length) {
       diagnosticsNode.append(
-        make('li', { class: 'is-info', text: `…（另有 ${items.length - shown.length} 条）` }),
+        make('li', {
+          class: 'is-info',
+          text: t('drawings.dialog.diagnostics-more', { count: items.length - shown.length }),
+        }),
       )
     }
   }
@@ -1138,7 +1141,7 @@ export function openSystemCompositionDialog(api, options = {}) {
       } else if (blob !== null && typeof blob === 'object') {
         await deliver(blob, targetFileName)
       } else {
-        setError(t('drawings.dialog.error.png', { reason: '没有生成 PNG 数据' }))
+        setError(t('drawings.dialog.error.png', { reason: t('drawings.dialog.error.png-no-data') }))
       }
     } catch (error) {
       if (closed) return

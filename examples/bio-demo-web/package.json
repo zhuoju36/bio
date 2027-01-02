@@ -87,7 +87,6 @@
     "@building-in-one/bio-plugin-steel-design": "workspace:*",
     "@building-in-one/bio-plugin-struct": "workspace:*",
     "@building-in-one/bio-plugin-struct-drawings": "workspace:*",
-    "@building-in-one/bio-plugin-struct-material-takeoff": "workspace:*",
     "@building-in-one/bio-plugin-struct-quantity-takeoff": "workspace:*",
     "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",

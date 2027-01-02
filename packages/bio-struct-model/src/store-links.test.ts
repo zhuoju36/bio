@@ -23,20 +23,34 @@ import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
+  LinkPropertyDef,
   StructMaterial,
   Point3,
   ProjectDocumentV8,
   FrameSection,
-  SixDof,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import type { MemberV8Patch } from './store.ts'
 import { addLinkFromPositions, addLinksFromPositions, patchLinkFromPositions, pointsOf, materialOf, rectFrameSection } from './test-support.ts'
-import type { TestDocument } from './test-support.ts'
+import type { TestDocument, TestLinkDefinition } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const C30: StructMaterial = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
+const TEST_LINK_PROPERTIES: readonly LinkPropertyDef[] = [
+  {
+    id: 'linkprop-test',
+    name: '测试线性连接',
+    type: 'linear',
+    directions: { U3: { effectiveStiffness: 1e6 } },
+  },
+  {
+    id: 'linkprop-alt',
+    name: '测试线性连接 2',
+    type: 'linear',
+    directions: { U3: { effectiveStiffness: 2e6 } },
+  },
+]
 
 /** 一根可派生的梁 (0,0,4)–(6,0,4)；`nextId` 从 9 起，留给测试追加实体。 */
 function baseDocumentV6(links?: readonly DocumentLink[]): TestDocument {
@@ -81,17 +95,23 @@ function baseDocumentV6(links?: readonly DocumentLink[]): TestDocument {
 
 /** v7 文档（坐标形状由构造核心落成 joints；Link 并入 members）。 */
 function baseDocument(links?: readonly DocumentLink[]): ProjectDocumentV8 {
-  return documentV8FromCoordinates(baseDocumentV6(links)).document
+  const constructed = documentV8FromCoordinates(baseDocumentV6(links)).document
+  return {
+    ...constructed,
+    linkProperties: [...(constructed.linkProperties ?? []), ...TEST_LINK_PROPERTIES],
+  }
 }
 
 /** 一条把悬臂端点连到下方 1 mm 处自由点的竖向弹簧（最自然的"半刚性"写法）。 */
-function newLink(overrides: Partial<Omit<DocumentLink, 'id'>> = {}): Omit<DocumentLink, 'id'> {
+function newLink(
+  overrides: Partial<Omit<TestLinkDefinition, 'id'>> = {},
+): Omit<TestLinkDefinition, 'id'> {
   return {
     positions: [
       [6, 0, 4],
       [6, 0, 3.999],
     ],
-    stiffness: [0, 0, 1e6, 0, 0, 0],
+    linkPropertyId: 'linkprop-test',
     ...overrides,
   }
 }
@@ -123,7 +143,7 @@ test('Link：新建从 nextId 发号、写入 members（kind=link）、撤销退
     [9],
   )
   assert.equal(store.memberV8(9)?.kind, 'link')
-  assert.deepEqual(store.memberV8(9)?.stiffness, newLink().stiffness)
+  assert.equal(store.memberV8(9)?.linkPropertyId, 'linkprop-test')
   assert.deepEqual(pointsOf(store, 9), newLink().positions)
   assert.equal(store.commands.size, commandsBefore + 1, '一次新建 = 一个撤销步')
 
@@ -144,7 +164,7 @@ test('Link：新建从 nextId 发号、写入 members（kind=link）、撤销退
 test('Link：显式删除不回退 nextId，编号不复用；撤销删除恢复原字段', () => {
   const store = StructModelStore.from(baseDocument())
   const firstId = addLinkFromPositions(store, newLink({ name: '垫块' }))
-  const secondId = addLinkFromPositions(store, newLink({ stiffness: [1e5, 0, 1e6, 0, 0, 0] }))
+  const secondId = addLinkFromPositions(store, newLink({ linkPropertyId: 'linkprop-alt' }))
   assert.deepEqual([firstId, secondId], [9, 10])
 
   const removed = store.memberV8(firstId)
@@ -166,7 +186,7 @@ test('Link：批量新建只占一个撤销步，撤销后 nextId 与 members �
 
   const ids = addLinksFromPositions(store, [
     newLink(),
-    newLink({ stiffness: [0, 0, 2e6, 0, 0, 0], name: '第二根' }),
+    newLink({ linkPropertyId: 'linkprop-alt', name: '第二根' }),
   ])
   assert.deepEqual(ids, [9, 10], '返回的 id 数组必须与入参顺序一致')
   assert.equal(linksOf(store).length, 2)
@@ -193,52 +213,42 @@ test('Link：批量空数组被拒绝（不占撤销步）；任一条非法时�
 
   const message = errorMessage(() =>
     addLinksFromPositions(store, [
-      newLink({ stiffness: [0, 0, -1, 0, 0, 0] }),
+      newLink({ linkPropertyId: 'missing' }),
       // 断言说明：故意构造只有一个端点的畸形定义，验证入口守卫不抛原生 TypeError。
       newLink({ positions: [[0, 0, 4]] as unknown as readonly [Point3, Point3] }),
-      newLink({ stiffness: [0, 0, 0, 0, 0, 0] }),
+      newLink({ linkPropertyId: '' }),
     ]),
   )
   assert.match(message, /definitions\[0\]/)
   assert.match(message, /definitions\[1\]/)
   assert.match(message, /definitions\[2\]/)
-  assert.match(message, /含负值/)
-  assert.match(message, /六个刚度全为 0/)
+  assert.match(message, /不存在的 Link 属性/)
+  assert.match(message, /1 个 joint.*linkGround 不是 true/)
+  assert.match(message, /缺少 linkPropertyId/)
   assert.deepEqual(linksOf(store), [], '非法批量一条都不写')
   assert.equal(store.documentV8().nextId, 9, '失败不推进 nextId')
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
 })
 
-test('Link：非法刚度（负、NaN、Infinity、全零）逐条点出问题，文档与撤销栈不变', () => {
+test('Link：旧内联六刚度与缺少属性引用都在入口被拒绝，文档与撤销栈不变', () => {
   const store = StructModelStore.from(baseDocument())
   const before = store.documentV8()
   const commandsBefore = store.commands.size
 
-  const negative = errorMessage(() =>
-    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 1e6, 0, -2, 0] as SixDof })),
+  const inline = errorMessage(() =>
+    addLinkFromPositions(
+      store,
+      { ...newLink(), stiffness: [0, 0, 1e6, 0, 0, 0] } as unknown as TestLinkDefinition,
+    ),
   )
-  assert.match(negative, /含负值/)
-  assert.equal(store.documentV8().nextId, before.nextId)
+  assert.match(inline, /stiffness/)
 
-  const nan = errorMessage(() =>
-    addLinkFromPositions(store, newLink({ stiffness: [0, 0, Number.NaN, 0, 0, 0] })),
+  const { linkPropertyId: _propertyId, ...withoutProperty } = newLink()
+  void _propertyId
+  const missing = errorMessage(() =>
+    addLinkFromPositions(store, withoutProperty as unknown as TestLinkDefinition),
   )
-  assert.match(nan, /6 个有限非负刚度/)
-
-  const infinite = errorMessage(() =>
-    addLinkFromPositions(store, newLink({ stiffness: [0, 0, Number.POSITIVE_INFINITY, 0, 0, 0] })),
-  )
-  assert.match(infinite, /6 个有限非负刚度/)
-
-  const allZero = errorMessage(() =>
-    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 0, 0, 0, 0] })),
-  )
-  assert.match(allZero, /六个刚度全为 0/)
-
-  const wrongLength = errorMessage(() =>
-    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 1e6] as unknown as SixDof })),
-  )
-  assert.match(wrongLength, /6 个有限非负刚度/)
+  assert.match(missing, /缺少 linkPropertyId/)
 
   assert.deepEqual(store.documentV8(), before, '失败的入口守卫不得改动文档')
   assert.equal(store.commands.size, commandsBefore, '失败的入口守卫不占撤销步')
@@ -362,8 +372,8 @@ test('Link：updateMemberV8 只改给出的字段（patch 语义），改坐标�
   const store = StructModelStore.from(baseDocument())
   const id = addLinkFromPositions(store, newLink({ name: '原始' }))
 
-  store.updateMemberV8(id, { stiffness: [0, 0, 2e6, 0, 0, 0] })
-  assert.deepEqual(store.memberV8(id)?.stiffness, [0, 0, 2e6, 0, 0, 0])
+  store.updateMemberV8(id, { linkPropertyId: 'linkprop-alt' })
+  assert.equal(store.memberV8(id)?.linkPropertyId, 'linkprop-alt')
   assert.deepEqual(pointsOf(store, id), newLink().positions, '没改的坐标必须保留')
   assert.equal(store.memberV8(id)?.name, '原始')
 
@@ -389,31 +399,33 @@ test('Link：updateMemberV8 只改给出的字段（patch 语义），改坐标�
   assert.equal(store.undo(), true, '撤销改坐标')
   assert.deepEqual(pointsOf(store, id), newLink().positions)
 
-  assert.equal(store.undo(), true, '撤销改刚度')
-  assert.deepEqual(store.memberV8(id)?.stiffness, newLink().stiffness)
+  assert.equal(store.undo(), true, '撤销改连接属性')
+  assert.equal(store.memberV8(id)?.linkPropertyId, 'linkprop-test')
 })
 
-test('Link：非法 patch 全部拒绝且不改文档（未知 id / 坏刚度 / 坏坐标）', () => {
+test('Link：非法 patch 全部拒绝且不改文档（未知 id / 清除属性引用 / 内联刚度 / 坏坐标）', () => {
   const store = StructModelStore.from(baseDocument())
   const id = addLinkFromPositions(store, newLink())
   const before = store.memberV8(id)
   const commandsBefore = store.commands.size
 
-  const unknownId = errorMessage(() => store.updateMemberV8(999, { stiffness: newLink().stiffness }))
+  const unknownId = errorMessage(() =>
+    store.updateMemberV8(999, { linkPropertyId: 'missing' }),
+  )
   assert.match(unknownId, /未知构件: 999/)
 
-  // v7 updateMemberV8 不拒绝未知键（补丁按字段合并，未知键会原样写进文档）；
-  // 迁移前的"未知字段"守卫在 v7 编辑入口不存在（见报告），不在这里断言。
-
-  const badStiffness = errorMessage(() =>
-    store.updateMemberV8(id, { stiffness: [0, 0, -1e6, 0, 0, 0] }),
+  const clearedProperty = errorMessage(() =>
+    store.updateMemberV8(id, { linkPropertyId: null }),
   )
-  assert.match(badStiffness, /含负值/)
+  assert.match(clearedProperty, /缺少 linkPropertyId/)
 
-  const allZero = errorMessage(() =>
-    store.updateMemberV8(id, { stiffness: [0, 0, 0, 0, 0, 0] }),
+  const inlineStiffness = errorMessage(() =>
+    store.updateMemberV8(
+      id,
+      { stiffness: [0, 0, 1e6, 0, 0, 0] } as unknown as MemberV8Patch,
+    ),
   )
-  assert.match(allZero, /六个刚度全为 0/)
+  assert.match(inlineStiffness, /stiffness/)
 
   const badPositions = errorMessage(() =>
     patchLinkFromPositions(store, id, {
@@ -461,11 +473,22 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
     solidSections: [],
     cableSections: [],
     materials: [C30],
-    links: [{ ...newLink(), id: 20 }],
+    // 最小模型（坐标构造输入）仍用六刚度描述，构造路径会把它转成连接属性。
+    links: [
+      {
+        id: 20,
+        positions: [
+          [6, 0, 4],
+          [6, 0, 3.999],
+        ],
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    ],
   })
   assert.equal(store.documentV8().nextId, 21, 'nextId 必须覆盖 links 里的最大 id')
   assert.equal(linksOf(store).length, 1)
 
+  store.addLinkProperty(TEST_LINK_PROPERTIES[0]!)
   const created = addLinkFromPositions(store, newLink())
   assert.equal(created, 21)
 })

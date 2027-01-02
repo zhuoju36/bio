@@ -31,11 +31,12 @@ import {
   subSelectionKey,
   subSelectionKindForMode,
 } from './geo-subobject.js'
+import { t } from './i18n.js'
 
 /** 选择元数据缺省标签（命令没写 label 时的兜底）。 */
-const DEFAULT_SELECTION_LABEL = '对象'
+const DEFAULT_SELECTION_LABEL = t('cad3d.panel.object')
 /** 子对象元数据缺省标签。 */
-const DEFAULT_SUB_LABEL = '子对象'
+const DEFAULT_SUB_LABEL = t('cad3d.index.sub-object')
 /** 子对象三档/五 kind 的默认全集（命令没写 kinds 时网格三档；见 normalizeSubObjectSpec）。 */
 const DEFAULT_SUB_SELECTION_KINDS = Object.freeze([
   'mesh-vertex',
@@ -96,7 +97,7 @@ export function normalizeSelectionSpec(spec) {
     max,
     kinds: kinds.length === 0 ? null : [...new Set(kinds)],
     label: isNonEmptyString(source.label) ? source.label : DEFAULT_SELECTION_LABEL,
-    action: isNonEmptyString(source.action) ? source.action : '编辑',
+    action: isNonEmptyString(source.action) ? source.action : t('cad3d.panel.edit'),
     editable: source.editable !== false,
     check: typeof source.check === 'function' ? source.check : null,
     checkGroup: typeof source.checkGroup === 'function' ? source.checkGroup : null,
@@ -134,13 +135,13 @@ export function normalizeSubObjectSpec(spec) {
     max,
     kinds: kinds.length === 0 ? null : [...new Set(kinds)],
     label: isNonEmptyString(spec.label) ? spec.label : DEFAULT_SUB_LABEL,
-    action: isNonEmptyString(spec.action) ? spec.action : '编辑',
+    action: isNonEmptyString(spec.action) ? spec.action : t('cad3d.panel.edit'),
     required: spec.required === true,
   }
 }
 
 function kindLabel(kind) {
-  return GEO_KIND_LABELS[kind] ?? (typeof kind === 'string' && kind !== '' ? kind : '对象')
+  return GEO_KIND_LABELS[kind] ?? (typeof kind === 'string' && kind !== '' ? kind : t('cad3d.panel.object'))
 }
 
 /**
@@ -157,22 +158,22 @@ function kindLabel(kind) {
  */
 export function selectionObjectReason(state, id, spec) {
   const normalized = normalizeSelectionSpec(spec)
-  if (typeof id !== 'string' || id === '') return '选择里出现了空的 id。'
+  if (typeof id !== 'string' || id === '') return t('cad3d.commandsession.an-empty-id-appeared-in-the-selection')
   const object = findObject(state?.document, id)
   if (object === undefined || object === null) {
-    return `选中的 ${id} 已不存在，请重新选择。`
+    return t('cad3d.commandsession.selected-p0-no-longer-exists-select-again', { p0: id })
   }
   if (normalized.kinds !== null && !normalized.kinds.includes(object.kind)) {
     return (
-      `选中的 ${id} 是${kindLabel(object.kind)}，不是${normalized.label}；` +
-      `请重新选择${normalized.label}。`
+      t('cad3d.commandsession.selected-p0-is-p1-not-p2', { p0: id, p1: kindLabel(object.kind), p2: normalized.label }) +
+      t('cad3d.commandsession.select-p0-again', { p0: normalized.label })
     )
   }
   if (normalized.editable) {
     const style = effectiveGeoStyle(state?.document, object)
-    if (style.visible !== true) return `选中的 ${id} 已隐藏，不能${normalized.action}。`
+    if (style.visible !== true) return t('cad3d.commandsession.selected-p0-is-hidden-cannot-p1', { p0: id, p1: normalized.action })
     if (style.locked === true) {
-      return `选中的 ${id} 在锁定图层上，不能${normalized.action}。`
+      return t('cad3d.commandsession.selected-p0-is-on-a-locked-layer-cannot-p1', { p0: id, p1: normalized.action })
     }
   }
   if (normalized.check !== null) {
@@ -181,7 +182,7 @@ export function selectionObjectReason(state, id, spec) {
       custom = normalized.check(state, object)
     } catch {
       // 命令的判断函数坏掉时不能把会话卡死：按“不符合”处理并给可操作原因。
-      custom = `选中的 ${id} 无法校验，请重新选择${normalized.label}。`
+      custom = t('cad3d.commandsession.selected-p0-could-not-be-validated-select-p1', { p0: id, p1: normalized.label })
     }
     if (typeof custom === 'string' && custom !== '') return custom
   }
@@ -202,17 +203,17 @@ export function selectionObjectReason(state, id, spec) {
 export function selectionSpecReason(state, ids, spec) {
   const normalized = normalizeSelectionSpec(spec)
   const list = normalizeSelectionIds(ids)
-  if (list.length === 0) return `请选择${normalized.label}。`
+  if (list.length === 0) return t('cad3d.commandsession.select-p0', { p0: normalized.label })
   if (list.length < normalized.min) {
     return (
-      `至少选择 ${normalized.min} 个${normalized.label}` +
-      `（当前 ${list.length} 个）。`
+      t('cad3d.commandsession.select-at-least-p0-p1', { p0: normalized.min, p1: normalized.label }) +
+      t('cad3d.commandsession.currently-p0', { p0: list.length })
     )
   }
   if (list.length > normalized.max) {
     return (
-      `最多选择 ${normalized.max} 个${normalized.label}` +
-      `（当前 ${list.length} 个）。`
+      t('cad3d.commandsession.select-at-most-p0-p1', { p0: normalized.max, p1: normalized.label }) +
+      t('cad3d.commandsession.currently-p0', { p0: list.length })
     )
   }
   for (const id of list) {
@@ -225,18 +226,18 @@ export function selectionSpecReason(state, ids, spec) {
 /** 数量要求的短语：`至少 1 个` / `需 1 个` / `需 2–3 个`。 */
 export function formatSelectionRequirement(spec) {
   const normalized = normalizeSelectionSpec(spec)
-  if (normalized.max === Number.POSITIVE_INFINITY) return `至少 ${normalized.min} 个`
-  if (normalized.max === normalized.min) return `需 ${normalized.min} 个`
-  return `需 ${normalized.min}–${normalized.max} 个`
+  if (normalized.max === Number.POSITIVE_INFINITY) return t('cad3d.commandsession.at-least-p0', { p0: normalized.min })
+  if (normalized.max === normalized.min) return t('cad3d.commandsession.p0-required', { p0: normalized.min })
+  return t('cad3d.commandsession.p0-p1-required', { p0: normalized.min, p1: normalized.max })
 }
 
 /** 子对象数量要求的短语（与对象同一口径）。 */
 export function formatSubObjectRequirement(subSpec) {
   const normalized = normalizeSubObjectSpec(subSpec)
-  if (normalized === null) return '至少 1 个'
-  if (normalized.max === Number.POSITIVE_INFINITY) return `至少 ${normalized.min} 个`
-  if (normalized.max === normalized.min) return `需 ${normalized.min} 个`
-  return `需 ${normalized.min}–${normalized.max} 个`
+  if (normalized === null) return t('cad3d.commandsession.at-least-1')
+  if (normalized.max === Number.POSITIVE_INFINITY) return t('cad3d.commandsession.at-least-p0', { p0: normalized.min })
+  if (normalized.max === normalized.min) return t('cad3d.commandsession.p0-required', { p0: normalized.min })
+  return t('cad3d.commandsession.p0-p1-required', { p0: normalized.min, p1: normalized.max })
 }
 
 /** 子对象选择按档位计数：`{vertex, edge, face, total}`。 */
@@ -278,32 +279,32 @@ export function subObjectKindLabel(kind) {
 export function subObjectObjectReason(state, selection, spec) {
   const normalizedSpec = normalizeSelectionSpec(spec)
   const normalized = normalizeSubSelection(selection)
-  if (normalized === null) return '子对象数据不完整，请重新选择。'
+  if (normalized === null) return t('cad3d.commandsession.sub-object-data-is-incomplete-select-again')
   const object = findObject(state?.document, normalized.objectId)
   if (object === undefined || object === null) {
-    return `选中的 ${normalized.objectId} 已不存在，请重新选择。`
+    return t('cad3d.commandsession.selected-p0-no-longer-exists-select-again', { p0: normalized.objectId })
   }
   // P261：子对象家族由 kind 决定（poly-* 属于多重曲面，mesh-* 属于网格）。
   // 只按对象是否存在/可见/锁定来判断会把“多重曲面面”塞进网格命令。
   const family = isPolySurfaceSubKind(normalized.kind) ? 'polysurface' : 'mesh'
-  const familyLabel = family === 'polysurface' ? '多重曲面' : '网格'
+  const familyLabel = family === 'polysurface' ? t('cad3d.panel.polysurface') : t('cad3d.ribbon.tab.mesh')
   if (object.kind !== family) {
-    return `选中的 ${normalized.objectId} 不是${familyLabel}，不能选择它的${subObjectKindLabel(normalized.kind)}。`
+    return t('cad3d.commandsession.selected-p0-is-not-p1-its-p2-cannot-be-selected', { p0: normalized.objectId, p1: familyLabel, p2: subObjectKindLabel(normalized.kind) })
   }
   const subSpec = normalizedSpec.subObjects
-  if (subSpec === null) return `当前命令不接受${DEFAULT_SUB_LABEL}选择。`
+  if (subSpec === null) return t('cad3d.commandsession.the-current-command-does-not-accept-p0-selection', { p0: DEFAULT_SUB_LABEL })
   if (subSpec.kinds !== null && !subSpec.kinds.includes(normalized.kind)) {
     return (
-      `选中的是${familyLabel}的${subObjectKindLabel(normalized.kind)}，` +
-      `当前命令只接受${subSpec.kinds.map(subObjectKindLabel).join(' / ')}；请重新选择。`
+      t('cad3d.commandsession.the-selection-is-a-p1-of-p0', { p0: familyLabel, p1: subObjectKindLabel(normalized.kind) }) +
+      t('cad3d.commandsession.the-current-command-accepts-only-p0-select-again', { p0: subSpec.kinds.map(subObjectKindLabel).join(' / ') })
     )
   }
   const style = effectiveGeoStyle(state?.document, object)
   if (style.visible !== true) {
-    return `${familyLabel} ${normalized.objectId} 已隐藏，不能选择它的${subObjectKindLabel(normalized.kind)}。`
+    return t('cad3d.commandsession.p0-p1-is-hidden-its-p2-cannot-be-selected', { p0: familyLabel, p1: normalized.objectId, p2: subObjectKindLabel(normalized.kind) })
   }
   if (style.locked === true) {
-    return `${familyLabel} ${normalized.objectId} 在锁定图层上，不能选择它的${subObjectKindLabel(normalized.kind)}。`
+    return t('cad3d.commandsession.p0-p1-is-on-a-locked-layer-its-p2-cannot-be', { p0: familyLabel, p1: normalized.objectId, p2: subObjectKindLabel(normalized.kind) })
   }
   return null
 }
@@ -320,17 +321,17 @@ export function subObjectSpecReason(state, selections, spec) {
   const subSpec = normalizedSpec.subObjects
   if (subSpec === null) return null
   const list = normalizeSubSelectionList(selections)
-  if (list.length === 0) return `请选择${subSpec.label}。`
+  if (list.length === 0) return t('cad3d.commandsession.select-p0', { p0: subSpec.label })
   if (list.length < subSpec.min) {
     return (
-      `至少选择 ${subSpec.min} 个${subSpec.label}` +
-      `（当前 ${list.length} 个）。`
+      t('cad3d.commandsession.select-at-least-p0-p1', { p0: subSpec.min, p1: subSpec.label }) +
+      t('cad3d.commandsession.currently-p0', { p0: list.length })
     )
   }
   if (list.length > subSpec.max) {
     return (
-      `最多选择 ${subSpec.max} 个${subSpec.label}` +
-      `（当前 ${list.length} 个）。`
+      t('cad3d.commandsession.select-at-most-p0-p1', { p0: subSpec.max, p1: subSpec.label }) +
+      t('cad3d.commandsession.currently-p0', { p0: list.length })
     )
   }
   for (const selection of list) {
@@ -354,7 +355,7 @@ export function selectionCandidateReason(state, ids, subSelections, spec) {
   // required 命令不吃“预选了一个网格”这条捷径：必须先在子对象通道选中边/面，
   // 否则命令会悄悄退化成另一种语义（例如拆分退化成按角度）。
   if (normalizedSpec.subObjects !== null && normalizedSpec.subObjects.required) {
-    return `请选择${normalizedSpec.subObjects.label}（可点提示行的档位 chips 切换）。`
+    return t('cad3d.commandsession.select-p0-click-the-mode-chips-in-the-prompt', { p0: normalizedSpec.subObjects.label })
   }
   return selectionSpecReason(state, ids, normalizedSpec)
 }
@@ -429,21 +430,21 @@ export function selectionStepIssue(state, ids, spec) {
   const normalized = normalizeSelectionSpec(spec)
   const list = normalizeSelectionIds(ids)
   if (list.length === 0) {
-    return { reason: `请选择${normalized.label}。`, kind: 'count' }
+    return { reason: t('cad3d.commandsession.select-p0', { p0: normalized.label }), kind: 'count' }
   }
   if (list.length < normalized.min) {
     return {
       reason:
-        `至少选择 ${normalized.min} 个${normalized.label}` +
-        `（当前 ${list.length} 个）。`,
+        t('cad3d.commandsession.select-at-least-p0-p1', { p0: normalized.min, p1: normalized.label }) +
+        t('cad3d.commandsession.currently-p0', { p0: list.length }),
       kind: 'count',
     }
   }
   if (list.length > normalized.max) {
     return {
       reason:
-        `最多选择 ${normalized.max} 个${normalized.label}` +
-        `（当前 ${list.length} 个）。`,
+        t('cad3d.commandsession.select-at-most-p0-p1', { p0: normalized.max, p1: normalized.label }) +
+        t('cad3d.commandsession.currently-p0', { p0: list.length }),
       kind: 'count',
     }
   }
@@ -456,7 +457,7 @@ export function selectionStepIssue(state, ids, spec) {
     try {
       custom = normalized.checkGroup(state, list)
     } catch {
-      custom = `选中的${normalized.label}无法校验，请重新选择。`
+      custom = t('cad3d.commandsession.selected-p0-could-not-be-validated-select-again', { p0: normalized.label })
     }
     if (typeof custom === 'string' && custom !== '') return { reason: custom, kind: 'object' }
   }
@@ -507,13 +508,13 @@ export function allocateSelectionGroups(state, ids, selection) {
 function unmatchedPlanReason(state, id) {
   const object = findObject(state?.document, id)
   if (object === undefined || object === null) {
-    return `选中的 ${id} 已不存在，请重新选择。`
+    return t('cad3d.commandsession.selected-p0-no-longer-exists-select-again', { p0: id })
   }
-  return `选中的 ${id} 是${kindLabel(object.kind)}，不能用于本命令；请重新选择。`
+  return t('cad3d.commandsession.selected-p0-is-p1-and-cannot-be-used-for-this', { p0: id, p1: kindLabel(object.kind) })
 }
 
 function planGroupPrefix(index, stepCount) {
-  return stepCount > 1 ? `第 ${index + 1}/${stepCount} 组：` : ''
+  return stepCount > 1 ? t('cad3d.commandsession.group-p0-p1', { p0: index + 1, p1: stepCount }) : ''
 }
 
 /**
@@ -623,13 +624,13 @@ export function subSelectionPromptText(spec, selections, options = {}) {
   const list = normalizeSubSelectionList(selections)
   const detail = formatSubObjectCounts(list)
   const selected =
-    list.length === 0 ? '已选 0 个' : `已选 ${list.length} 个（${detail}）`
+    list.length === 0 ? t('cad3d.commandsession.n-0-selected') : t('cad3d.commandsession.p0-selected-p1', { p0: list.length, p1: detail })
   const subMode = normalizeSubMode(options.subMode)
   const modeText = subMode === null ? '' : `${MESH_SUB_MODE_LABELS[subMode]}·`
   return (
-    `${prefix}请选择${subSpec.label}` +
+    t('cad3d.commandsession.p0-select-p1', { p0: prefix, p1: subSpec.label }) +
     `（${formatSubObjectRequirement(subSpec)}，${modeText}${selected}）— ` +
-    '点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消'
+    t('cad3d.commandsession.click-window-select-shift-adds-ctrl-removes')
   )
 }
 
@@ -657,19 +658,19 @@ export function selectionPromptText(spec, count, options = {}) {
   const stepIndex = Number.isFinite(options.stepIndex)
     ? Math.max(0, Math.min(Math.floor(options.stepIndex), stepCount - 1))
     : 0
-  const stepText = stepCount > 1 ? `第 ${stepIndex + 1}/${stepCount} 组；` : ''
+  const stepText = stepCount > 1 ? t('cad3d.commandsession.group-p0-p1-2', { p0: stepIndex + 1, p1: stepCount }) : ''
   const keyHint =
     stepCount > 1
-      ? '点选/框选，Shift 加选、Ctrl 减选；Enter 确认本组，Esc 回退（第 1 组时取消）'
-      : '点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消'
+      ? t('cad3d.commandsession.click-window-select-shift-adds-ctrl-removes-2')
+      : t('cad3d.commandsession.click-window-select-shift-adds-ctrl-removes')
   const subobjectCount =
     Number.isFinite(options.subobjectCount) && options.subobjectCount > 0
       ? Math.floor(options.subobjectCount)
       : 0
-  const subobjectText = subobjectCount > 0 ? `；保留当前 ${subobjectCount} 个子对象选择` : ''
+  const subobjectText = subobjectCount > 0 ? t('cad3d.commandsession.keep-the-current-p0-sub-object-selections', { p0: subobjectCount }) : ''
   return (
-    `${prefix}请选择${normalized.label}` +
-    `（${stepText}${formatSelectionRequirement(normalized)}，已选 ${total} 个）— ` +
+    t('cad3d.commandsession.p0-select-p1', { p0: prefix, p1: normalized.label }) +
+    t('cad3d.commandsession.p0-p1-p2-selected', { p0: stepText, p1: formatSelectionRequirement(normalized), p2: total }) +
     `${keyHint}${subobjectText}`
   )
 }
@@ -869,18 +870,18 @@ export function createGeoCommandSelection(options = {}) {
           label: MESH_SUB_MODE_LABELS[mode],
           value: '',
           active: active === mode && subSnapshot().mode === true,
-          title: `切换到${MESH_SUB_MODE_LABELS[mode]}子对象选择（已选候选清空）`,
+          title: t('cad3d.commandsession.switch-to-p0-sub-object-selection-existing', { p0: MESH_SUB_MODE_LABELS[mode] }),
           run: () => switchSubMode(mode),
         })
       }
     }
     result.push({
-      label: '完成 Enter',
+      label: t('cad3d.commandsession.finish-enter'),
       value: '',
       title:
         plan.steps.length > 1
-          ? '确认本组选择；最后一组确认后执行命令'
-          : '用当前选择执行命令（至少满足数量要求）',
+          ? t('cad3d.commandsession.confirm-this-group-s-selection-the-command-runs')
+          : t('cad3d.commandsession.run-the-command-with-the-current-selection'),
       run: () => completeSelection(),
     })
     // C4：预选里有非法项时，给两个可操作出口——「忽略无效项」把这个 id 从
@@ -888,9 +889,9 @@ export function createGeoCommandSelection(options = {}) {
     const invalid = invalidEntries()
     if (invalid.length > 0) {
       result.push({
-        label: `忽略无效项（${invalid.length}）`,
+        label: t('cad3d.commandsession.ignore-invalid-items-p0', { p0: invalid.length }),
         value: '',
-        title: `从候选里去掉 ${invalid.length} 个不符合要求的预选对象，其余候选顺序不变`,
+        title: t('cad3d.commandsession.remove-p0-invalid-preselect-objects-from-the', { p0: invalid.length }),
         run: () => ignoreInvalid(),
       })
     }
@@ -899,24 +900,24 @@ export function createGeoCommandSelection(options = {}) {
     // 的意义，不显示，避免提示行噪音。
     if (invalid.length > 0 || ids.length > 0 || subSelections.length > 0) {
       result.push({
-        label: 'Select 重选',
+        label: t('cad3d.commandsession.reselect'),
         value: '',
-        title: '清空本组候选并重新选择（已确认的上一组保留，不写文档）',
+        title: t('cad3d.commandsession.clear-this-group-s-candidates-and-select-again'),
         run: () => reselect(),
       })
     }
     if (stepIndex > 0) {
       result.push({
-        label: '回退 Esc',
+        label: t('cad3d.commandsession.back-esc'),
         value: '',
-        title: '回到上一组重新选择（不写文档）',
+        title: t('cad3d.commandsession.return-to-the-previous-group-and-select-again'),
         run: () => previousStep(),
       })
     } else {
       result.push({
-        label: '取消 Esc',
+        label: t('cad3d.commandsession.cancel-esc'),
         value: '',
-        title: '取消本次选择，不写文档，恢复进入前的选择',
+        title: t('cad3d.commandsession.cancel-this-selection-write-nothing-and-restore'),
         run: () => cancel(),
       })
     }
@@ -958,17 +959,17 @@ export function createGeoCommandSelection(options = {}) {
       setHint(
         error !== ''
           ? error
-          : `已选 ${subSelections.length} 个${spec.subObjects?.label ?? '子对象'}（` +
-              `${formatSubObjectCounts(subSelections) || '无'}）；` +
-              'Shift 加选、Ctrl 减选；Enter 完成 / Esc 取消',
+          : t('cad3d.commandsession.p0-p1-selected', { p0: subSelections.length, p1: spec.subObjects?.label ?? t('cad3d.index.sub-object') }) +
+              `${formatSubObjectCounts(subSelections) || t('cad3d.commandsession.none')}）；` +
+              t('cad3d.commandsession.shift-adds-ctrl-removes-enter-finishes-esc'),
       )
     } else {
-      const stepText = plan.steps.length > 1 ? `（第 ${stepIndex + 1}/${plan.steps.length} 组）` : ''
+      const stepText = plan.steps.length > 1 ? t('cad3d.commandsession.group-p0-p1-3', { p0: stepIndex + 1, p1: plan.steps.length }) : ''
       setHint(
         error !== ''
           ? error
-          : `已选 ${ids.length} 个${spec.label}${stepText}；` +
-              'Shift 加选、Ctrl 减选；Enter 完成 / Esc 取消',
+          : t('cad3d.commandsession.p0-p1-selected-p2', { p0: ids.length, p1: spec.label, p2: stepText }) +
+              t('cad3d.commandsession.shift-adds-ctrl-removes-enter-finishes-esc'),
       )
     }
   }
@@ -1055,14 +1056,14 @@ export function createGeoCommandSelection(options = {}) {
   function switchSubMode(mode) {
     if (!active) return { ok: false, active: false }
     const normalized = normalizeSubMode(mode)
-    if (normalized === null) return failPrompt(`未知子对象档位「${String(mode)}」。`)
+    if (normalized === null) return failPrompt(t('cad3d.commandsession.unknown-sub-object-mode-p0', { p0: String(mode) }))
     const subSpec = spec.subObjects
-    if (subSpec === null) return failPrompt(`「${title}」不支持子对象选择。`)
+    if (subSpec === null) return failPrompt(t('cad3d.commandsession.p0-does-not-support-sub-object-selection', { p0: title }))
     const kind = subSelectionKindForMode(subSpec.kinds ?? DEFAULT_SUB_SELECTION_KINDS, normalized)
     if (subSpec.kinds !== null && !subSpec.kinds.includes(kind)) {
       return failPrompt(
-        `「${title}」只接受${subSpec.kinds.map(subObjectKindLabel).join(' / ')}，` +
-          `不能切换到${MESH_SUB_MODE_LABELS[normalized]}。`,
+        t('cad3d.commandsession.p0-accepts-only-p1', { p0: title, p1: subSpec.kinds.map(subObjectKindLabel).join(' / ') }) +
+          t('cad3d.commandsession.cannot-switch-to-p0', { p0: MESH_SUB_MODE_LABELS[normalized] }),
       )
     }
     try {
@@ -1076,15 +1077,15 @@ export function createGeoCommandSelection(options = {}) {
     writeSubSelection([])
     updatePrompt('')
     refresh()
-    noteHistory('info', `已切换到${MESH_SUB_MODE_LABELS[normalized]}子对象选择（候选已清空）。`)
+    noteHistory('info', t('cad3d.commandsession.switched-to-p0-sub-object-selection-candidates', { p0: MESH_SUB_MODE_LABELS[normalized] }))
     return { ok: true, active: true, subMode: normalized, subCount: 0 }
   }
 
   function failPrompt(message) {
-    const text = typeof message === 'string' && message !== '' ? message : '当前选择不符合命令要求。'
+    const text = typeof message === 'string' && message !== '' ? message : t('cad3d.commandsession.the-current-selection-does-not-meet-the-command')
     updatePrompt(text)
     say(text, 'warn')
-    noteHistory('hint', `「${title}」选择未通过：${text}`)
+    noteHistory('hint', t('cad3d.commandsession.p0-selection-failed-p1', { p0: title, p1: text }))
     return { ok: false, active: true, ids: [...ids], message: text }
   }
 
@@ -1103,7 +1104,7 @@ export function createGeoCommandSelection(options = {}) {
     if (busy) return { ok: false, busy: true }
     const entries = invalidEntries()
     if (entries.length === 0) {
-      const message = '当前候选里没有可忽略的无效项。'
+      const message = t('cad3d.commandsession.there-are-no-invalid-candidates-to-ignore')
       say(message, 'info')
       return { ok: false, active: true, ids: [...ids], message }
     }
@@ -1117,8 +1118,8 @@ export function createGeoCommandSelection(options = {}) {
     refresh()
     const detail = entries.map((entry) => `${entry.id}（${entry.reason}）`).join('；')
     const output =
-      `已忽略 ${entries.length} 个无效预选：${detail}；` +
-      `剩余 ${ids.length} 个候选（顺序不变）。`
+      t('cad3d.commandsession.ignored-p0-invalid-preselections-p1', { p0: entries.length, p1: detail }) +
+      t('cad3d.commandsession.p0-candidates-remain-order-unchanged', { p0: ids.length })
     if (actionOptions?.history !== false) noteHistory('info', output)
     return {
       ok: true,
@@ -1151,11 +1152,11 @@ export function createGeoCommandSelection(options = {}) {
     if (subSelections.length > 0) writeSubSelection([])
     updatePrompt('')
     refresh()
-    const stepText = plan.steps.length > 1 ? `第 ${stepIndex + 1}/${plan.steps.length} 组` : '本组'
+    const stepText = plan.steps.length > 1 ? t('cad3d.commandsession.group-p0-p1-4', { p0: stepIndex + 1, p1: plan.steps.length }) : t('cad3d.commandsession.this-group')
     const output =
-      `已重新选择（Select）：${stepText}候选已清空` +
-      (previous > 0 ? `（原 ${previous} 个）` : '') +
-      '，请重新点选/框选。'
+      t('cad3d.commandsession.reselected-select-p0-candidates-cleared', { p0: stepText }) +
+      (previous > 0 ? t('cad3d.commandsession.was-p0', { p0: previous }) : '') +
+      t('cad3d.commandsession.click-window-select-again')
     if (actionOptions?.history !== false) noteHistory('info', output)
     return {
       ok: true,
@@ -1187,18 +1188,18 @@ export function createGeoCommandSelection(options = {}) {
       applySubSelections(rest)
       noteHistory(
         'info',
-        `已撤回最后一个子对象候选：${subObjectKindLabel(removed.kind)} ` +
-          `${removed.objectId}（剩余 ${rest.length} 个）。`,
+        t('cad3d.commandsession.removed-the-last-sub-object-candidate-p0', { p0: subObjectKindLabel(removed.kind) }) +
+          t('cad3d.commandsession.p0-p1-remaining', { p0: removed.objectId, p1: rest.length }),
       )
       return true
     }
     if (ids.length > 0) {
       const removed = ids[ids.length - 1]
       applyIds(ids.slice(0, -1))
-      noteHistory('info', `已撤回最后一个候选：${removed}（剩余 ${ids.length} 个）。`)
+      noteHistory('info', t('cad3d.commandsession.removed-the-last-candidate-p0-p1-remaining', { p0: removed, p1: ids.length }))
       return true
     }
-    if (active) say('选择阶段没有可撤回的候选。', 'info')
+    if (active) say(t('cad3d.commandsession.there-are-no-candidates-to-remove-in-this'), 'info')
     return false
   }
 
@@ -1217,8 +1218,8 @@ export function createGeoCommandSelection(options = {}) {
       for (const id of list[index]) {
         if (seen.has(id)) {
           return (
-            `第 ${seen.get(id) + 1} 组与第 ${index + 1} 组不能选同一个对象（${id}）；` +
-            '请为两组选择不同对象。'
+            t('cad3d.commandsession.groups-p0-and-p1-cannot-select-the-same-object', { p0: seen.get(id) + 1, p1: index + 1, p2: id }) +
+            t('cad3d.commandsession.choose-different-objects-for-the-two-groups')
           )
         }
         seen.set(id, index)
@@ -1277,17 +1278,17 @@ export function createGeoCommandSelection(options = {}) {
     if (active) finish({ restore: true })
     const state = getState()
     if (state?.busy === true) {
-      return { ok: false, message: '正在执行几何操作，请稍候。' }
+      return { ok: false, message: t('cad3d.commandsession.a-geometry-operation-is-running-please-wait') }
     }
     if (state?.loaded !== true) {
       const reason =
         typeof state?.lastError === 'string' && state.lastError !== ''
           ? state.lastError
-          : '几何文档尚未加载。'
+          : t('cad3d.controlpoints.the-geometry-document-is-not-loaded-yet')
       return { ok: false, message: reason }
     }
     if (!isNonEmptyString(request.commandId)) {
-      return { ok: false, message: '命令选择会话缺少命令 id。' }
+      return { ok: false, message: t('cad3d.commandsession.the-command-selection-session-is-missing-a') }
     }
     commandId = request.commandId
     title = isNonEmptyString(request.title) ? request.title : request.commandId
@@ -1364,15 +1365,15 @@ export function createGeoCommandSelection(options = {}) {
     // C4：会话一进入就写一条命令历史，用户事后能看出“命令启动后停在选择阶段、
     // 当时要求什么/预选里哪几个不合格”，而不是只有最后一条执行结果。
     lastHistoryText = ''
-    const stepText = plan.steps.length > 1 ? `第 ${stepIndex + 1}/${plan.steps.length} 组；` : ''
+    const stepText = plan.steps.length > 1 ? t('cad3d.commandsession.group-p0-p1-2', { p0: stepIndex + 1, p1: plan.steps.length }) : ''
     const channelText =
       subSelections.length > 0
-        ? `${subSelections.length} 个${spec.subObjects?.label ?? '子对象'}`
-        : `预选 ${ids.length} 个`
+        ? t('cad3d.commandsession.p0-p1', { p0: subSelections.length, p1: spec.subObjects?.label ?? t('cad3d.index.sub-object') })
+        : t('cad3d.commandsession.preselected-p0', { p0: ids.length })
     noteHistory(
       'info',
-      `「${title}」进入选择阶段：${stepText}${channelText}` +
-        (initialReason === '' ? '，请点选/框选。' : `；${initialReason}`),
+      t('cad3d.commandsession.p0-entered-the-selection-phase-p1-p2', { p0: title, p1: stepText, p2: channelText }) +
+        (initialReason === '' ? t('cad3d.commandsession.click-or-window-select') : `；${initialReason}`),
     )
     return {
       ok: true,
@@ -1406,7 +1407,7 @@ export function createGeoCommandSelection(options = {}) {
     const subtractive = modifiers?.additive === true
     const additive = modifiers?.append === true
     if (hit !== null && hit !== undefined && hit.locked === true) {
-      return failPrompt(`对象 ${String(hit.id ?? '')} 所在图层已锁定，不能${spec.action}。`)
+      return failPrompt(t('cad3d.commandsession.object-p0-s-layer-is-locked-cannot-p1', { p0: String(hit.id ?? ''), p1: spec.action }))
     }
     // 只接受子对象的命令（例如「按选中边拆分」）：对象候选一律拒绝并说明。
     if (
@@ -1416,7 +1417,7 @@ export function createGeoCommandSelection(options = {}) {
       hit.id !== undefined
     ) {
       return failPrompt(
-        `「${title}」只接受${spec.subObjects.label}；请点选网格/多重曲面的子对象或按提示切换档位。`,
+        t('cad3d.commandsession.p0-accepts-only-p1-click-a-mesh-polysurface-sub', { p0: title, p1: spec.subObjects.label }),
       )
     }
     const list = Array.isArray(candidates)
@@ -1443,8 +1444,8 @@ export function createGeoCommandSelection(options = {}) {
       const duplicate = list.find((id) => previousGroupOf(id) >= 0)
       if (duplicate !== undefined) {
         return failPrompt(
-          `第 ${previousGroupOf(duplicate) + 1} 组已经选中了 ${duplicate}；` +
-            '请为两组选择不同对象。',
+          t('cad3d.commandsession.group-p0-already-selected-p1', { p0: previousGroupOf(duplicate) + 1, p1: duplicate }) +
+            t('cad3d.commandsession.choose-different-objects-for-the-two-groups'),
         )
       }
     }
@@ -1461,7 +1462,7 @@ export function createGeoCommandSelection(options = {}) {
         ? [...ids, ...list.filter((id) => !ids.includes(id))]
         : [...list]
     if (next.length > spec.max) {
-      return failPrompt(`最多选择 ${spec.max} 个${spec.label}（当前 ${next.length} 个）。`)
+      return failPrompt(t('cad3d.commandsession.select-at-most-p0-p1-currently-p2', { p0: spec.max, p1: spec.label, p2: next.length }))
     }
     return applyIds(next)
   }
@@ -1487,7 +1488,7 @@ export function createGeoCommandSelection(options = {}) {
     }
     const excluded = input.length - kept.length
     if (input.length > 0 && kept.length === 0) {
-      return failPrompt(firstInvalid === '' ? `框选里没有${spec.label}。` : firstInvalid)
+      return failPrompt(firstInvalid === '' ? t('cad3d.commandsession.the-window-selection-contains-no-p0', { p0: spec.label }) : firstInvalid)
     }
     const subtractive = modifiers?.additive === true
     const additive = modifiers?.append === true
@@ -1496,8 +1497,8 @@ export function createGeoCommandSelection(options = {}) {
       const duplicate = kept.find((id) => previousGroupOf(id) >= 0)
       if (duplicate !== undefined) {
         return failPrompt(
-          `第 ${previousGroupOf(duplicate) + 1} 组已经选中了 ${duplicate}；` +
-            '请为两组选择不同对象。',
+          t('cad3d.commandsession.group-p0-already-selected-p1', { p0: previousGroupOf(duplicate) + 1, p1: duplicate }) +
+            t('cad3d.commandsession.choose-different-objects-for-the-two-groups'),
         )
       }
     }
@@ -1514,7 +1515,7 @@ export function createGeoCommandSelection(options = {}) {
         ? [...ids, ...kept.filter((id) => !ids.includes(id))]
         : [...kept]
     if (next.length > spec.max) {
-      return failPrompt(`最多选择 ${spec.max} 个${spec.label}（当前 ${next.length} 个）。`)
+      return failPrompt(t('cad3d.commandsession.select-at-most-p0-p1-currently-p2', { p0: spec.max, p1: spec.label, p2: next.length }))
     }
     const applied = applyIds(next)
     return {
@@ -1539,10 +1540,10 @@ export function createGeoCommandSelection(options = {}) {
     if (busy) return { ok: false, busy: true }
     const subSpec = spec.subObjects
     if (subSpec === null) {
-      return failPrompt(`「${title}」不支持子对象选择；请直接点选${spec.label}。`)
+      return failPrompt(t('cad3d.commandsession.p0-does-not-support-sub-object-selection-click', { p0: title, p1: spec.label }))
     }
     const normalized = normalizeSubSelection(selection)
-    if (normalized === null) return failPrompt('子对象数据不完整，请重新选择。')
+    if (normalized === null) return failPrompt(t('cad3d.commandsession.sub-object-data-is-incomplete-select-again'))
     const reason = subObjectObjectReason(getState(), normalized, spec)
     if (reason !== null) return failPrompt(reason)
     const subtractive = modifiers?.additive === true
@@ -1571,7 +1572,7 @@ export function createGeoCommandSelection(options = {}) {
       next = [normalized]
     }
     if (next.length > subSpec.max) {
-      return failPrompt(`最多选择 ${subSpec.max} 个${subSpec.label}（当前 ${next.length} 个）。`)
+      return failPrompt(t('cad3d.commandsession.select-at-most-p0-p1-currently-p2', { p0: subSpec.max, p1: subSpec.label, p2: next.length }))
     }
     const applied = applySubSelections(next)
     return {
@@ -1595,7 +1596,7 @@ export function createGeoCommandSelection(options = {}) {
     if (busy) return { ok: false, busy: true }
     const subSpec = spec.subObjects
     if (subSpec === null) {
-      return failPrompt(`「${title}」不支持子对象选择；请直接框选${spec.label}。`)
+      return failPrompt(t('cad3d.commandsession.p0-does-not-support-sub-object-selection-window', { p0: title, p1: spec.label }))
     }
     const state = getState()
     const input = normalizeSubSelectionList(list)
@@ -1608,7 +1609,7 @@ export function createGeoCommandSelection(options = {}) {
     }
     const excluded = input.length - kept.length
     if (input.length > 0 && kept.length === 0) {
-      return failPrompt(firstInvalid === '' ? `框选里没有${subSpec.label}。` : firstInvalid)
+      return failPrompt(firstInvalid === '' ? t('cad3d.commandsession.the-window-selection-contains-no-p0', { p0: subSpec.label }) : firstInvalid)
     }
     const subtractive = modifiers?.additive === true
     const additive = modifiers?.append === true
@@ -1630,7 +1631,7 @@ export function createGeoCommandSelection(options = {}) {
           })()
         : [...kept]
     if (next.length > subSpec.max) {
-      return failPrompt(`最多选择 ${subSpec.max} 个${subSpec.label}（当前 ${next.length} 个）。`)
+      return failPrompt(t('cad3d.commandsession.select-at-most-p0-p1-currently-p2', { p0: subSpec.max, p1: subSpec.label, p2: next.length }))
     }
     const applied = applySubSelections(next)
     return {
@@ -1684,8 +1685,8 @@ export function createGeoCommandSelection(options = {}) {
       }
       refresh()
       const output =
-        `已选择 ${chosen.length} 个${subSpec.label}` +
-        `（${formatSubObjectCounts(chosen) || '子对象'}），执行「${actionTitle}」。`
+        t('cad3d.commandsession.p0-p1-selected-2', { p0: chosen.length, p1: subSpec.label }) +
+        t('cad3d.commandsession.p0-running-p1', { p0: formatSubObjectCounts(chosen) || t('cad3d.index.sub-object'), p1: actionTitle })
       if (history) noteHistory('info', output)
       return {
         ok: true,
@@ -1701,7 +1702,7 @@ export function createGeoCommandSelection(options = {}) {
       }
     }
     if (subSpec !== null && subSpec.required === true) {
-      return failPrompt(`请选择${subSpec.label}（可点提示行的「顶点 / 边 / 面」切换档位）。`)
+      return failPrompt(t('cad3d.commandsession.select-p0-click-the-vertex-edge-face-chips-in', { p0: subSpec.label }))
     }
     // C2：对象通道按“当前组”校验；不是最后一组时只确认并推进，不写文档。
     const issue = selectionStepIssue(state, ids, spec)
@@ -1715,7 +1716,7 @@ export function createGeoCommandSelection(options = {}) {
       updatePrompt('')
       refresh()
       const output =
-        `第 ${stepIndex} 组已确认；请选择第 ${stepIndex + 1} 组` +
+        t('cad3d.commandsession.group-p0-confirmed-select-group-p1', { p0: stepIndex, p1: stepIndex + 1 }) +
         `（${spec.label}）。`
       if (history) noteHistory('info', output)
       return {
@@ -1757,8 +1758,8 @@ export function createGeoCommandSelection(options = {}) {
     refresh()
     const output =
       plan.steps.length > 1
-        ? `已按 ${plan.steps.length} 组选择 ${chosen.length} 个对象，执行「${actionTitle}」。`
-        : `已选择 ${chosen.length} 个${spec.label}，执行「${actionTitle}」。`
+        ? t('cad3d.commandsession.selected-p1-objects-in-p0-groups-running-p2', { p0: plan.steps.length, p1: chosen.length, p2: actionTitle })
+        : t('cad3d.commandsession.selected-p0-p1-running-p2', { p0: chosen.length, p1: spec.label, p2: actionTitle })
     if (history) noteHistory('info', output)
     return {
       ok: true,
@@ -1788,7 +1789,7 @@ export function createGeoCommandSelection(options = {}) {
     setSelection(ids)
     updatePrompt('')
     refresh()
-    const backOutput = `已回到第 ${stepIndex + 1} 组（${spec.label}）。`
+    const backOutput = t('cad3d.commandsession.returned-to-group-p0-p1', { p0: stepIndex + 1, p1: spec.label })
     if (actionOptions?.history !== false) noteHistory('info', backOutput)
     return {
       ok: true,
@@ -1815,10 +1816,10 @@ export function createGeoCommandSelection(options = {}) {
     finish({ restore: true })
     refresh()
     if (cancelOptions?.silent !== true) {
-      say(`已取消「${label}」选择（未写入文档）。`, 'info')
+      say(t('cad3d.commandsession.canceled-the-p0-selection-document-not-written', { p0: label }), 'info')
     }
     if (cancelOptions?.history !== false) {
-      noteHistory('info', `已取消「${label}」选择（未写入文档），恢复进入前的选择。`)
+      noteHistory('info', t('cad3d.commandsession.canceled-the-p0-selection-document-not-written-2', { p0: label }))
     }
     return true
   }
@@ -1839,35 +1840,35 @@ export function createGeoCommandSelection(options = {}) {
     // 记录出现两次（会话自己的 record 负责 chips/键盘路径）。
     if (raw === '') return completeSelection({ history: false })
     const lower = raw.toLowerCase()
-    if (['x', 'esc', 'cancel', '取消', '退出'].includes(lower)) {
+    if (['x', 'esc', 'cancel', t('cad3d.dialog.cancel'), t('cad3d.commandsession.exit')].includes(lower)) {
       cancel({ history: false })
       return {
         ok: true,
-        output: '已取消选择（未写入文档）。',
+        output: t('cad3d.commandsession.selection-canceled-document-not-written'),
         close: false,
         executed: false,
         pending: null,
       }
     }
-    if (['b', 'back', '上一组', '回退'].includes(lower)) {
+    if (['b', 'back', t('cad3d.commandsession.previous-group'), t('cad3d.commandsession.back')].includes(lower)) {
       const backed = previousStep({ history: false })
       if (typeof backed === 'object' && backed !== null) return { ...backed, pending: null }
       return {
         ok: true,
-        output: '已取消选择（未写入文档）。',
+        output: t('cad3d.commandsession.selection-canceled-document-not-written'),
         close: false,
         executed: false,
         pending: null,
       }
     }
-    if (['e', 'enter', 'finish', 'ok', '完成', '结束', '确定'].includes(lower)) {
+    if (['e', 'enter', 'finish', 'ok', t('cad3d.panel.done'), t('cad3d.commandsession.finish'), t('cad3d.commandsession.ok')].includes(lower)) {
       return completeSelection({ history: false })
     }
     // C4：非法预选的忽略 / 命令内 Select 重选（与提示行 chips 同义）。
-    if (['ignore', '忽略', '忽略无效项', '忽略无效'].includes(lower)) {
+    if (['ignore', t('cad3d.commandsession.ignore'), t('cad3d.commandsession.ignore-invalid-items'), t('cad3d.commandsession.ignore-invalid')].includes(lower)) {
       return { ...ignoreInvalid({ history: false }), pending: null }
     }
-    if (['select', 'sel', '选择', '重选', '重新选择'].includes(lower)) {
+    if (['select', 'sel', t('cad3d.ribbon.group.select'), t('cad3d.commandsession.reselect-2'), t('cad3d.commandsession.select-again')].includes(lower)) {
       return { ...reselect({ history: false }), pending: null }
     }
     cancel({ silent: true, history: false })

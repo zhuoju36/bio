@@ -74,6 +74,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 import {
   bindLockedButton,
   dialogLockReason,
@@ -187,23 +188,23 @@ export const LOAD_TYPE_OPTIONS = LOAD_TYPE_VALUES.map((value) => ({
 
 /** 样式种类（与 `LOAD_CASE_KINDS` 同一套中文名）。 */
 export const LOAD_CASE_KIND_OPTIONS = [
-  { value: 'dead', label: '恒载' },
-  { value: 'live', label: '活载' },
-  { value: 'wind', label: '风载' },
-  { value: 'snow', label: '雪载' },
-  { value: 'seismic', label: '地震' },
-  { value: 'temperature', label: '温度' },
-  { value: 'prestress', label: '预应力（当前无荷载机制）' },
-  { value: 'moving', label: '移动荷载（当前无荷载机制）' },
+  { value: 'dead', get label() { return t('workbench.dead') } },
+  { value: 'live', get label() { return t('workbench.live') } },
+  { value: 'wind', get label() { return t('workbench.wind') } },
+  { value: 'snow', get label() { return t('workbench.snow') } },
+  { value: 'seismic', get label() { return t('workbench.seismic') } },
+  { value: 'temperature', get label() { return t('workbench.temperature') } },
+  { value: 'prestress', get label() { return t('workbench.loads.kind.prestress-disabled') } },
+  { value: 'moving', get label() { return t('workbench.loads.kind.moving-disabled') } },
 ]
 
 /** 组合种类。 */
 export const LOAD_COMBINATION_KIND_OPTIONS = [
-  { value: 'fundamental', label: '基本组合' },
-  { value: 'characteristic', label: '标准组合' },
-  { value: 'frequent', label: '频遇组合' },
-  { value: 'quasi-permanent', label: '准永久组合' },
-  { value: 'accidental', label: '偶然组合' },
+  { value: 'fundamental', get label() { return t('workbench.fundamental') } },
+  { value: 'characteristic', get label() { return t('workbench.characteristic') } },
+  { value: 'frequent', get label() { return t('workbench.frequent') } },
+  { value: 'quasi-permanent', get label() { return t('workbench.quasi-permanent') } },
+  { value: 'accidental', get label() { return t('workbench.accidental') } },
 ]
 
 /**
@@ -216,23 +217,23 @@ export const LOAD_COMBINATION_KIND_OPTIONS = [
  * ADR-0021：局部方向字段值与显示名统一为 `u/v/w`（`local-u/v/w`）；全局仍是 `X/Y/Z`（`global-X/Y/Z`）。
  */
 const SURFACE_GLOBAL_AXIS_OPTIONS = [
-  { value: 'z', label: 'Z（竖向 / 法向）' },
+  { value: 'z', get label() { return t('workbench.loads.axis.surface-global-z') } },
   { value: 'y', label: 'Y' },
   { value: 'x', label: 'X' },
 ]
 const SURFACE_LOCAL_AXIS_OPTIONS = [
-  { value: 'w', label: '局部 w（法向）' },
-  { value: 'v', label: '局部 v' },
-  { value: 'u', label: '局部 u' },
+  { value: 'w', get label() { return t('workbench.loads.axis.surface-local-w') } },
+  { value: 'v', get label() { return t('workbench.local-v') } },
+  { value: 'u', get label() { return t('workbench.local-u') } },
 ]
 const LINE_AXIS_OPTIONS = [
-  { value: 'v', label: '局部 v（高向，竖弯）' },
-  { value: 'w', label: '局部 w（宽向，侧弯）' },
+  { value: 'v', get label() { return t('workbench.loads.axis.line-local-v') } },
+  { value: 'w', get label() { return t('workbench.loads.axis.line-local-w') } },
 ]
 const LINE_GLOBAL_AXIS_OPTIONS = [
-  { value: 'z', label: '整体 Z（竖向）' },
-  { value: 'y', label: '整体 Y' },
-  { value: 'x', label: '整体 X' },
+  { value: 'z', get label() { return t('workbench.loads.axis.line-global-z') } },
+  { value: 'y', get label() { return t('workbench.global-y') } },
+  { value: 'x', get label() { return t('workbench.global-x') } },
 ]
 
 /** 线荷载的轴选项按坐标系分支：局部只有 v/w，整体有 X/Y/Z。 */
@@ -293,7 +294,7 @@ function coordinateOptionsFor(type) {
 }
 
 const NODAL_COMPONENT_OPTIONS = [
-  { value: 'fz', label: 'fz（竖向力）' },
+  { value: 'fz', get label() { return t('workbench.loads.axis.nodal-fz') } },
   { value: 'fy', label: 'fy' },
   { value: 'fx', label: 'fx' },
 ]
@@ -476,19 +477,19 @@ export function memberLength(document, member) {
 
 /** 目标描述：`构件 #12（梁 300×600，L=6.000 m）`；体块给顶点数（没有杆长 / 截面）。 */
 export function describeTarget(document, member) {
-  if (member === undefined || member === null) return '未选择构件'
+  if (member === undefined || member === null) return t('workbench.auto.2375105f2f')
   const id = member.id
   const kind = memberKindLabel(member)
   if (member.kind === 'solid') {
     // v7 的顶点个数 = `member.joints` 长度。
     const vertices = Array.isArray(member.joints) ? member.joints.length : 0
-    return `构件 #${String(id)}（${kind}，${String(vertices)} 顶点）`
+    return t('workbench.auto.9632d35b14', { p0: String(id), p1: kind, p2: String(vertices) })
   }
   const section = sectionLabel(document, member)
   const length = memberLength(document, member)
   const lengthText =
     length === undefined ? 'L=?' : `L=${Number(length.toPrecision(4)).toFixed(3)} m`
-  return `构件 #${String(id)}（${kind} ${section}，${lengthText}）`
+  return t('workbench.auto.211ee5dc5c', { p0: String(id), p1: kind, p2: section, p3: lengthText })
 }
 
 /**
@@ -775,11 +776,11 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({ field: 'load.spanComponents', message: t('workbench.loads.span.components-empty') })
     }
     if (draft.patternId === '' || draft.patternId === undefined) {
-      errors.push({ field: 'patternId', message: '请选择荷载样式：它决定这组荷载进哪条工况。' })
+      errors.push({ field: 'patternId', message: t('workbench.auto.3a50577d8b') })
     } else if (!patterns.some((candidate) => candidate?.id === draft.patternId)) {
       errors.push({
         field: 'patternId',
-        message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
+        message: t('workbench.auto.02a51ad0fe', { p0: String(draft.patternId) }),
       })
     }
     return errors
@@ -790,11 +791,11 @@ export function loadDraftErrors(draft, document, options = {}) {
   const jointAnchored = draft.type === 'nodal' || draft.type === 'displacement'
   if (editing && !jointAnchored) {
     if (draft.memberId === '' || draft.memberId === undefined) {
-      errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
+      errors.push({ field: 'load.member', message: t('workbench.auto.546844ae28') })
     } else if (member === undefined) {
       errors.push({
         field: 'load.member',
-        message: `构件 #${String(draft.memberId)} 不在当前文档中，请重新选择。`,
+        message: t('workbench.auto.1fa99aee24', { p0: String(draft.memberId) }),
       })
     }
   }
@@ -811,43 +812,43 @@ export function loadDraftErrors(draft, document, options = {}) {
     const surfaceBehavior = member.surface?.behavior
     const temperatureUnsupportedDetail =
       surfaceBehavior === 'none'
-        ? `构件 #${id} 是只导荷面（surface.behavior = 'none'），不派生单元；` +
-          '温度荷载是单元级约束应变，不能在只导荷面上施加。'
+        ? t('workbench.auto.b790440d35', { p0: id }) +
+          t('workbench.auto.4c56cec613')
         : surfaceBehavior === 'tension-membrane'
-          ? `构件 #${id} 是张拉膜（surface.behavior = 'tension-membrane'）：` +
-            '张拉膜当前没有温度入口；请改用壳 / 板 / 膜，或勾选“忽略此荷载”。'
+          ? t('workbench.auto.8cd5ab0a6a', { p0: id }) +
+            t('workbench.auto.77f9645a44')
         : undefined
     const strainUnsupportedDetail =
       member.kind === 'surface' && surfaceBehavior === 'plate'
-        ? `构件 #${id} 是纯弯板（surface.behavior = 'plate'）：纯弯板没有膜自由度，` +
-          '面内初始应变没有可承载的单元；请改成壳 / 膜，或勾选“忽略此荷载”。'
+        ? t('workbench.auto.9d24f13c03', { p0: id }) +
+          t('workbench.auto.6e85eab5ef')
         : member.kind === 'surface' && surfaceBehavior === 'none'
-          ? `构件 #${id} 是只导荷面（surface.behavior = 'none'），不派生单元；` +
-            '面内初始应变没有可承载的单元；请改成壳 / 膜，或勾选“忽略此荷载”。'
+          ? t('workbench.auto.b790440d35', { p0: id }) +
+            t('workbench.auto.6e85eab5ef')
           : member.kind === 'surface' && surfaceBehavior === 'tension-membrane'
-            ? `构件 #${id} 是张拉膜（surface.behavior = 'tension-membrane'）：` +
-              '预张力用面截面的 prestrainX / prestrainY，面内初始应变荷载当前不接到张拉膜；' +
-              '请改用截面预张力，或勾选“忽略此荷载”。'
+            ? t('workbench.auto.8cd5ab0a6a', { p0: id }) +
+              t('workbench.auto.ea159b1e7c') +
+              t('workbench.auto.ab77150c65')
             : undefined
     errors.push({
       field: 'load.member',
       message:
         draft.type === 'surface'
-          ? `面荷载只能施加在面构件（surface）上，构件 #${id} 是${kind}。`
+          ? t('workbench.auto.1fe71b9d99', { p0: id, p1: kind })
           : draft.type === 'line'
-            ? `框架荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。`
+            ? t('workbench.auto.7bc6b99150', { p0: id, p1: kind })
             : draft.type === 'temperature'
               ? temperatureUnsupportedDetail ??
-                `温度荷载只能施加在框架构件（frame）、面构件（surface）或体块（solid）上，` +
-                  `构件 #${id} 是${kind}。壳 / 板 / 膜的梯度沿板厚（壳法向），体块只支持均匀升温。`
+                t('workbench.auto.74c3fc9cf8') +
+                  t('workbench.auto.9e5bc61d22', { p0: id, p1: kind })
               : draft.type === 'strain'
                 ? strainUnsupportedDetail ??
-                  `应变荷载可用于框架构件（标量 eps0）或壳 / 膜面（面内三分量 eps），构件 #${id} 是${kind}。` +
-                  '请改选框架 / 壳 / 膜，或勾选“忽略此荷载”。'
+                  t('workbench.auto.fef0886998', { p0: id, p1: kind }) +
+                  t('workbench.auto.f3eab02362')
                 : draft.type === 'displacement'
-                  ? `强制节点位移只能施加在框架构件（frame）的端点上，构件 #${id} 是${kind}。` +
-                    '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，不能混用。'
-                  : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
+                  ? t('workbench.auto.e27ec7a104', { p0: id, p1: kind }) +
+                    t('workbench.auto.607fb27d6c')
+                  : t('workbench.auto.869ce7a8ca', { p0: id, p1: kind }),
     })
   }
 
@@ -859,8 +860,8 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.joint',
         message:
-          '编辑既有节点荷载 / 强制位移时找不到目标节点：原条目已没有有效的 joint id。' +
-          '请删除后重新施加，或刷新荷载面板。',
+          t('workbench.auto.f70c4e4da4') +
+          t('workbench.auto.4053934bfa'),
       })
     } else {
       const resolved = resolveNodeTarget(document, draft.jointId, draft.type)
@@ -868,21 +869,28 @@ export function loadDraftErrors(draft, document, options = {}) {
         errors.push({
           field: 'load.joint',
           message:
-            `目标节点 #${String(draft.jointId)} 不是可施加${draft.type === 'displacement' ? '强制节点位移' : '节点荷载'}的构件端点：` +
-            '节点荷载 / 强制位移锚在节点上，且该节点必须是构件端点；' +
-            '强制位移还要求是框架构件端点（面角点 / 体块顶点的自由度语义不同）。' +
-            '请改选框架端点，或删除该条荷载。',
+            t('workbench.loads.error.joint-endpoint', {
+              id: draft.jointId,
+              type: t(
+                draft.type === 'displacement'
+                  ? 'workbench.load.type.displacement'
+                  : 'workbench.load.type.nodal',
+              ),
+            }) +
+            t('workbench.auto.8d575410df') +
+            t('workbench.auto.9f0e6b9d1b') +
+            t('workbench.auto.3c54c8a562'),
         })
       }
     }
   }
 
   if (draft.patternId === '' || draft.patternId === undefined) {
-    errors.push({ field: 'patternId', message: '请选择荷载样式：它决定这组荷载进哪条工况。' })
+    errors.push({ field: 'patternId', message: t('workbench.auto.3a50577d8b') })
   } else if (!patterns.some((candidate) => candidate?.id === draft.patternId)) {
     errors.push({
       field: 'patternId',
-      message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
+      message: t('workbench.auto.02a51ad0fe', { p0: String(draft.patternId) }),
     })
   }
 
@@ -898,16 +906,16 @@ export function loadDraftErrors(draft, document, options = {}) {
         errors.push({
           field: 'load.face',
           message:
-            `体块 #${String(member.id)} 的顶点数不是 4 / 8，无法确定面编号范围；` +
-            '请先在属性面板补齐顶点（4 → tet4 4 面，8 → hex8 6 面）。',
+            t('workbench.auto.6a2d93902d', { p0: String(member.id) }) +
+            t('workbench.auto.4d4a4d15fa'),
         })
       } else if (face === undefined || !Number.isInteger(face) || face < 1 || face > faceCount) {
         errors.push({
           field: 'load.face',
           message:
-            `面编号必须是 1–${String(faceCount)} 的整数（该体块派生 ` +
-            `${vertices.length === 8 ? 'hex8' : 'tet4'}，从 1 开始）；` +
-            `当前输入 ${JSON.stringify(draft.face)} 无效。`,
+            t('workbench.auto.d7a78bca62', { p0: String(faceCount) }) +
+            t('workbench.auto.a741004d65', { p0: vertices.length === 8 ? 'hex8' : 'tet4' }) +
+            t('workbench.auto.9daefdc763', { p0: JSON.stringify(draft.face) }),
         })
       }
     }
@@ -916,13 +924,13 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.q',
         message:
-          `面压力集度必须是有限数（单位 kN/m²，可带负号表示沿内法向）：` +
-          `当前输入 ${JSON.stringify(draft.value)} 无法解析。`,
+          t('workbench.auto.e6eef029d4') +
+          t('workbench.auto.c2aa3caa87', { p0: JSON.stringify(draft.value) }),
       })
     } else if (q === 0) {
       errors.push({
         field: 'load.q',
-        message: '面压力集度不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
+        message: t('workbench.auto.db5321420c'),
       })
     }
     return errors
@@ -939,7 +947,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     } else if (uniform === undefined) {
       errors.push({
         field: 'load.dtUniform',
-        message: `均匀升温 dtUniform=${JSON.stringify(draft.dtUniform)} 必须是有限数值（K，可负）。`,
+        message: t('workbench.auto.793fa6f38d', { p0: JSON.stringify(draft.dtUniform) }),
       })
     }
     const gradientText = String(draft.dtGradient ?? '')
@@ -947,7 +955,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     if (gradient === undefined) {
       errors.push({
         field: 'load.dtGradient',
-        message: `温度梯度 dtGradient=${JSON.stringify(draft.dtGradient)} 必须是有限数值（K，可负）；留空表示 0。`,
+        message: t('workbench.auto.823b4b3558', { p0: JSON.stringify(draft.dtGradient) }),
       })
     }
     const alphaText = String(draft.alpha ?? '')
@@ -956,7 +964,7 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.alpha',
         message:
-          `线膨胀系数 alpha=${JSON.stringify(draft.alpha)} 必须是正的有限数（1/K）；` +
+          t('workbench.auto.bdeabdf201', { p0: JSON.stringify(draft.alpha) }) +
           t('workbench.loads.temperature-alpha-rule'),
       })
     }
@@ -977,17 +985,21 @@ export function loadDraftErrors(draft, document, options = {}) {
       if (usable.length === 0) {
         const names =
           materials.length === 0
-            ? `截面 ${String(member.sectionId ?? '（未指定）')} 没有可解析的材料`
+            ? t('workbench.loads.error.section-no-material', {
+                section: String(
+                  member.sectionId ?? t('workbench.loads.error.section-unspecified'),
+                ),
+              })
             : materials
                 .map((material) => `${String(material.name ?? '')}（${String(material.id)}）`)
                 .join('、')
         errors.push({
           field: 'load.alpha',
           message:
-            `构件 #${String(member.id)} 的截面材料` +
-            `（${names}）没有可用的线膨胀系数 α（elastic.alpha）；` +
-            '温度荷载必须显式填写 alpha（1/℃），否则保存后文档无法派生。' +
-            '请填写 alpha 或先在材料定义里补 α。',
+            t('workbench.auto.4413ddc1d5', { p0: String(member.id) }) +
+            t('workbench.auto.32f7cf2677', { p0: names }) +
+            t('workbench.auto.0b2e87b131') +
+            t('workbench.auto.bef8e8af18'),
         })
       }
     }
@@ -995,8 +1007,8 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.dtUniform',
         message:
-          'dtUniform 与 dtGradient 都是 0：这条温度荷载不会产生任何约束应变，' +
-          '请给出非零升温或梯度，或不要保存。',
+          t('workbench.auto.7cc0b98b6b') +
+          t('workbench.auto.3d273a2c58'),
       })
     }
     // 体块只支持均匀升温：非零梯度在派生 / 内核都会失败，这里即时拦住。
@@ -1004,8 +1016,8 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.dtGradient',
         message:
-          `体块只支持均匀升温，温度梯度 dtGradient=${JSON.stringify(draft.dtGradient)} K 会被拒绝：` +
-          '三维体没有唯一的"方向 / 截面高度"来定义梯度。请把梯度改成 0（或缺省），只保留 dtUniform。',
+          t('workbench.auto.a03cf2a785', { p0: JSON.stringify(draft.dtGradient) }) +
+          t('workbench.auto.5eb8ec2aa3'),
       })
     }
     return errors
@@ -1035,7 +1047,7 @@ export function loadDraftErrors(draft, document, options = {}) {
         if (value === undefined) {
           errors.push({
             field: `load.${key}`,
-            message: `面应变分量 ${STRAIN_SURFACE_LABELS[key]}=${JSON.stringify(text)} 必须是有限数值（无量纲）。`,
+            message: t('workbench.auto.ee726710ca', { p0: STRAIN_SURFACE_LABELS[key], p1: JSON.stringify(text) }),
           })
           hasInvalid = true
           continue
@@ -1057,7 +1069,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     } else if (eps0 === undefined) {
       errors.push({
         field: 'load.eps0',
-        message: `初始应变 ε0=${JSON.stringify(draft.eps0)} 必须是有限数值（无量纲）。`,
+        message: t('workbench.auto.2019f930a3', { p0: JSON.stringify(draft.eps0) }),
       })
     } else if (eps0 === 0) {
       errors.push({
@@ -1079,7 +1091,7 @@ export function loadDraftErrors(draft, document, options = {}) {
       if (value === undefined) {
         errors.push({
           field: `load.${key}`,
-          message: `位移分量 ${key}=${JSON.stringify(draft[key])} 必须是有限数值（可以带负号表示方向）。`,
+          message: t('workbench.auto.5dac8ec437', { p0: key, p1: JSON.stringify(draft[key]) }),
         })
         continue
       }
@@ -1089,8 +1101,8 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({
         field: 'load.ux',
         message:
-          '六个位移分量全为空或全零：这条荷载不产生任何作用。' +
-          '请至少填一个非零分量（平动 m、转动 rad），或不要保存。',
+          t('workbench.auto.ce9a85a21f') +
+          t('workbench.auto.d56963d0b1'),
       })
     }
     return errors
@@ -1101,13 +1113,13 @@ export function loadDraftErrors(draft, document, options = {}) {
     errors.push({
       field: draft.type === 'nodal' ? 'load.components' : 'load.q',
       message:
-        `数值必须是有限数（单位 ${unitOf(draft.type)}，可以带负号表示方向）：` +
-        `当前输入 ${JSON.stringify(draft.value)} 无法解析。`,
+        t('workbench.auto.bc060a7dbc', { p0: unitOf(draft.type) }) +
+        t('workbench.auto.c2aa3caa87', { p0: JSON.stringify(draft.value) }),
     })
   } else if (draft.type === 'nodal' && si === 0) {
     errors.push({
       field: 'load.components',
-      message: '节点荷载的分量不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
+      message: t('workbench.auto.cb9d50f736'),
     })
   }
 
@@ -1118,7 +1130,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     if (draft.coordinate === 'local' && draft.axis === 'u') {
       errors.push({
         field: 'load.direction',
-        message: '框架荷载暂不提供局部 u（轴向均布）：当前内核只声明了横向 qv/qw（局部 v / w）。请改用局部 v / 局部 w。',
+        message: t('workbench.auto.f7aabdb5c1'),
       })
     }
     // j 端集度：留空 = 均布（= q1）；给了必须是有限数，且两端不能同时为 0
@@ -1140,7 +1152,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     // 目标结点校验已在类型分支之前完成（见上）。
   } else {
     if (directionOf(draft.coordinate, draft.axis) === undefined) {
-      errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
+      errors.push({ field: 'load.direction', message: t('workbench.auto.161e749c50') })
     }
   }
   if (draft.type === 'surface') {
@@ -2346,6 +2358,50 @@ export const DIALOG_FORM_STYLES = `
 .load-picker-kind { color: var(--bio-text); font: var(--bio-font-sm) system-ui, sans-serif; font-weight: 600; }
 .load-picker-target { color: var(--bio-muted); font: var(--bio-font-xs) system-ui, sans-serif; }
 .load-picker-empty { margin: 0; color: var(--bio-muted); font: var(--bio-font-sm) system-ui, sans-serif; }
+
+/* Link 属性：3 个转动惯量 / 4 个 P-Delta 分量并排，不把标签挤成竖排。 */
+.lp-rotInertia-row,
+.lp-pDelta-row {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.lp-rotInertia-row > *,
+.lp-pDelta-row > * { flex: 1 1 0; min-width: 0; }
+
+.lp-fields-error { white-space: pre-line; }
+.lp-directions-title {
+  margin-top: var(--bio-space-2);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+}
+.lp-direction-card,
+.lp-advanced {
+  margin-top: var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+}
+.lp-direction-summary,
+.lp-advanced-summary {
+  padding: 6px 8px;
+  color: var(--bio-text);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.lp-direction-summary:hover,
+.lp-advanced-summary:hover { background: var(--bio-row); }
+.lp-direction-body,
+.lp-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  padding: 0 var(--bio-space-2) var(--bio-space-2);
+}
 `
 
 const dialogStyledDocuments = new WeakSet()
@@ -3159,7 +3215,7 @@ export function createDialogKit(api, doc) {
  */
 export function openLoadEditorDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
-    throw new Error('openLoadEditorDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
+    throw new Error(t('workbench.auto.7d87661ad2'))
   }
   const source = resolveSource(api, options)
   const store = options.store
@@ -3169,8 +3225,8 @@ export function openLoadEditorDialog(api, options = {}) {
     typeof source.saveLoad !== 'function'
   ) {
     api.notify?.(
-      '荷载编辑：结构工作台数据源没有荷载接口（缺 saveLoad）。' +
-        '请确认宿主已升级 /api/struct/loads，并给 api.structWorkbench 接上荷载命令客户端。',
+      t('workbench.auto.e7f32cdae9') +
+        t('workbench.auto.9f8205eb26'),
       'error',
     )
     return undefined
@@ -3180,7 +3236,7 @@ export function openLoadEditorDialog(api, options = {}) {
   try {
     document_ = source.document()
   } catch (error) {
-    api.notify?.(`荷载编辑窗口打不开：${messageOf(error)}`, 'error')
+    api.notify?.(t('workbench.auto.d14fc9bfd5', { p0: messageOf(error) }), 'error')
     return undefined
   }
 
@@ -3312,7 +3368,7 @@ export function openLoadEditorDialog(api, options = {}) {
     onClick: openNewPattern,
   })
   const styleField = kit.field({
-    label: '荷载样式',
+    label: t('workbench.auto.be77739ce3'),
     row: true,
     control: styleSelect,
     className: 'load-style-field',
@@ -3381,7 +3437,7 @@ export function openLoadEditorDialog(api, options = {}) {
     }
   }
   const typeField = kit.field({
-    label: '类型',
+    label: t('workbench.auto.064c623d55'),
     row: true,
     control: { element: typeRow },
     className: 'load-type-field',
@@ -3423,7 +3479,7 @@ export function openLoadEditorDialog(api, options = {}) {
     coordinateSelect.element,
   )
   const directionRow = kit.field({
-    label: '分量 / 坐标',
+    label: t('workbench.auto.07005677a2'),
     row: true,
     control: { element: directionControls },
     className: 'load-direction-row',
@@ -3440,29 +3496,29 @@ export function openLoadEditorDialog(api, options = {}) {
   const nodalControls = el(doc, 'div', 'bio-form-control')
   nodalControls.append(componentSelect.element)
   const nodalRow = kit.field({
-    label: '分量',
+    label: t('workbench.auto.97b19b581b'),
     row: true,
     control: { element: nodalControls },
     className: 'load-nodal-row',
   })
   const nodalNote = kit.note(
     'load-nodal-note',
-    '节点荷载直接作用在节点上，没有位置 / 端部选择。分量按该节点的局部坐标系解释' +
-      '（若定义了局部坐标系，否则全局）；重力方向恒全局。孤立节点不进分析 IR，不能施加节点荷载。',
+    t('workbench.auto.ca26a8116a') +
+      t('workbench.auto.58aff0c820'),
   )
 
   /* ── 实体面压力：面编号 ───────────────────────────────────── */
   const faceInput = kit.number({ className: 'load-face', value: draft.face })
   const faceRow = kit.field({
-    label: '面编号',
+    label: t('workbench.auto.6cf272108d'),
     control: faceInput,
     unit: '1–6 / 1–4',
     className: 'load-face-row',
   })
   const faceNote = kit.note(
     'load-face-note',
-    '正 q 沿该面**外法向**（拉为正）。面编号从 1 开始：hex8 1–6（ζ−/+、η−/+、ξ−/+）、' +
-      'tet4 1–4（对顶点 1–4）；顺序见 ADR-0040。',
+    t('workbench.auto.e07298b0c1') +
+      t('workbench.auto.da14873b31'),
   )
 
   /* ── 数值 / 温度 / 应变 / 强制位移 ────────────────────────── */
@@ -3477,12 +3533,12 @@ export function openLoadEditorDialog(api, options = {}) {
     draft.type === 'nodal'
       ? t('workbench.loads.sign-hint-nodal')
       : draft.type === 'face-pressure'
-        ? '正 q 沿该面外法向（拉为正）'
+        ? t('workbench.auto.40d8bc5e66')
         : t('workbench.loads.sign-hint-axis'),
   )
   valueControls.append(signHint)
   const valueRow = kit.field({
-    label: '数值',
+    label: t('workbench.auto.80ad2848c2'),
     control: { element: valueControls },
     className: 'load-value-row',
   })
@@ -3531,7 +3587,7 @@ export function openLoadEditorDialog(api, options = {}) {
     lineShapeRow.append(shapeButton.element)
   }
   const lineShapeField = kit.field({
-    label: '分布形式',
+    label: t('workbench.auto.7ede5e90be'),
     row: true,
     control: { element: lineShapeRow },
     className: 'load-line-shape-field',
@@ -3911,7 +3967,7 @@ export function openLoadEditorDialog(api, options = {}) {
         : draft.type === 'nodal'
           ? t('workbench.loads.sign-hint-nodal')
           : draft.type === 'face-pressure'
-            ? '正 q 沿该面外法向（拉为正）'
+            ? t('workbench.auto.40d8bc5e66')
             : t('workbench.loads.sign-hint-axis')
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
@@ -4048,14 +4104,14 @@ export function openLoadEditorDialog(api, options = {}) {
       if (draft.type === 'nodal' || draft.type === 'displacement') {
         selectionSummary.textContent =
           Number.isInteger(draft.jointId) && draft.jointId > 0
-            ? `编辑既有荷载：目标节点 #${String(draft.jointId)}`
-            : '编辑既有荷载：目标节点已丢失（请删除后重新施加）'
+            ? t('workbench.auto.2c92458f87', { p0: String(draft.jointId) })
+            : t('workbench.auto.ea5b6040b5')
       } else {
         const member = membersById(document_).get(draft.memberId)
         selectionSummary.textContent =
           member === undefined
-            ? `编辑既有荷载：目标构件 #${String(draft.memberId)}（已不在文档中）`
-            : `编辑既有荷载：${describeTarget(document_, member)}`
+            ? t('workbench.auto.ed450f909e', { p0: String(draft.memberId) })
+            : t('workbench.auto.675c542e4e', { p0: describeTarget(document_, member) })
       }
       selectionDetail.textContent = ''
       selectionDetail.dataset.tone = ''
@@ -4078,7 +4134,7 @@ export function openLoadEditorDialog(api, options = {}) {
     }
     const appliedText =
       draft.type === SPAN_POINT_TYPE
-        ? `→ 本次将打断 ${String(resolved.compatible)} 根框架并施加跨内集中力`
+        ? t('workbench.auto.927ab8a317', { p0: String(resolved.compatible) })
         : t('workbench.loads.selection.applied', {
             count: String(resolved.compatible),
             type: loadTypeLabel(draft.type),
@@ -4165,7 +4221,7 @@ export function openLoadEditorDialog(api, options = {}) {
         lines.push(
           t('workbench.loads.span.preview-blocked', {
             member: String(memberId),
-            reason: '变截面（taper）构件不能打断；请先改为常截面。',
+            reason: t('workbench.auto.3c6fec6c49'),
           }),
         )
         continue
@@ -4174,7 +4230,7 @@ export function openLoadEditorDialog(api, options = {}) {
         lines.push(
           t('workbench.loads.span.preview-blocked', {
             member: String(memberId),
-            reason: `已按 segments=${String(member.segments)} 细分；请先把 segments 改回 1。`,
+            reason: t('workbench.auto.ed356c9237', { p0: String(member.segments) }),
           }),
         )
         continue
@@ -4239,20 +4295,20 @@ export function openLoadEditorDialog(api, options = {}) {
       if (value === undefined || value === 0) continue
       parts.push(`${key}=${text} ${spanComponentUnit(key) === 'kN·m' ? 'kN·m' : 'kN'}`)
     }
-    return parts.length === 0 ? '（未填分量）' : parts.join(', ')
+    return parts.length === 0 ? t('workbench.auto.178f084560') : parts.join(', ')
   }
 
   function renderPatterns() {
     const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
     const options = patterns.map((pattern) => ({
       value: String(pattern.id),
-      label: `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
+      label: `${String(pattern.name ?? t('workbench.auto.da3d29ba55'))} #${String(pattern.id)}`,
     }))
     options.push({ value: '__new__', label: t('workbench.loads.new-pattern') })
     styleSelect.setOptions(options, String(draft.patternId ?? ''))
     styleSelect.setDisabled(editing !== null)
     styleSelect.native.title =
-      editing === null ? '' : '编辑既有荷载时不能换样式：换样式等于删掉再建一条，会改变撤销粒度。'
+      editing === null ? '' : t('workbench.auto.2ce232cca4')
   }
 
   function currentErrors() {
@@ -4493,8 +4549,8 @@ export function openLoadEditorDialog(api, options = {}) {
     dtGradientInput.setDisabled(solidTemperature)
     temperatureNote.hidden = !temperature
     temperatureNote.textContent = solidTemperature
-      ? '体块（solid）只支持**均匀升温** Δt：自由应变 ε0 = α·Δt·[1,1,1,0,0,0]，' +
-        '没有沿截面高度的温度梯度（内核明确拒绝）。α 缺省取材料 alphaT。'
+      ? t('workbench.auto.8bdacd65fa') +
+        t('workbench.auto.0d583d0e6f')
       : surfaceTemperature
         ? t('workbench.loads.temperature-note-surface')
         : t('workbench.loads.temperature-note')
@@ -4516,7 +4572,7 @@ export function openLoadEditorDialog(api, options = {}) {
         : draft.type === 'nodal'
           ? t('workbench.loads.sign-hint-nodal')
           : draft.type === 'face-pressure'
-            ? '正 q 沿该面外法向（拉为正）'
+            ? t('workbench.auto.40d8bc5e66')
             : t('workbench.loads.sign-hint-axis')
     if (surface) {
       const notes = []
@@ -4545,7 +4601,7 @@ export function openLoadEditorDialog(api, options = {}) {
     renderSelectionSummary()
     renderLinePreview()
     renderSpanPreview()
-    handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
+    handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode(t('workbench.auto.1d8e559875')))
   }
 
   /**
@@ -4648,7 +4704,7 @@ export function openLoadEditorDialog(api, options = {}) {
             ok: false,
             error: {
               code: 'bridge-missing',
-              message: '当前宿主桥接层没有 applySpanPointLoad：请升级 struct-workbench-bridge.js。',
+              message: t('workbench.auto.1f28b42eb8'),
               field: 'span-point',
             },
           }
@@ -4681,7 +4737,7 @@ export function openLoadEditorDialog(api, options = {}) {
           ok: false,
           error: {
             code: 'bridge-missing',
-            message: '当前宿主桥接层没有 applyLoad：请升级 struct-workbench-bridge.js。',
+            message: t('workbench.auto.e6cc147b99'),
             field: 'targets',
           },
         }
@@ -4703,14 +4759,14 @@ export function openLoadEditorDialog(api, options = {}) {
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       footerError.textContent =
-        result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+        result?.error?.message ?? t('workbench.auto.2884b41fca')
       footerError.hidden = false
       refresh()
       return false
     }
     const hint =
       editing !== null
-        ? '荷载已更新（按 Ctrl+Z 可撤销）'
+        ? t('workbench.auto.ddd61f0f47')
         : draft.type === SPAN_POINT_TYPE
           ? spanResultText(result)
           : applyResultText(result)
@@ -4737,13 +4793,13 @@ export function openLoadEditorDialog(api, options = {}) {
  */
 export function openLoadPickerDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
-    throw new Error('openLoadPickerDialog 需要对话框能力（api.openDialogShell / api.openDialog）。')
+    throw new Error(t('workbench.auto.3c438205bd'))
   }
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.document !== 'function') {
     api?.notify?.(
-      '编辑荷载：结构工作台数据源没有文档接口（缺 document）。' +
-        '请确认宿主已升级 /api/struct/loads。',
+      t('workbench.auto.0afa7142d0') +
+        t('workbench.auto.e74e3c7e6b'),
       'error',
     )
     return undefined
@@ -4752,7 +4808,7 @@ export function openLoadPickerDialog(api, options = {}) {
   try {
     document_ = source.document()
   } catch (error) {
-    api?.notify?.(`编辑荷载窗口打不开：${messageOf(error)}`, 'error')
+    api?.notify?.(t('workbench.auto.813e159085', { p0: messageOf(error) }), 'error')
     return undefined
   }
 
@@ -4867,7 +4923,7 @@ export function openLoadPickerDialog(api, options = {}) {
  */
 export function openPatternDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
-    throw new Error('openPatternDialog 需要对话框能力（api.openDialogShell / api.openDialog）。')
+    throw new Error(t('workbench.auto.dee10ddc29'))
   }
   const source = resolveSource(api, options)
   const store = options.store
@@ -4877,7 +4933,7 @@ export function openPatternDialog(api, options = {}) {
     typeof source.savePattern !== 'function'
   ) {
     api.notify?.(
-      '荷载样式：数据源没有样式编辑接口（缺 savePattern），请确认宿主已升级 /api/struct/patterns。',
+      t('workbench.auto.83f1cc84b6'),
       'error',
     )
     return undefined
@@ -4890,7 +4946,7 @@ export function openPatternDialog(api, options = {}) {
   let patterns = []
   let editingId = typeof existing?.id === 'number' ? existing.id : null
   let draft = blankPatternDraft(existing ?? copy)
-  if (copy !== undefined && copy !== null) draft = { ...draft, name: `${String(draft.name)}（副本）` }
+  if (copy !== undefined && copy !== null) draft = { ...draft, name: t('workbench.auto.e8b4e25332', { p0: String(draft.name) }) }
   let dirty = false
   let saving = false
   let closed = false
@@ -4912,13 +4968,13 @@ export function openPatternDialog(api, options = {}) {
 
   const handle = openWorkbenchDialog(api, {
     id: LOAD_DIALOG_IDS.pattern,
-    title: '定义荷载样式',
+    title: t('workbench.auto.adb64475d8'),
     size: 'wide',
     height: 640,
     onBeforeClose: () => {
       if (!dirty || closed) return true
       if (confirm === undefined) return true
-      return confirm('荷载样式有未保存的修改，确定关闭？')
+      return confirm(t('workbench.auto.bedd13b079'))
     },
     onClose: () => {
       stopLockWatch()
@@ -4952,9 +5008,9 @@ export function openPatternDialog(api, options = {}) {
   errorLine.style.color = '#ff9d9d'
 
   root.append(
-    fieldRow(doc, '名称', nameInput),
-    fieldRow(doc, '种类', kindSelect),
-    fieldRow(doc, '自重系数', multiplierInput, '1 = 按材料密度施加自重，0 / 留空 = 不施加'),
+    fieldRow(doc, t('workbench.auto.39eabc09a8'), nameInput),
+    fieldRow(doc, t('workbench.auto.c30e3dcff0'), kindSelect),
+    fieldRow(doc, t('workbench.auto.d11722fe29'), multiplierInput, t('workbench.auto.618a03393d')),
     note,
     errorLine,
   )
@@ -5018,7 +5074,13 @@ export function openPatternDialog(api, options = {}) {
   function blankPatternDraft(sourcePattern = undefined) {
     const base = draftOf(sourcePattern)
     return {
-      name: base.name,
+      name:
+        sourcePattern === undefined
+          ? uniqueDefinitionName(
+              t('workbench.default-name.pattern'),
+              patterns.map((pattern) => pattern?.name),
+            )
+          : base.name,
       kind: base.kind,
       ...(base.selfWeightMultiplier === undefined
         ? {}
@@ -5048,11 +5110,11 @@ export function openPatternDialog(api, options = {}) {
       kit.element(
         'div',
         'bio-dialog-list-title load-pattern-list-title',
-        `荷载样式（${patterns.length}）`,
+        t('workbench.auto.e3ddb4e105', { p0: patterns.length }),
       ),
     )
     const newButton = kit.button({
-      label: '+ 新建',
+      label: t('workbench.auto.1c512ee64a'),
       className: 'load-pattern-new',
       size: 'sm',
       variant: 'secondary',
@@ -5063,11 +5125,11 @@ export function openPatternDialog(api, options = {}) {
     header.append(newButton.element)
     listHost.append(header)
     if (patterns.length === 0) {
-      listHost.append(kit.note('load-pattern-list-empty', '还没有荷载样式。', 'muted'))
+      listHost.append(kit.note('load-pattern-list-empty', t('workbench.auto.f31708a765'), 'muted'))
       return
     }
     for (const pattern of patterns) {
-      const label = `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`
+      const label = `${String(pattern.name ?? t('workbench.auto.da3d29ba55'))} #${String(pattern.id)}`
       const row = kit.button({
         label,
         className: `load-pattern-list-item bio-dialog-list-item${pattern.id === editingId ? ' is-active' : ''}`,
@@ -5082,7 +5144,7 @@ export function openPatternDialog(api, options = {}) {
       const meta = kit.element(
         'span',
         'bio-dialog-list-item-type load-pattern-list-meta',
-        `${LOAD_CASE_KIND_OPTIONS.find((option) => option.value === pattern.kind)?.label ?? String(pattern.kind ?? '?')} · ${String(Array.isArray(pattern.loads) ? pattern.loads.length : 0)} 条`,
+        t('workbench.auto.b53139e217', { p0: LOAD_CASE_KIND_OPTIONS.find((option) => option.value === pattern.kind)?.label ?? String(pattern.kind ?? '?'), p1: String(Array.isArray(pattern.loads) ? pattern.loads.length : 0) }),
       )
       row.element.append(meta)
       listHost.append(row.element)
@@ -5093,7 +5155,7 @@ export function openPatternDialog(api, options = {}) {
     if (
       dirty &&
       confirm !== undefined &&
-      (await confirm('当前样式的修改还没保存，新建会丢失。继续？')) !== true
+      (await confirm(t('workbench.auto.f5a9efbce5'))) !== true
     ) {
       return
     }
@@ -5110,7 +5172,7 @@ export function openPatternDialog(api, options = {}) {
     if (
       dirty &&
       confirm !== undefined &&
-      !(await confirm('当前样式的修改还没保存，切换会丢失。继续？'))
+      !(await confirm(t('workbench.auto.ab5b3a8a13')))
     ) {
       return
     }
@@ -5140,13 +5202,13 @@ export function openPatternDialog(api, options = {}) {
     const errors = []
     const def = definition()
     if (def.name === '') {
-      errors.push({ field: 'name', message: '样式名称不能为空。' })
+      errors.push({ field: 'name', message: t('workbench.auto.826f17d59e') })
     } else if (
       patterns.some(
         (pattern) => pattern.id !== editingId && String(pattern.name ?? '').trim() === def.name,
       )
     ) {
-      errors.push({ field: 'name', message: `样式名称「${def.name}」已存在，请换一个名字。` })
+      errors.push({ field: 'name', message: t('workbench.auto.613ef7e69a', { p0: def.name }) })
     }
     if (
       def.selfWeightMultiplier !== undefined &&
@@ -5154,7 +5216,7 @@ export function openPatternDialog(api, options = {}) {
     ) {
       errors.push({
         field: 'multiplier',
-        message: '自重系数必须是有限且 ≥ 0 的数值；不施加自重请留空。',
+        message: t('workbench.auto.d82ecdb448'),
       })
     }
     return errors
@@ -5227,7 +5289,7 @@ export function openPatternDialog(api, options = {}) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      footerError.textContent = result?.error?.message ?? t('workbench.auto.2884b41fca')
       refresh()
       return false
     }
@@ -5235,7 +5297,7 @@ export function openPatternDialog(api, options = {}) {
     dirty = false
     const savedId = typeof result.patternId === 'number' ? result.patternId : editingId
     options.onSaved?.(savedId)
-    api.setStatus?.(`已保存荷载样式「${def.name}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.0f0946d9b5', { p0: def.name }))
     if (closeAfter) {
       handle.close()
       return true
@@ -5264,11 +5326,11 @@ export function openPatternDialog(api, options = {}) {
     const def = definition()
     if (
       confirm !== undefined &&
-      (await confirm(`确定删除荷载样式「${def.name}」？`, {
-        title: '删除荷载样式',
+      (await confirm(t('workbench.auto.a566105141', { p0: def.name }), {
+        title: t('workbench.auto.55cafc8aa2'),
         tone: 'danger',
-        confirmLabel: '删除',
-        detail: '可以用撤销恢复；被工况引用时服务端会拒绝并说明引用位置。',
+        confirmLabel: t('workbench.auto.8b640daf84'),
+        detail: t('workbench.auto.7a758a8667'),
       })) !== true
     ) {
       return
@@ -5284,13 +5346,13 @@ export function openPatternDialog(api, options = {}) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      footerError.textContent = result?.error?.message ?? t('workbench.auto.14a763979b')
       refresh()
       return
     }
     await reloadDocument()
     options.onSaved?.(undefined)
-    api.setStatus?.(`已删除荷载样式「${def.name}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.8fc55d4c15', { p0: def.name }))
     const first = patterns[0]
     if (first === undefined) startNew()
     else {
@@ -5326,7 +5388,7 @@ export function openPatternDialog(api, options = {}) {
       if (dirty) {
         // 草稿保留；但当前编辑项被外部删掉时，标题/来源要如实提示。
         if (editingId !== null && !patterns.some((pattern) => pattern.id === editingId)) {
-          footerError.textContent = '当前编辑的样式已被删除；可继续保存为新建，或点「+ 新建」。'
+          footerError.textContent = t('workbench.auto.9d07c8b640')
         }
         return
       }
@@ -5375,7 +5437,7 @@ export function openPatternDialog(api, options = {}) {
     if (copy !== undefined && copy !== null) {
       editingId = null
       draft = blankPatternDraft(copy)
-      draft.name = `${String(draft.name)}（副本）`
+      draft.name = t('workbench.auto.e8b4e25332', { p0: String(draft.name) })
     }
     loadDraftIntoForm()
     renderList()
@@ -5410,7 +5472,7 @@ function openReferenceDialog(api, options) {
     'display:flex;flex-direction:column;gap:4px;padding:10px 12px;overflow:auto;max-height:100%'
 
   const nameInput = textInput(doc, 'load-ref-name', existing?.name ?? '')
-  root.append(fieldRow(doc, '名称', nameInput))
+  root.append(fieldRow(doc, t('workbench.auto.39eabc09a8'), nameInput))
   let kindSelect = null
   if (options.kindOptions !== undefined) {
     kindSelect = select(
@@ -5419,7 +5481,7 @@ function openReferenceDialog(api, options) {
       options.kindOptions,
       existing?.kind ?? options.kindOptions[0]?.value ?? '',
     )
-    root.append(fieldRow(doc, '种类', kindSelect))
+    root.append(fieldRow(doc, t('workbench.auto.c30e3dcff0'), kindSelect))
   }
 
   const items = options.items
@@ -5446,7 +5508,7 @@ function openReferenceDialog(api, options) {
     factorInputs.clear()
     if (items.length === 0) {
       list.append(
-        noteLine(doc, 'load-ref-empty', options.emptyHint ?? '没有可引用的对象。'),
+        noteLine(doc, 'load-ref-empty', options.emptyHint ?? t('workbench.auto.fe085c4591')),
       )
       return
     }
@@ -5489,7 +5551,7 @@ function openReferenceDialog(api, options) {
 
   const footerError = el(doc, 'span', 'load-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const deleteButton = el(doc, 'button', 'load-ref-delete', '删除')
+  const deleteButton = el(doc, 'button', 'load-ref-delete', t('workbench.auto.8b640daf84'))
   deleteButton.type = 'button'
   deleteButton.style.color = '#ff9d9d'
   const cancelButton = el(doc, 'button', 'load-ref-cancel', t('dialog.cancel'))
@@ -5512,10 +5574,10 @@ function openReferenceDialog(api, options) {
   function validate() {
     const errors = []
     if (nameInput.value.trim() === '') {
-      errors.push({ message: '名称不能为空。' })
+      errors.push({ message: t('workbench.auto.d4c06657e9') })
     }
     if (references().length === 0) {
-      errors.push({ message: `至少选择一个${options.refLabel}。` })
+      errors.push({ message: t('workbench.auto.16e44eae0b', { p0: options.refLabel }) })
     }
     return errors
   }
@@ -5558,7 +5620,7 @@ function openReferenceDialog(api, options) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      footerError.textContent = result?.error?.message ?? t('workbench.auto.2884b41fca')
       refresh()
       return
     }
@@ -5570,7 +5632,7 @@ function openReferenceDialog(api, options) {
       }
     }
     options.onSaved?.(result[options.idField])
-    api.setStatus?.(`已保存${options.noun}「${nameInput.value.trim()}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.9545d1812b', { p0: options.noun, p1: nameInput.value.trim() }))
     handle.close()
   }
 
@@ -5578,11 +5640,11 @@ function openReferenceDialog(api, options) {
     if (editingId === null || saving) return
     if (
       confirm !== undefined &&
-      (await confirm(`确定删除${options.noun}「${nameInput.value.trim()}」？`, {
-        title: `删除${options.noun}`,
+      (await confirm(t('workbench.auto.40cd6166b6', { p0: options.noun, p1: nameInput.value.trim() }), {
+        title: t('workbench.auto.e483908db6', { p0: options.noun }),
         tone: 'danger',
-        confirmLabel: '删除',
-        detail: '可以用撤销恢复；被引用时服务端会拒绝并说明引用位置。',
+        confirmLabel: t('workbench.auto.8b640daf84'),
+        detail: t('workbench.auto.ce5b82e67d'),
       })) !== true
     ) {
       return
@@ -5601,7 +5663,7 @@ function openReferenceDialog(api, options) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      footerError.textContent = result?.error?.message ?? t('workbench.auto.14a763979b')
       refresh()
       return
     }
@@ -5613,7 +5675,7 @@ function openReferenceDialog(api, options) {
       }
     }
     options.onSaved?.(editingId)
-    api.setStatus?.(`已删除${options.noun}「${nameInput.value.trim()}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.auto.1cc68dd570', { p0: options.noun, p1: nameInput.value.trim() }))
     handle.close()
   }
 
@@ -5633,7 +5695,7 @@ export function openCaseDialog(api, options = {}) {
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.saveCase !== 'function') {
     api.notify?.(
-      '荷载工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。',
+      t('workbench.auto.8a54bb4b2a'),
       'error',
     )
     return undefined
@@ -5642,28 +5704,28 @@ export function openCaseDialog(api, options = {}) {
   try {
     document_ = source.document()
   } catch (error) {
-    api.notify?.(`荷载工况窗口打不开：${messageOf(error)}`, 'error')
+    api.notify?.(t('workbench.auto.357d454866', { p0: messageOf(error) }), 'error')
     return undefined
   }
   const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
   return openReferenceDialog(api, {
     source,
     dialogId: LOAD_DIALOG_IDS.case,
-    createTitle: '新建荷载工况',
-    editTitle: '编辑荷载工况',
+    createTitle: t('workbench.auto.ed95abe63e'),
+    editTitle: t('workbench.auto.c7a9ffc8ca'),
     existing: options.loadCase,
     items: patterns.map((pattern) => ({
       id: pattern.id,
-      label: `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
+      label: `${String(pattern.name ?? t('workbench.auto.da3d29ba55'))} #${String(pattern.id)}`,
     })),
-    listTitle: '引用的荷载样式（系数缺省 1）',
-    refLabel: '荷载样式',
+    listTitle: t('workbench.auto.915f95fd1c'),
+    refLabel: t('workbench.auto.be77739ce3'),
     refKey: 'patterns',
     idKey: 'patternId',
     idField: 'caseId',
     bodyKey: 'loadCase',
     saveMethod: 'saveCase',
-    noun: '荷载工况',
+    noun: t('workbench.auto.790315bd36'),
     emptyHint: t('workbench.loads.no-patterns'),
     confirm: options.confirm,
     onSaved: options.onSaved,
@@ -5675,7 +5737,7 @@ export function openCombinationDialog(api, options = {}) {
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.saveCombination !== 'function') {
     api.notify?.(
-      '荷载组合：数据源没有组合编辑接口（缺 saveCombination），请确认宿主已升级 /api/struct/load-combinations。',
+      t('workbench.auto.b5e9abf05e'),
       'error',
     )
     return undefined
@@ -5684,30 +5746,30 @@ export function openCombinationDialog(api, options = {}) {
   try {
     document_ = source.document()
   } catch (error) {
-    api.notify?.(`荷载组合窗口打不开：${messageOf(error)}`, 'error')
+    api.notify?.(t('workbench.auto.5c880f9310', { p0: messageOf(error) }), 'error')
     return undefined
   }
   const cases = Array.isArray(document_.loadCases) ? document_.loadCases : []
   return openReferenceDialog(api, {
     source,
     dialogId: LOAD_DIALOG_IDS.combination,
-    createTitle: '新建荷载组合',
-    editTitle: '编辑荷载组合',
+    createTitle: t('workbench.auto.11fc3cdcc2'),
+    editTitle: t('workbench.auto.ce686d26f8'),
     existing: options.combination,
     items: cases.map((loadCase) => ({
       id: loadCase.id,
-      label: `${String(loadCase.name ?? '未命名工况')} #${String(loadCase.id)}`,
+      label: `${String(loadCase.name ?? t('workbench.auto.acf551dcc4'))} #${String(loadCase.id)}`,
     })),
     kindOptions: LOAD_COMBINATION_KIND_OPTIONS,
-    listTitle: '引用的荷载工况（分项系数必填）',
-    refLabel: '荷载工况',
+    listTitle: t('workbench.auto.c581574512'),
+    refLabel: t('workbench.auto.790315bd36'),
     refKey: 'factors',
     idKey: 'caseId',
     idField: 'combinationId',
     bodyKey: 'combination',
     saveMethod: 'saveCombination',
-    noun: '荷载组合',
-    emptyHint: '文档里还没有荷载工况：先新建工况。',
+    noun: t('workbench.auto.87fa650266'),
+    emptyHint: t('workbench.auto.68fd9bda7c'),
     confirm: options.confirm,
     onSaved: options.onSaved,
   })

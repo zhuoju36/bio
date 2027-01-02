@@ -1,6 +1,6 @@
 # ADR-0100：Link 属性库、构件字段、局部轴语义与 S2K Link 契约
 
-- **状态**：已接受（实施中）
+- **状态**：已接受（实施中；2027-01-02 修订：成员级 `stiffness` 兼容输入已移除，见 ADR-0099 D4 修订）
 - **日期**：2026-12-31
 - **影响**：
   - `bio-struct-analysis`：新增 `LINK_PROPERTY_TYPES` / `LinkPropertyDef` / `LinkDirectionalProps` / `LinkFrequencyDependentProps`；`ProjectDocumentV8.linkProperties?`；`DocumentMemberV8(kind:'link')` 新增 `linkPropertyId`、`linkAxes`、`linkGround` 并启用 `beta`；校验器、派生与截面无关的 Link 属性解释；
@@ -37,8 +37,8 @@ SAP2000 的 Link 属性模型以 **LinkType + 每个局部自由度的方向属�
 - v10 顶层新增**可选**字段 `linkProperties?: readonly LinkPropertyDef[]`；没有 Link 属性的文档仍可打开。
 - 每个 `LinkPropertyDef` 的 `id` 与 `name` 在 `linkProperties` 内唯一；`id` 是字符串（如 `linkprop-12`），与截面 / 材料的字符串 id 同类，**不占用数字水位线 `nextId`**。
 - 构件通过 `linkPropertyId` 引用属性；引用必须存在，悬空为硬校验错误。
-- v9→v10 迁移会为使用旧 `stiffness` 的构件生成 `linkProperties` 条目（见 ADR-0099 D2）；迁移不要求用户手工补属性库。
-- 规范写盘使用 `linkPropertyId` + `linkProperties`；构件级 `stiffness` 仅作为线性简写兼容输入（ADR-0099 D4）。
+- v9→v10 迁移会为使用旧 `stiffness` 的构件生成 `linkProperties` 条目（见 ADR-0099 D2）；迁移不要求用户手工补属性库。迁移入口加载早期 v10 写出的内联 `stiffness` 时也做同样转换，但这只是历史数据迁移。
+- 当前 v10 每个 Link 都必须有非空且存在于 `linkProperties` 的 `linkPropertyId`；构件级 `stiffness` 已不再接受（缺失报 `member-link-property-required`，出现 `stiffness` 报 `member-link-stiffness-not-applicable`）。不再有“构件级 `stiffness` 作为线性简写兼容输入”的规则（见 ADR-0099 D4 修订）。
 
 ### D2 类型枚举：12 种 `LinkPropertyType`
 
@@ -133,14 +133,14 @@ export const LINK_PROPERTY_TYPES = [
 `DocumentMemberV8`（`kind: 'link'`）新增 / 变更：
 
 ```ts
-readonly linkPropertyId?: string   // 规范方式：引用 linkProperties
-readonly stiffness?: SixDof        // 线性简写（无 linkPropertyId 时允许；迁移后不再写）
+readonly linkPropertyId?: string   // v10 当前必须给出非空且存在于 linkProperties 的 id（校验器强制）
 readonly beta?: number             // Link Angle（局部 1 轴旋转角，弧度；v10 对 link 生效）
 readonly linkAxes?: { x: Point3; y: Point3 }  // 零长 / 显式局部轴
 readonly linkGround?: boolean      // 1-joint 落地 Link
 ```
 
-- `linkPropertyId` / `stiffness` 二选一；两者并存按 `linkPropertyId` 生效并给 warning（ADR-0099 D4）。
+- 每个 Link 都必须引用一条存在于 `linkProperties` 的属性；构件级 `stiffness` 不是 v10 字段。缺少 `linkPropertyId` 报 `member-link-property-required`，出现 `stiffness` 报 `member-link-stiffness-not-applicable`，`linkPropertyId` 悬空仍是硬校验错误（不能回退到六刚度）。
+- 历史数据（v9 与早期 v10 内联六刚度）只在迁移入口转换为 `linear` 属性定义（见 ADR-0099 D4 修订）；v6 只读投影为了输出旧格式仍可能写 `stiffness`，那只是历史视图，不是当前 v10 输入兼容。
 - `beta` 对 Link 生效（v9 的 Link 没有局部轴语义）；单位弧度，绕局部 1 轴，按右手法则。
 - `linkAxes.x` / `linkAxes.y` 必须非零且不平行；局部 3 轴由 `x × y` 得到，内核做正交化。
 - `linkGround` 只对 1 个 joint 的 Link 合法；`MEMBER_JOINT_COUNTS_V7.link` 允许 `[1, 2]`。
@@ -198,7 +198,7 @@ readonly linkGround?: boolean      // 1-joint 落地 Link
   - `LINK LOCAL AXES ASSIGNMENTS 2 - ADVANCED`（高级轴参考向量；列名以真实 SAP 导出为准）
 - 1 节点 Link：`LINK PROPERTY ASSIGNMENTS` 的 `LinkJoints=SingleJoint`（导入兼容 `OneJoint` / `SingleJoint`；导出先写 `SingleJoint`），连通表使用单 `Joint` 列；导入为 `joints.length === 1` + `linkGround: true`。
 
-逐列映射、`LinkType` 与 v10 类型的对应、未知字段 / 失败策略、round-trip 验收见 [ADR-0102](0102-s2k-link-roundtrip-and-acceptance.md)。本 ADR 只确定：**Link 表不得再被计入“跳过”，导入的属性写为 `linkProperties`、构件写 `linkPropertyId`；导出反向。**
+逐列映射、`LinkType` 与 v10 类型的对应、未知字段 / 失败策略、round-trip 验收见 [ADR-0102](0102-s2k-link-roundtrip-and-acceptance.md)。本 ADR 只确定：**Link 表不得再被计入“跳过”，导入的属性写为 `linkProperties`、构件写 `linkPropertyId`；导出反向。导出只为可导出的 `linkPropertyId` 写属性定义，不再合成 `linear` 属性，也不把缺失 / 不可导出的连接内联导出。**
 
 ### D10 未知类型与非法参数：fail-closed
 
@@ -252,6 +252,7 @@ readonly linkGround?: boolean      // 1-joint 落地 Link
 ## 实施现状（2026-12-31）
 
 - **已实现**：v10 `LinkPropertyDef` 12 种类型契约、方向属性、6×6 耦合、mass/rotInertia/weight、`linkPropertyId`/`linkAxes`/`linkGround`/`beta`、LinkProperty CRUD（store + HTTP `/api/struct/definitions/link-property` + 前端对话框 + AI 工具）、1-joint 落地 Link（派生为虚拟固定结点 + link）、零长双身份 joint Link、同坐标不合并、2D 含 Link 显式拒绝、S2K Link 01–10/频变/连通/赋值/典型 Link Angle 导入导出、UI 与 AI 工具。
+- 2027-01-02：移除当前 v10 的成员级 `stiffness` 兼容输入；`/api/struct/links` 与 `struct.add_link` / `struct.update_link` 只接受 `linkPropertyId`，校验器报 `member-link-property-required` / `member-link-stiffness-not-applicable`；S2K 导出不再为只有旧 `stiffness` 的连接合成 `linear` 属性（见 ADR-0099 D4 修订）。
 - **明确限制（不静默冒充）**：
   - `fixed` 方向当前由内核 MPC/solver 约束实现，仅在**线性静力/施工阶段等支持 MPC 的路径**可用；模态/瞬态/非线性/反应谱/P-Δ/弧长中带 fixed 的 Link 显式报错（不改为巨刚度）。
   - `pDelta` 四项已解析/存储并可 S2K 往返，但**内核几何刚度未实现**，非零时显式 `NOT_IMPLEMENTED`。

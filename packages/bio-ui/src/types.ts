@@ -237,8 +237,15 @@ export interface PanelDescriptor {
  *
  * 只影响导航排版（分组标题 + 顺序），不改变分区的注册/排序契约。
  * 没声明分组的分区归入 `plugins`——插件配置是绝大多数。
+ * `plugin-management` 单列插件市场、专业套件与插件启停管理，
+ * 和按插件 schema 派生的插件配置区分开。
  */
-export type SettingsSectionGroup = 'interface' | 'model' | 'plugins' | 'project'
+export type SettingsSectionGroup =
+  | 'interface'
+  | 'model'
+  | 'plugins'
+  | 'plugin-management'
+  | 'project'
 
 /**
  * 设置分区可用的界面套件。

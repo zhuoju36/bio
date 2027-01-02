@@ -15,16 +15,18 @@
 ## 2. 连接 Link（v10：属性库 / 局部轴 / 落地）
 
 - 两端是 **joint id**（`joints:[i,j]`，先用 `struct.list_joints` 查）；顺序有意义：内核 `Δ = u₂ − u₁`。
-- **刚度来源二选一**：`linkPropertyId` 引用 `linkProperties` 里的 Link 属性（v10 规范方式），
-  或 `stiffness` 6 个**全局坐标**对角刚度（N/m / N·m/rad，`0` = 该分量不连接，六个全 0 报
-  `link-stiffness-all-zero`）。两者至少给一个；并存时以 `linkPropertyId` 为准，`stiffness` 被忽略并给
-  warning `member-link-property-stiffness-ignored`（不升硬错误）。
+- **刚度来源只有属性库**：当前 v10 每个 Link 都必须有非空且存在于 `linkProperties` 的
+  `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）。缺失报
+  `member-link-property-required`；构件上出现成员级 `stiffness` 报
+  `member-link-stiffness-not-applicable`。两者都是领域拒绝，没有“六刚度简写”兼容输入。
+- 线性 / 非线性、局部轴、耦合、质量 / P-Delta 等参数都定义在 `linkProperties` 的方向属性里；
+  线性方向的 `effectiveStiffness` 为 `0` 表示该分量不连接（不是无穷大），参数约束见 §4.4。
 - **落地 Link**：`linkGround:true` 时 `joints` 只给 1 个 joint（该 joint 是 i 端、j 端接地）；
   1 个 joint 没有 `linkGround:true` 会被拒绝，2 个 joint 带 `linkGround:true` 也会被拒绝。
 - **局部轴**：`linkAxes` 给 `{x:[x,y,z], y:[x,y,z]}` 两个非零、不平行方向向量（零长 / 落地 Link 用）；
   `beta` 是绕局部 1 轴的转角（弧度，90° 写 1.5707963267948966）。
-- 线性简写 `stiffness` 不承受分布荷载、无质量、无阻尼；只压/只拉、摩擦、滞回、隔震、质量 /
-  P-Delta 等请用 `linkPropertyId` 引用 Link 属性库（见 §4.4）。
+- 线性 Link 用 `type:'linear'` 属性，六个方向由 `effectiveStiffness` 定义；只压/只拉、摩擦、
+  滞回、隔震、质量 / P-Delta 等用对应属性类型 / 字段（见 §4.4）。
 - 大刚度冒充刚接会恶化条件数：真正刚接请共用节点或刚性连接。
 - 两端落在同一个节点时是自连接（`link-self-connection`），刚度贡献为零。
 - 连接参与编组，但**不参与施工阶段**（阶段只激活构件）。
@@ -88,14 +90,13 @@
 
 | 工具 | 行为 |
 |---|---|
-| `struct.add_link` | `joints` + `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）或 `stiffness` 兼容简写；可选 `beta` / `linkAxes`；`linkGround:true` 时 `joints` 只给 1 个（j 端接地）。输出带 `joints` / `member`。 |
-| `struct.update_link` | 补丁式改 name / joints / stiffness / linkPropertyId / beta / linkAxes / linkGround；`clear:["name","stiffness","linkPropertyId","beta","linkAxes","linkGround"]` 清可选字段。 |
+| `struct.add_link` | `joints` + 必填 `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）；可选 `beta` / `linkAxes`；`linkGround:true` 时 `joints` 只给 1 个（j 端接地）。输出带 `joints` / `member`。不支持成员级 `stiffness`。 |
+| `struct.update_link` | 补丁式改 name / joints / linkPropertyId / beta / linkAxes / linkGround；`clear:["name","beta","linkAxes","linkGround"]` 清可选字段。`clear` 不含 `stiffness` / `linkPropertyId`（唯一属性引用不能清除；改引用请直接 patch 成另一条已有属性）。 |
 | `struct.delete_link` | 按 id 删除；不被其它实体引用，无级联。 |
 
-- 刚度 0 = 该分量不连接；六个全 0 拒绝（`link-stiffness-all-zero`），负值拒绝。
-- 同时给 `linkPropertyId` 与 `stiffness` 时以属性为准并给 warning；清掉唯一属性 / 刚度会被
-  `link-stiffness-required` 拒绝。改 `linkGround` / `joints` 时必须保证 1 joint ↔ linkGround=true、
-  2 joints ↔ 无 linkGround。
+- 缺少 `linkPropertyId` 会被 `member-link-property-required` 拒绝；给成员级 `stiffness` 会被
+  `member-link-stiffness-not-applicable` 拒绝（不再有“并存忽略并 warning”的口径）。
+  改 `linkGround` / `joints` 时必须保证 1 joint ↔ linkGround=true、2 joints ↔ 无 linkGround。
 - 端点悬空时文档仍自洽，但成功响应带 `warnings`（`link-dangling-endpoint`）——
   **当场转告用户**，不要等求解报 `MATRIX_SINGULAR`。
 - 两端是同一个 joint 是自连接（允许，但派生给 warning）；无质量、不产生自重、不参与施工阶段。
@@ -144,7 +145,7 @@
   不要根据上一次响应缓存 id；删除未知 id 返回领域错误、不改文档。
 - **失败不要连续重试同一个坏调用**：读 `{ ok:false, error }` 里的字段级原因，修正后
   再试；同一个坏参数重试三次不会变好。
-- 支座预设与掩码、Link 刚度、刚性连接自连接这类错误都是**领域拒绝**：文档与撤销栈
+- 支座预设与掩码、Link 属性引用 / 缺 `linkPropertyId` / 成员级 `stiffness`、刚性连接自连接这类错误都是**领域拒绝**：文档与撤销栈
   都没有变化，不需要“先撤销再修”。
 
 ## 6. 锁定与求解进行中

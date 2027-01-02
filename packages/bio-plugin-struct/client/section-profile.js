@@ -40,6 +40,7 @@
  * 的语义，清空比维护链表简单且不会误留旧文档的轮廓。
  */
 
+import { t } from './i18n.js'
 import { legacySectionOf } from './section-v8.js'
 
 /** 圆 / 圆环的分段数：32 段的面积误差约 0.3%，弦高误差约 0.5%（r=0.2 m 时 ~2.4 mm）。 */
@@ -229,24 +230,24 @@ function invalidIssue(shape, detail) {
 /** 计算 rect 轮廓。 */
 function buildRect(params) {
   const dims = requireDims(params, ['b', 'h'])
-  if (dims === null) return { error: invalidIssue('rect', '需要正的 b、h') }
+  if (dims === null) return { error: invalidIssue('rect', t('struct.auto.8140ce76de')) }
   return { outline: rectRing(dims.b, dims.h), holes: [] }
 }
 
 /** 计算 circle 轮廓。 */
 function buildCircle(params) {
   const dims = requireDims(params, ['d'])
-  if (dims === null) return { error: invalidIssue('circle', '需要正的 d') }
+  if (dims === null) return { error: invalidIssue('circle', t('struct.auto.2451ff95b6')) }
   return { outline: circleRing(dims.d / 2), holes: [] }
 }
 
 /** 计算 ring（圆管）轮廓：外圆 + 内圆孔。 */
 function buildRing(params) {
   const dims = requireDims(params, ['d', 't'])
-  if (dims === null) return { error: invalidIssue('ring', '需要正的 d、t') }
+  if (dims === null) return { error: invalidIssue('ring', t('struct.auto.a231096434')) }
   const innerDiameter = dims.d - 2 * dims.t
   if (!(innerDiameter > 0)) {
-    return { error: invalidIssue('ring', `内径 d−2t = ${innerDiameter.toFixed(6)} m 必须 > 0`) }
+    return { error: invalidIssue('ring', t('struct.auto.683d20af95', { p0: innerDiameter.toFixed(6) })) }
   }
   return {
     outline: circleRing(dims.d / 2),
@@ -257,14 +258,14 @@ function buildRing(params) {
 /** 计算 box（箱形）轮廓：外矩形 + 内矩形孔。 */
 function buildBox(params) {
   const dims = requireDims(params, ['b', 'h', 't'])
-  if (dims === null) return { error: invalidIssue('box', '需要正的 b、h、t') }
+  if (dims === null) return { error: invalidIssue('box', t('struct.auto.bc5db7269d')) }
   const innerWidth = dims.b - 2 * dims.t
   const innerHeight = dims.h - 2 * dims.t
   if (!(innerWidth > 0) || !(innerHeight > 0)) {
     return {
       error: invalidIssue(
         'box',
-        `内净尺寸 b−2t = ${innerWidth.toFixed(6)}、h−2t = ${innerHeight.toFixed(6)} m 必须 > 0`,
+        t('struct.auto.5a10943c6b', { p0: innerWidth.toFixed(6), p1: innerHeight.toFixed(6) }),
       ),
     }
   }
@@ -277,7 +278,7 @@ function buildBox(params) {
 /** 计算 H 型钢轮廓（可不等翼缘；翼缘居中对齐）。 */
 function buildH(params) {
   const dims = requireDims(params, ['h', 'b', 'tw', 'tf'])
-  if (dims === null) return { error: invalidIssue('h', '需要正的 h、b、tw、tf') }
+  if (dims === null) return { error: invalidIssue('h', t('struct.auto.44e3d7e194')) }
   const bottomWidth = positive(params.bb) ?? dims.b
   const bottomThickness = positive(params.tb) ?? dims.tf
   const webHeight = dims.h - dims.tf - bottomThickness
@@ -285,13 +286,13 @@ function buildH(params) {
     return {
       error: invalidIssue(
         'h',
-        `腹板净高 h−tf−tb = ${webHeight.toFixed(6)} m 必须 > 0（翼缘厚超过截面高）`,
+        t('struct.auto.e771d4e120', { p0: webHeight.toFixed(6) }),
       ),
     }
   }
   if (dims.b < dims.tw || bottomWidth < dims.tw) {
     return {
-      error: invalidIssue('h', `翼缘宽 b=${dims.b}、bb=${bottomWidth} 不能小于腹板厚 tw=${dims.tw}`),
+      error: invalidIssue('h', t('struct.auto.a8550c03b5', { p0: dims.b, p1: bottomWidth, p2: dims.tw })),
     }
   }
   return {
@@ -316,15 +317,15 @@ function buildH(params) {
 /** 计算 T 形轮廓（翼缘在上）。 */
 function buildTee(params) {
   const dims = requireDims(params, ['bf', 'tf', 'h', 'tw'])
-  if (dims === null) return { error: invalidIssue('tee', '需要正的 bf、tf、h、tw') }
+  if (dims === null) return { error: invalidIssue('tee', t('struct.auto.8c782901f7')) }
   const webHeight = dims.h - dims.tf
   if (!(webHeight > 0)) {
     return {
-      error: invalidIssue('tee', `腹板净高 h−tf = ${webHeight.toFixed(6)} m 必须 > 0`),
+      error: invalidIssue('tee', t('struct.auto.f3561377e1', { p0: webHeight.toFixed(6) })),
     }
   }
   if (dims.bf < dims.tw) {
-    return { error: invalidIssue('tee', `翼缘宽 bf=${dims.bf} 不能小于腹板厚 tw=${dims.tw}`) }
+    return { error: invalidIssue('tee', t('struct.auto.7eabebf01e', { p0: dims.bf, p1: dims.tw })) }
   }
   return {
     outline: [
@@ -344,16 +345,16 @@ function buildTee(params) {
 /** 计算槽钢轮廓（腹板在左、翼缘向 +x）。 */
 function buildChannel(params) {
   const dims = requireDims(params, ['h', 'b', 'tw', 'tf'])
-  if (dims === null) return { error: invalidIssue('channel', '需要正的 h、b、tw、tf') }
+  if (dims === null) return { error: invalidIssue('channel', t('struct.auto.44e3d7e194')) }
   const webHeight = dims.h - 2 * dims.tf
   if (!(webHeight > 0)) {
     return {
-      error: invalidIssue('channel', `腹板净高 h−2tf = ${webHeight.toFixed(6)} m 必须 > 0`),
+      error: invalidIssue('channel', t('struct.auto.e68a68a2e1', { p0: webHeight.toFixed(6) })),
     }
   }
   if (dims.b < dims.tw) {
     return {
-      error: invalidIssue('channel', `翼缘宽 b=${dims.b} 不能小于腹板厚 tw=${dims.tw}`),
+      error: invalidIssue('channel', t('struct.auto.3b43825da5', { p0: dims.b, p1: dims.tw })),
     }
   }
   return {
@@ -374,12 +375,12 @@ function buildChannel(params) {
 /** 计算角钢轮廓（原点在两肢外角，与文档公式同坐标）。 */
 function buildAngle(params) {
   const dims = requireDims(params, ['a', 'b', 't'])
-  if (dims === null) return { error: invalidIssue('angle', '需要正的 a、b、t') }
+  if (dims === null) return { error: invalidIssue('angle', t('struct.auto.ab45692f0d')) }
   if (dims.a < dims.t || dims.b < dims.t) {
     return {
       error: invalidIssue(
         'angle',
-        `肢长 a=${dims.a}、b=${dims.b} 不能小于肢厚 t=${dims.t}`,
+        t('struct.auto.2255e002d3', { p0: dims.a, p1: dims.b, p2: dims.t }),
       ),
     }
   }
@@ -399,15 +400,15 @@ function buildAngle(params) {
 /** 计算 Z 形轮廓（腹板居中，上翼缘向 +x、下翼缘向 −x）。 */
 function buildZed(params) {
   const dims = requireDims(params, ['h', 'b', 'tw', 'tf'])
-  if (dims === null) return { error: invalidIssue('zed', '需要正的 h、b、tw、tf') }
+  if (dims === null) return { error: invalidIssue('zed', t('struct.auto.44e3d7e194')) }
   const webHeight = dims.h - 2 * dims.tf
   if (!(webHeight > 0)) {
     return {
-      error: invalidIssue('zed', `腹板净高 h−2tf = ${webHeight.toFixed(6)} m 必须 > 0`),
+      error: invalidIssue('zed', t('struct.auto.e68a68a2e1', { p0: webHeight.toFixed(6) })),
     }
   }
   if (dims.b < dims.tw) {
-    return { error: invalidIssue('zed', `翼缘宽 b=${dims.b} 不能小于腹板厚 tw=${dims.tw}`) }
+    return { error: invalidIssue('zed', t('struct.auto.3b43825da5', { p0: dims.b, p1: dims.tw })) }
   }
   const halfWeb = dims.tw / 2
   const top = dims.h / 2
@@ -434,7 +435,7 @@ function buildZed(params) {
 function buildPolygon(section) {
   const outline = section.outline
   if (!Array.isArray(outline) || outline.length < 3) {
-    return { error: invalidIssue('polygon', '需要至少 3 个轮廓点（FrameSectionDef.outline）') }
+    return { error: invalidIssue('polygon', t('struct.auto.01970a35b2')) }
   }
   const points = []
   for (const point of outline) {
@@ -446,12 +447,12 @@ function buildPolygon(section) {
       !Number.isFinite(point[0]) ||
       !Number.isFinite(point[1])
     ) {
-      return { error: invalidIssue('polygon', '轮廓点必须是 2 个有限数值（米）') }
+      return { error: invalidIssue('polygon', t('struct.auto.bf9cd2dc2c')) }
     }
     points.push([point[0], point[1]])
   }
   if (!(Math.abs(signedDoubleArea(points)) / 2 > EPS)) {
-    return { error: invalidIssue('polygon', '轮廓面积为 0（点共线或重复）') }
+    return { error: invalidIssue('polygon', t('struct.auto.9c9964bcc3')) }
   }
   return { outline: points, holes: [] }
 }
@@ -466,7 +467,7 @@ function finishProfile(shape, raw, key) {
   const holes = raw.holes.map((ring) => normalizeWinding(ring, true))
   const outerInfo = ringInfo(outer)
   if (outerInfo === null) {
-    return { profile: null, issue: invalidIssue(shape, '外轮廓面积为 0') }
+    return { profile: null, issue: invalidIssue(shape, t('struct.auto.124842ecab')) }
   }
   let area = outerInfo.area
   let firstX = outerInfo.area * outerInfo.cx
@@ -475,14 +476,14 @@ function finishProfile(shape, raw, key) {
   for (const hole of holes) {
     const holeInfo = ringInfo(hole)
     if (holeInfo === null) {
-      return { profile: null, issue: invalidIssue(shape, '孔洞轮廓面积为 0') }
+      return { profile: null, issue: invalidIssue(shape, t('struct.auto.e174dc02c7')) }
     }
     area -= holeInfo.area
     firstX -= holeInfo.area * holeInfo.cx
     firstY -= holeInfo.area * holeInfo.cy
   }
   if (!(area > EPS)) {
-    return { profile: null, issue: invalidIssue(shape, '扣掉孔洞后的净面积为 0 或负值') }
+    return { profile: null, issue: invalidIssue(shape, t('struct.auto.68440245ad')) }
   }
   const centroidX = firstX / area
   const centroidY = firstY / area
@@ -490,7 +491,7 @@ function finishProfile(shape, raw, key) {
   const translatedHoles = holes.map((ring) => translateRing(ring, -centroidX, -centroidY))
   const bounds = ringsBounds([translatedOutline, ...translatedHoles])
   if (bounds === null) {
-    return { profile: null, issue: invalidIssue(shape, '轮廓包围盒非法') }
+    return { profile: null, issue: invalidIssue(shape, t('struct.auto.94efe75332')) }
   }
   const centroidOffset =
     rawBounds === null
@@ -552,12 +553,12 @@ function rawProfile(section, shape) {
         error: {
           code: 'unsupported-shape',
           shape,
-          detail: '组合截面由多个分区叠成，暂无单一三维轮廓',
+          detail: t('struct.auto.4b7dcb6ea4'),
         },
       }
     default:
       return {
-        error: { code: 'unsupported-shape', shape, detail: '没有内置的截面轮廓构造' },
+        error: { code: 'unsupported-shape', shape, detail: t('struct.auto.d149c852d1') },
       }
   }
 }
@@ -591,7 +592,7 @@ export function buildSectionProfile(section) {
   if (!isRecord(section)) {
     return {
       profile: null,
-      issue: { code: 'missing-section', shape: null, detail: '没有截面定义' },
+      issue: { code: 'missing-section', shape: null, detail: t('struct.auto.c59ef54578') },
     }
   }
   section = legacySectionOf(section)
@@ -602,7 +603,7 @@ export function buildSectionProfile(section) {
       issue: {
         code: 'missing-shape',
         shape: null,
-        detail: '截面只有 properties、没有 shape / params，无法还原几何',
+        detail: t('struct.auto.406cea9766'),
       },
     }
   }

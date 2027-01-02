@@ -40,7 +40,8 @@
   "dependencies": {
     "@building-in-one/bio-bim-view": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
-    "@building-in-one/bio-viewport": "workspace:*"
+    "@building-in-one/bio-viewport": "workspace:*",
+    "@building-in-one/bio-i18n": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.13",

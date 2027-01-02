@@ -1,8 +1,8 @@
 /**
  * 工程量统计的**只读派生服务**（ADR-0105）。
  *
- * 体积、质量与未统计项复用结构材料统计（ADR-0086）的同一份派生结果；
- * 本模块只新增按单个组筛选、按构件聚合以及内/外表面积与重量：
+ * 体积、质量与未统计项由本插件内置的材料派生统一计算（原 ADR-0086 的能力已并入）；
+ * 本模块新增按单个组筛选、按构件聚合以及内/外表面积与重量：
  *
  * - 杆件外表面积 = 截面外轮廓周长 × 构件长度；封闭空心截面（圆管 / 方管 / 箱形）
  *   另有内表面积 = 内轮廓周长 × 构件长度；实心与开口截面内表面积为 0；
@@ -22,14 +22,14 @@ import type {
 import {
   computeMaterialTakeoff,
   readMaterialTakeoff,
-} from '@building-in-one/bio-plugin-struct-material-takeoff'
+} from './material-core.ts'
 import type {
   MaterialTakeoffAnalysisPort,
   MaterialTakeoffDetailRow,
   MaterialTakeoffFacets,
   MaterialTakeoffResult,
   MaterialTakeoffSkipped,
-} from '@building-in-one/bio-plugin-struct-material-takeoff'
+} from './material-core.ts'
 
 /* ────────────────────────────── 对外类型 ────────────────────────────── */
 
@@ -818,7 +818,7 @@ function memberRowOf(
     code: 'quantity-surface-unavailable',
     message:
       `构件 ${first.memberId}（${first.memberKind}）的表面积未统计：${surface.reason}。` +
-      '体积、重量与质量仍按同一份材料统计结果计入；如需表面积，请把组合截面拆成单一真实轮廓，' +
+      '体积、重量与质量仍按同一份材料派生结果计入；如需表面积，请把组合截面拆成单一真实轮廓，' +
       '或改用可计算轮廓的截面。',
     severity: 'warning',
     partial: true,
@@ -988,7 +988,7 @@ const SCOPE_INCLUDED: readonly string[] = [
   '变截面按桩号间周长分布积分：linear 取两端周长平均（支持的形状周长对插值参数为一次函数），stepped 取区间下侧桩号；interiorJoints / segments / taperSegments 不重复计数。',
   'surface 构件按有厚度板体：外表面积 = 2 × 平面面积 + thickness × 平面轮廓周长，内表面积 = 0。',
   'solid 构件外表面积 = 全部外表面三角形面积之和（tet4 四个三角面，hex8 六个四边形按 1-2-3 + 1-3-4 三角化），内表面积 = 0；cable 按圆形截面由面积反推周长 × 长度，内表面积 = 0。',
-  '体积、质量与未统计项复用结构材料统计（ADR-0086）的同一份派生结果；重量(kN) = 体积(m³) × elastic.density(kN/m³)，质量(t) = 重量(kN) ÷ 9.80665，重度缺失 / 非法时体积保留、重量与质量不可用。',
+  '体积、质量与未统计项由本插件内置的材料派生统一计算（原 ADR-0086 能力已并入）；重量(kN) = 体积(m³) × elastic.density(kN/m³)，质量(t) = 重量(kN) ÷ 9.80665，重度缺失 / 非法时体积保留、重量与质量不可用。',
   '组过滤只按当前选中的单个组（成员由构件 groupIds 去重）；不解析 attributes.storey，不依赖多高层 Addon。',
 ]
 
@@ -1007,7 +1007,7 @@ const SCOPE_NOTES: readonly string[] = [
 ]
 
 /**
- * 由已完成的材料统计结果构造工程量结果；把组过滤与表面积补充集中在一处，
+ * 由已完成的材料派生结果构造工程量结果；把组过滤与表面积补充集中在一处，
  * 避免 HTTP、AI 工具与导出各自再算一遍。
  */
 function buildQuantityResult(
@@ -1138,11 +1138,7 @@ export function readQuantityTakeoff(
   if (!materialOutcome.ok) {
     return {
       ...materialOutcome,
-      issues: materialOutcome.issues.map((item) =>
-        item.code === 'material-takeoff-no-document'
-          ? { ...item, code: 'quantity-takeoff-no-document' }
-          : item,
-      ),
+      issues: materialOutcome.issues,
     }
   }
   const materialResult = materialOutcome.result

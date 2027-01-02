@@ -58,6 +58,7 @@
  * three；`createDocumentStore` 只依赖注入的 `fetch`，Node 单测与浏览器跑同一份。
  */
 
+import { t } from '../i18n.js'
 import { normalizeBuildingSpec } from './building-spec.js'
 import { normalizeLevelTable } from './level-table.js'
 
@@ -128,14 +129,14 @@ export function defaultDocStore() {
 function normalizeAxisValues(values, axis, errors) {
   if (values === undefined) return []
   if (!Array.isArray(values)) {
-    errors.push(`grids.${axis}.values 必须是数字数组`)
+    errors.push(t('archmass.grids-0-values-must-be-an-array-of-numbers', { 0: axis }))
     return []
   }
   const parsed = []
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index]
     if (!isFiniteNumber(value)) {
-      errors.push(`grids.${axis}.values[${index}] 必须是有限数（mm）`)
+      errors.push(t('archmass.grids-0-values-1-must-be-a-finite-number-mm', { 0: axis, 1: index }))
       return []
     }
     parsed.push(value)
@@ -157,27 +158,27 @@ export function normalizeGrids(input) {
     return { ok: true, value: emptyGrids() }
   }
   if (!isRecord(input)) {
-    return { ok: false, errors: ['grids 必须是对象'] }
+    return { ok: false, errors: [t('archmass.grids-must-be-an-object')] }
   }
   const value = { x: { values: [] }, y: { values: [] }, labels: {} }
   for (const axis of GRID_AXES) {
     const raw = input[axis]
     if (raw === undefined || raw === null) continue
     if (!isRecord(raw)) {
-      errors.push(`grids.${axis} 必须是对象`)
+      errors.push(t('archmass.grids-0-must-be-an-object', { 0: axis }))
       continue
     }
     value[axis] = { values: normalizeAxisValues(raw.values, axis, errors) }
   }
   if (input.labels !== undefined && input.labels !== null) {
     if (!isRecord(input.labels)) {
-      errors.push('grids.labels 必须是对象')
+      errors.push(t('archmass.grids-labels-must-be-an-object'))
     } else {
       for (const axis of GRID_AXES) {
         const label = input.labels[axis]
         if (label === undefined) continue
         if (typeof label !== 'string') {
-          errors.push(`grids.labels.${axis} 必须是字符串`)
+          errors.push(t('archmass.grids-labels-0-must-be-a-string', { 0: axis }))
           continue
         }
         const trimmed = label.trim()
@@ -200,10 +201,10 @@ export function normalizeDocStore(input) {
   /** @type {string[]} */
   const errors = []
   if (!isRecord(input)) {
-    return { ok: false, errors: ['体块语义记录必须是对象'] }
+    return { ok: false, errors: [t('archmass.the-massing-semantics-record-must-be-an-object')] }
   }
   if (input.version !== DOC_STORE_VERSION) {
-    errors.push(`version 必须是 ${DOC_STORE_VERSION}`)
+    errors.push(t('archmass.version-must-be-0', { 0: DOC_STORE_VERSION }))
   }
 
   const levels = normalizeLevelTable(input.levels)
@@ -215,13 +216,13 @@ export function normalizeDocStore(input) {
   const buildings = {}
   if (input.buildings !== undefined && input.buildings !== null) {
     if (!isRecord(input.buildings)) {
-      errors.push('buildings 必须是 {bodyId: BuildingSpec} 对象')
+      errors.push(t('archmass.buildings-must-be-an-object-bodyid-buildingspec'))
     } else {
       // 键名排序：同一组单体换输入顺序时序列化字符串不变。
       for (const bodyId of Object.keys(input.buildings).sort()) {
         const trimmed = bodyId.trim()
         if (trimmed === '') {
-          errors.push('buildings 的 bodyId 不能为空字符串')
+          errors.push(t('archmass.a-building-s-bodyid-cannot-be-an-empty-string'))
           continue
         }
         const spec = normalizeBuildingSpec(input.buildings[bodyId])
@@ -260,7 +261,7 @@ export function normalizeDocStore(input) {
 export function serializeDocStore(value) {
   const normalized = normalizeDocStore(value)
   if (!normalized.ok) {
-    throw new TypeError(`体块语义记录非法：${normalized.errors.join('；')}`)
+    throw new TypeError(t('archmass.invalid-massing-semantics-record-0', { 0: normalized.errors.join('；') }))
   }
   return JSON.stringify(normalized.value)
 }
@@ -270,13 +271,13 @@ export function serializeDocStore(value) {
  */
 export function parseDocStore(text) {
   if (typeof text !== 'string') {
-    return { ok: false, reason: '体块语义记录文本必须是字符串' }
+    return { ok: false, reason: t('archmass.massing-semantics-record-text-must-be-a-string') }
   }
   let parsed
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    return { ok: false, reason: `体块语义 JSON 解析失败：${String(error)}` }
+    return { ok: false, reason: t('archmass.massing-semantics-json-parse-failed-0', { 0: String(error) }) }
   }
   const normalized = normalizeDocStore(parsed)
   if (!normalized.ok) {
@@ -296,7 +297,7 @@ export function parseDocStore(text) {
  */
 export function parseGridValueList(input) {
   if (typeof input !== 'string') {
-    return { ok: false, reason: '轴网输入必须是字符串' }
+    return { ok: false, reason: t('archmass.grid-input-must-be-a-string') }
   }
   const trimmed = input.trim()
   if (trimmed === '') return { ok: true, values: [] }
@@ -306,7 +307,7 @@ export function parseGridValueList(input) {
   for (const token of tokens) {
     const value = Number(token)
     if (!isFiniteNumber(value)) {
-      return { ok: false, reason: `「${token}」不是有效数字（用逗号或空格分隔）` }
+      return { ok: false, reason: t('archmass.0-is-not-a-valid-number-separate-with-commas-or', { 0: token }) }
     }
     values.push(value)
   }
@@ -323,7 +324,7 @@ export function parseGridValueList(input) {
  */
 export function createDocumentStore(options) {
   if (typeof options?.fetch !== 'function') {
-    throw new TypeError('createDocumentStore 需要注入 fetch 函数')
+    throw new TypeError(t('archmass.createdocumentstore-needs-an-injected-fetch'))
   }
   const fetchImpl = options.fetch
   const notifyFn = typeof options.notify === 'function' ? options.notify : null
@@ -375,11 +376,11 @@ export function createDocumentStore(options) {
     try {
       response = await fetchImpl(STATE_URL, { method: 'GET' })
     } catch (error) {
-      return failureWithStatus(`读取文档失败（GET ${STATE_URL}）：${errorMessage(error)}`)
+      return failureWithStatus(t('archmass.failed-to-read-the-document-get-0-1', { 0: STATE_URL, 1: errorMessage(error) }))
     }
     if (responseFailed(response)) {
       return failureWithStatus(
-        `读取文档失败（GET ${STATE_URL}）：HTTP ${String(statusOf(response) ?? 'unknown')}`,
+        t('archmass.failed-to-read-the-document-get-0-http-1', { 0: STATE_URL, 1: String(statusOf(response) ?? 'unknown') }),
         statusOf(response),
       )
     }
@@ -388,14 +389,14 @@ export function createDocumentStore(options) {
       body = await response.json()
     } catch (error) {
       return failureWithStatus(
-        `读取文档失败（GET ${STATE_URL}）：响应不是合法 JSON（${errorMessage(error)}）`,
+        t('archmass.failed-to-read-the-document-get-0-response-is', { 0: STATE_URL, 1: errorMessage(error) }),
       )
     }
     if (!isRecord(body) || body.ok !== true) {
-      return failureWithStatus(`读取文档失败（GET ${STATE_URL}）：服务端没有返回 ok:true`)
+      return failureWithStatus(t('archmass.failed-to-read-the-document-get-0-the-server', { 0: STATE_URL }))
     }
     if (!isRecord(body.document)) {
-      return failureWithStatus(`读取文档失败（GET ${STATE_URL}）：响应缺少 document`)
+      return failureWithStatus(t('archmass.failed-to-read-the-document-get-0-the-response', { 0: STATE_URL }))
     }
     return { ok: true, document: body.document }
   }
@@ -410,11 +411,11 @@ export function createDocumentStore(options) {
         body: JSON.stringify({ userStrings }),
       })
     } catch (error) {
-      return failureWithStatus(`写入文档失败（POST ${DOCUMENT_URL}）：${errorMessage(error)}`)
+      return failureWithStatus(t('archmass.failed-to-write-the-document-post-0-1', { 0: DOCUMENT_URL, 1: errorMessage(error) }))
     }
     if (responseFailed(response)) {
       return failureWithStatus(
-        `写入文档失败（POST ${DOCUMENT_URL}）：HTTP ${String(statusOf(response) ?? 'unknown')}`,
+        t('archmass.failed-to-write-the-document-post-0-http-1', { 0: DOCUMENT_URL, 1: String(statusOf(response) ?? 'unknown') }),
         statusOf(response),
       )
     }
@@ -430,7 +431,7 @@ export function createDocumentStore(options) {
       const message =
         error !== undefined && typeof error.message === 'string'
           ? error.message
-          : `写入文档失败（POST ${DOCUMENT_URL}）：服务端返回 ok:false`
+          : t('archmass.failed-to-write-the-document-post-0-the-server', { 0: DOCUMENT_URL })
       return failureWithStatus(message, statusOf(response))
     }
     return { ok: true, body: reply }
@@ -456,7 +457,7 @@ export function createDocumentStore(options) {
       return {
         ok: false,
         reason: parsed.reason,
-        message: `文档里的 ${DOC_STORE_KEY} 无法解析（${parsed.reason}）；已拒绝写入以避免覆盖坏数据`,
+        message: t('archmass.0-in-the-document-cannot-be-parsed-1-the-write', { 0: DOC_STORE_KEY, 1: parsed.reason }),
       }
     }
     return { ok: true, value: parsed.value, present: true }
@@ -483,12 +484,12 @@ export function createDocumentStore(options) {
     const base = parsed.value === null ? defaultDocStore() : parsed.value
     const next = reducer(base)
     if (next === null || typeof next !== 'object' || next.ok !== true) {
-      const message = next?.message ?? '体块语义修改被拒绝'
+      const message = next?.message ?? t('archmass.massing-semantics-change-rejected')
       return failure(message)
     }
     const normalized = normalizeDocStore(next.value)
     if (!normalized.ok) {
-      const message = `体块语义记录不合法：${normalized.errors.join('；')}`
+      const message = t('archmass.invalid-massing-semantics-record-0-2', { 0: normalized.errors.join('；') })
       report(message)
       return failure(message)
     }
@@ -540,7 +541,7 @@ export function createDocumentStore(options) {
     async writeDocStore(next) {
       const normalized = normalizeDocStore(next)
       if (!normalized.ok) {
-        const message = `体块语义记录不合法：${normalized.errors.join('；')}`
+        const message = t('archmass.invalid-massing-semantics-record-0-2', { 0: normalized.errors.join('；') })
         report(message)
         return failure(message)
       }
@@ -569,7 +570,7 @@ export function createDocumentStore(options) {
     async setLevels(levels) {
       const normalized = normalizeLevelTable(levels)
       if (!normalized.ok) {
-        return failure(`标高表不合法：${normalized.errors.join('；')}`)
+        return failure(t('archmass.invalid-level-table-0', { 0: normalized.errors.join('；') }))
       }
       return mutate((base) => ({ ok: true, value: { ...base, levels: normalized.value } }))
     },
@@ -582,11 +583,11 @@ export function createDocumentStore(options) {
      */
     async setBuilding(bodyId, spec) {
       if (typeof bodyId !== 'string' || bodyId.trim() === '') {
-        return failure('setBuilding 需要非空 bodyId')
+        return failure(t('archmass.setbuilding-needs-a-non-empty-bodyid'))
       }
       const normalized = normalizeBuildingSpec(spec)
       if (!normalized.ok) {
-        return failure(`单体语义不合法：${normalized.errors.join('；')}`)
+        return failure(t('archmass.invalid-building-spec-0', { 0: normalized.errors.join('；') }))
       }
       const id = bodyId.trim()
       return mutate((base) => ({
@@ -601,7 +602,7 @@ export function createDocumentStore(options) {
      */
     async removeBuilding(bodyId) {
       if (typeof bodyId !== 'string' || bodyId.trim() === '') {
-        return failure('removeBuilding 需要非空 bodyId')
+        return failure(t('archmass.removebuilding-needs-a-non-empty-bodyid'))
       }
       const id = bodyId.trim()
       return mutate((base) => {
@@ -620,7 +621,7 @@ export function createDocumentStore(options) {
     async setGrids(grids) {
       const normalized = normalizeGrids(grids)
       if (!normalized.ok) {
-        return failure(`轴网不合法：${normalized.errors.join('；')}`)
+        return failure(t('archmass.invalid-grids-0', { 0: normalized.errors.join('；') }))
       }
       return mutate((base) => ({ ok: true, value: { ...base, grids: normalized.value } }))
     },
@@ -628,7 +629,7 @@ export function createDocumentStore(options) {
     /** 订阅本会话读/写成功后的快照；返回退订。 */
     subscribe(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('documentStore.subscribe(listener) 需要函数')
+        throw new TypeError(t('archmass.documentstore-subscribe-listener-needs-a'))
       }
       listeners.add(listener)
       return () => {

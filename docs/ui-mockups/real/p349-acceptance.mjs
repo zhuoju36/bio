@@ -469,9 +469,14 @@ try {
   }
   await selectTab('load')
   const loadIds = await tabCommandIds('load')
-  for (const moved of ['struct.define.case', 'struct.define.combination', 'struct.load.style', 'struct.load.generate-combinations']) {
+  for (const moved of ['struct.define.case', 'struct.define.combination', 'struct.load.style']) {
     expect(loadIds.includes(moved), `3.x 荷载页包含 ${moved}`, loadIds.join(','))
   }
+  expect(
+    !loadIds.includes('struct.load.generate-combinations'),
+    '3.x 「生成组合」已移入组合对话框，不再是荷载页命令',
+    loadIds.join(','),
+  )
   const defineGroups = await groupLabels('define')
   expect(!defineGroups.includes('截面'), '3.x 编辑页没有「截面」组', defineGroups.join(' / '))
 

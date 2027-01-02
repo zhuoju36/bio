@@ -54,7 +54,7 @@ import {
   alertDialog,
 } from '/vendor/bio-ui/index.js'
 
-import { subscribeLocale, t } from '@building-in-one/bio-i18n'
+import { getLocale, subscribeLocale, t } from '@building-in-one/bio-i18n'
 // M0（ADR-0064 §3）：主三维视口与外部插件（日照 M1）之间的唯一桥。浏览器经
 // 页面 importmap 解析为 `/vendor/bio-viewport/index.js`，与 CAD3D 用的是**同一份**
 // 内核构建产物——不能出现两个 `createViewportService` 实例。
@@ -69,6 +69,7 @@ import {
   createSuiteManagerSection,
   createUpdatesSection,
 } from './settings-sections.js'
+import { localizeConfigText } from './settings-config-text.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
 import {
   STRUCT_EVENT_NAMES,
@@ -108,6 +109,12 @@ import {
   firstDroppedFile,
   hasFileDrag,
 } from './file-drop.js'
+import './host-messages.js'
+
+/** 列表拼接分隔符随语言走（中文用全角分号，英文用半角分号 + 空格）。 */
+function listSeparator() {
+  return String(getLocale()).toLowerCase().startsWith('en') ? '; ' : '；'
+}
 
 const params = new URLSearchParams(location.search)
 
@@ -188,8 +195,8 @@ function openLegalNotice(trigger = null) {
   try {
     handle = openDialog({
       id: LEGAL_NOTICE_DIALOG_ID,
-      title: '法律声明',
-      description: '工程辅助软件的使用边界与责任说明',
+      title: t('host.legal.title'),
+      description: t('host.legal.description'),
       width: 620,
       height: 560,
       modal: true,
@@ -200,7 +207,7 @@ function openLegalNotice(trigger = null) {
       },
     })
   } catch (error) {
-    shell.notify(`打开法律声明失败：${error.message}`, 'error')
+    shell.notify(t('host.legal.open-failed', { message: error.message }), 'error')
     return
   }
   // 稳定钩子：验收与样式都按角色定位，不依赖对话框 id。
@@ -211,36 +218,36 @@ function openLegalNotice(trigger = null) {
   const doc = handle.root.ownerDocument ?? document
   handle.body.classList.add('bio-legal-dialog')
 
-  appendLegalSection(doc, handle.body, '无担保', [
-    '本软件按“现状”提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与不侵权担保。',
-    '计算结果、规范验算与导出文件都可能因模型、参数、版本或环境差异而不准确；请在采用前自行验证。',
+  appendLegalSection(doc, handle.body, t('host.legal.warranty.heading'), [
+    t('host.legal.warranty.p1'),
+    t('host.legal.warranty.p2'),
   ])
-  appendLegalSection(doc, handle.body, '不用于施工图审查、签字与验收', [
-    '本软件是工程辅助工具，不得用于施工图审查、签字或工程验收，也不替代注册工程师的判断与法定签章。',
+  appendLegalSection(doc, handle.body, t('host.legal.review.heading'), [
+    t('host.legal.review.p1'),
   ])
-  appendLegalSection(doc, handle.body, '结果必须由注册工程师复核', [
-    '结构计算、规范验算、AI 输出与导出文件均可能存在错误或遗漏，必须由具备相应资格的注册工程师独立复核后方可用于工程。',
+  appendLegalSection(doc, handle.body, t('host.legal.engineer.heading'), [
+    t('host.legal.engineer.p1'),
   ])
-  appendLegalSection(doc, handle.body, 'AI 助手与数据发送', [
-    'AI 输出可能出错，需人工复核；对话内容会发送给模型提供方（如 DeepSeek 等）用于生成回答。',
-    '请勿在对话中提交依法或依合同不得外传的数据；AI 生成的提案仍需用户在界面上确认后才会写入。',
+  appendLegalSection(doc, handle.body, t('host.legal.ai.heading'), [
+    t('host.legal.ai.p1'),
+    t('host.legal.ai.p2'),
   ])
-  appendLegalSection(doc, handle.body, '项目数据与第三方许可', [
-    '用户对项目数据的合法性、准确性以及上传、导出行为负责。',
-    '本软件以 MIT OR Apache-2.0 双许可分发；完整免责声明见 DISCLAIMER.md，第三方组件的许可与版权声明见 NOTICE 与 THIRD_PARTY_LICENSES.md。',
+  appendLegalSection(doc, handle.body, t('host.legal.data.heading'), [
+    t('host.legal.data.p1'),
+    t('host.legal.data.p2'),
   ])
 
   const meta = doc.createElement('p')
   meta.className = 'bio-legal-meta'
   meta.dataset.role = 'legal-version'
-  meta.textContent = `版本 ${LEGAL_NOTICE_VERSION}`
+  meta.textContent = t('host.legal.version', { version: LEGAL_NOTICE_VERSION })
   handle.body.append(meta)
 
   const closeButton = doc.createElement('button')
   closeButton.type = 'button'
   closeButton.className = 'bio-legal-close is-primary'
   closeButton.dataset.role = 'legal-close'
-  closeButton.textContent = '关闭'
+  closeButton.textContent = t('host.legal.close')
   closeButton.addEventListener('click', () => handle.close())
   handle.footer.append(closeButton)
   // 正文是 openDialog 返回后才填的：首帧焦点会落在窗口本身，填完再聚焦到关闭按钮。
@@ -252,8 +259,8 @@ function openLegalNotice(trigger = null) {
 shell.registerStatusItem({
   id: 'bio.legal.notice',
   commandId: 'bio.legal.notice',
-  text: () => '法律声明',
-  title: () => '查看法律声明（免责声明、AI 与导出合规提示）',
+  text: () => t('host.legal.status'),
+  title: () => t('host.legal.status-title'),
   order: 900,
   // 外壳的 onClick 不带事件对象：按稳定钩子取回按钮，关闭后把焦点还给它。
   onClick: () => openLegalNotice(document.querySelector('[data-command="bio.legal.notice"]')),
@@ -405,7 +412,7 @@ function createFileIOApi() {
     new Promise((resolve, reject) => {
       const doc = globalThis.document
       if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
-        reject(new Error('当前环境没有 document，无法选择文件。'))
+        reject(new Error(t('host.file.no-document')))
         return
       }
       const input = doc.createElement('input')
@@ -457,7 +464,7 @@ function createFileIOApi() {
       input.addEventListener('cancel', () => finish(null))
       doc.body.append(input)
       if (typeof input.click !== 'function') {
-        fail(new Error('当前环境不支持文件选择框。'))
+        fail(new Error(t('host.file.no-picker')))
         return
       }
       input.click()
@@ -471,7 +478,7 @@ function createFileIOApi() {
       const doc = globalThis.document
       const handle = openDialog({
         id: 'bio.file-io.pick-path',
-        title: title === '' ? '选择本机文件' : title,
+        title: title === '' ? t('host.file.pick-path-title') : title,
         size: 'compact',
         modal: true,
         initialFocus: 'first-field',
@@ -492,35 +499,36 @@ function createFileIOApi() {
       const label = doc.createElement('label')
       label.className = 'bio-file-io-path-label'
       const labelText = doc.createElement('span')
-      labelText.textContent = '本机路径（绝对路径）'
+      labelText.textContent = t('host.file.local-path-label')
       const input = doc.createElement('input')
       input.type = 'text'
       input.className = 'bio-file-io-path-input'
       input.dataset.role = 'file-io-path'
-      input.placeholder = caps.roots.length > 0 ? `${caps.roots[0]}/...` : '/允许根/子目录/图纸.dxf'
+      input.placeholder =
+        caps.roots.length > 0 ? `${caps.roots[0]}/...` : t('host.file.path-placeholder')
       label.append(labelText, input)
       root.append(hint, label)
       handle.body.append(root)
 
       const cancelButton = doc.createElement('button')
       cancelButton.type = 'button'
-      cancelButton.textContent = '取消'
+      cancelButton.textContent = t('host.file.cancel')
       cancelButton.dataset.action = 'cancel'
       const uploadButton = doc.createElement('button')
       uploadButton.type = 'button'
-      uploadButton.textContent = '上传文件'
+      uploadButton.textContent = t('host.file.upload')
       uploadButton.dataset.action = 'upload'
       const confirmButton = doc.createElement('button')
       confirmButton.type = 'button'
       confirmButton.className = 'is-primary'
-      confirmButton.textContent = '打开'
+      confirmButton.textContent = t('host.file.open')
       confirmButton.dataset.action = 'confirm'
       handle.footer.append(cancelButton, uploadButton, confirmButton)
 
       const submit = () => {
         const value = input.value.trim()
         if (value === '') {
-          handle.setError('请输入本机文件的绝对路径。')
+          handle.setError(t('host.file.path-required'))
           input.focus()
           return
         }
@@ -593,7 +601,8 @@ function createFileIOApi() {
    */
   const pickSource = async (options = {}) => {
     const opts = options !== null && typeof options === 'object' ? options : {}
-    const title = typeof opts.title === 'string' && opts.title !== '' ? opts.title : '选择文件'
+    const title =
+      typeof opts.title === 'string' && opts.title !== '' ? opts.title : t('host.file.pick-title')
     let caps = normalizeCapabilities(undefined)
     try {
       caps = await capabilities()
@@ -643,10 +652,10 @@ function createFileIOApi() {
   const downloadBytes = ({ name, bytes, mime } = {}) => {
     const doc = globalThis.document
     if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
-      throw new Error('当前环境没有 document，无法下载文件。')
+      throw new Error(t('host.file.no-download-document'))
     }
     const BlobCtor = globalThis.Blob
-    if (typeof BlobCtor !== 'function') throw new Error('当前环境没有 Blob，无法下载文件。')
+    if (typeof BlobCtor !== 'function') throw new Error(t('host.file.no-blob'))
     const urlApi = globalThis.URL
     if (
       urlApi === null ||
@@ -654,7 +663,7 @@ function createFileIOApi() {
       (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
       typeof urlApi.createObjectURL !== 'function'
     ) {
-      throw new Error('当前环境没有 URL.createObjectURL，无法下载文件。')
+      throw new Error(t('host.file.no-object-url'))
     }
     const blob = new BlobCtor([bytes], {
       type: typeof mime === 'string' && mime !== '' ? mime : 'application/octet-stream',
@@ -696,7 +705,7 @@ function createFileIOApi() {
       const doc = globalThis.document
       const handle = openDialog({
         id: 'bio.file-io.save-path',
-        title: '保存导出文件',
+        title: t('host.file.save-title'),
         size: 'compact',
         modal: true,
         initialFocus: 'first-field',
@@ -713,7 +722,9 @@ function createFileIOApi() {
       const nameLine = doc.createElement('p')
       nameLine.className = 'bio-file-io-save-name'
       nameLine.textContent =
-        `文件名：${suggestedName}` + (typeof mime === 'string' && mime !== '' ? `（${mime}）` : '')
+        typeof mime === 'string' && mime !== ''
+          ? t('host.file.name-line-mime', { name: suggestedName, mime })
+          : t('host.file.name-line', { name: suggestedName })
       const hint = doc.createElement('p')
       hint.className = 'bio-file-io-path-hint'
       hint.dataset.role = 'file-io-save-hint'
@@ -721,36 +732,38 @@ function createFileIOApi() {
       const label = doc.createElement('label')
       label.className = 'bio-file-io-path-label'
       const labelText = doc.createElement('span')
-      labelText.textContent = '保存到本机路径（绝对路径）'
+      labelText.textContent = t('host.file.save-label')
       const input = doc.createElement('input')
       input.type = 'text'
       input.className = 'bio-file-io-path-input'
       input.dataset.role = 'file-io-save-path'
       input.placeholder =
-        caps.roots.length > 0 ? `${caps.roots[0]}/${suggestedName}` : `/允许根/子目录/${suggestedName}`
+        caps.roots.length > 0
+          ? `${caps.roots[0]}/${suggestedName}`
+          : t('host.file.save-placeholder', { name: suggestedName })
       label.append(labelText, input)
       root.append(nameLine, hint, label)
       handle.body.append(root)
 
       const cancelButton = doc.createElement('button')
       cancelButton.type = 'button'
-      cancelButton.textContent = '取消'
+      cancelButton.textContent = t('host.file.cancel')
       cancelButton.dataset.action = 'cancel'
       const downloadButton = doc.createElement('button')
       downloadButton.type = 'button'
-      downloadButton.textContent = '下载'
+      downloadButton.textContent = t('host.file.download')
       downloadButton.dataset.action = 'download'
       const confirmButton = doc.createElement('button')
       confirmButton.type = 'button'
       confirmButton.className = 'is-primary'
-      confirmButton.textContent = '保存到本机路径'
+      confirmButton.textContent = t('host.file.save-to-path')
       confirmButton.dataset.action = 'confirm'
       handle.footer.append(cancelButton, downloadButton, confirmButton)
 
       const submit = () => {
         const value = input.value.trim()
         if (value === '') {
-          handle.setError('请输入保存到本机路径的绝对路径，或点「下载」。')
+          handle.setError(t('host.file.save-path-required'))
           input.focus()
           return
         }
@@ -818,7 +831,7 @@ function createFileIOApi() {
       }
       if (!response.ok || payload?.ok !== true) {
         throw new Error(
-          payload?.error?.message ?? `路径校验失败（HTTP ${response.status}）。`,
+          payload?.error?.message ?? t('host.file.check-failed', { status: response.status }),
         )
       }
       return payload
@@ -838,7 +851,7 @@ function createFileIOApi() {
       const doc = globalThis.document
       const handle = openDialog({
         id: 'bio.file-io.pick-directory',
-        title: title === '' ? '选择工作区目录' : title,
+        title: title === '' ? t('host.file.dir-title') : title,
         size: 'compact',
         modal: true,
         initialFocus: 'first-field',
@@ -859,7 +872,7 @@ function createFileIOApi() {
       const label = doc.createElement('label')
       label.className = 'bio-file-io-path-label'
       const labelText = doc.createElement('span')
-      labelText.textContent = '工作区目录（绝对路径）'
+      labelText.textContent = t('host.file.dir-label')
       const input = doc.createElement('input')
       input.type = 'text'
       input.className = 'bio-file-io-path-input'
@@ -871,18 +884,18 @@ function createFileIOApi() {
 
       const cancelButton = doc.createElement('button')
       cancelButton.type = 'button'
-      cancelButton.textContent = '取消'
+      cancelButton.textContent = t('host.file.cancel')
       cancelButton.dataset.action = 'cancel'
       const confirmButton = doc.createElement('button')
       confirmButton.type = 'button'
       confirmButton.className = 'is-primary'
-      confirmButton.textContent = '选择'
+      confirmButton.textContent = t('host.file.choose')
       confirmButton.dataset.action = 'confirm'
       handle.footer.append(cancelButton, confirmButton)
       const submit = () => {
         const value = input.value.trim()
         if (value === '') {
-          handle.setError('请输入目录的绝对路径。')
+          handle.setError(t('host.file.dir-required'))
           input.focus()
           return
         }
@@ -903,7 +916,9 @@ function createFileIOApi() {
 
   const openDirectory = async (options = {}) => {
     const title =
-      typeof options.title === 'string' && options.title !== '' ? options.title : '选择工作区目录'
+      typeof options.title === 'string' && options.title !== ''
+        ? options.title
+        : t('host.file.dir-title')
     let caps = normalizeCapabilities(undefined)
     try {
       caps = await capabilities()
@@ -1057,7 +1072,7 @@ function installFileDropOpen() {
     overlay.dataset.role = 'file-drop-overlay'
     const card = doc.createElement('div')
     card.className = 'bio-file-drop-card'
-    card.textContent = '松开以打开文件'
+    card.textContent = t('host.drop.overlay')
     overlay.append(card)
     doc.body.append(overlay)
     return overlay
@@ -1121,7 +1136,9 @@ function installFileDropOpen() {
         })
       } catch (error) {
         shell.notify(
-          `读取拖放文件失败：${error instanceof Error ? error.message : String(error)}`,
+          t('host.drop.read-failed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
           'error',
         )
         return
@@ -1138,14 +1155,16 @@ function installFileDropOpen() {
         window.dispatchEvent(new CustomEvent(FILE_DROPPED_EVENT, { detail }))
       } catch (error) {
         shell.notify(
-          `分发拖放文件失败：${error instanceof Error ? error.message : String(error)}`,
+          t('host.drop.dispatch-failed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
           'error',
         )
         return
       }
       if (detail.handled !== true) {
         shell.notify(
-          `拖放的文件「${detail.name || '未命名'}」当前工作台不支持打开；请使用「文件 → 打开」。`,
+          t('host.drop.unsupported', { name: detail.name || t('host.drop.unnamed') }),
           'info',
         )
       }
@@ -1302,7 +1321,7 @@ api.registerRibbonCommand({
   title: () => t('settings.title'),
   tab: 'file',
   group: 'system',
-  groupLabel: '系统',
+  groupLabel: () => t('host.ribbon.group-system'),
   order: 80,
   size: 'large',
   icon: SETTINGS_ICON,
@@ -1332,7 +1351,7 @@ api.registerRibbonCommand({
   title: () => t('settings.theme'),
   tab: 'file',
   group: 'system',
-  groupLabel: '系统',
+  groupLabel: () => t('host.ribbon.group-system'),
   order: 101,
   size: 'small',
   icon: THEME_ICON,
@@ -1365,10 +1384,10 @@ api.registerRibbonCommand({
  */
 api.registerRibbonCommand({
   id: 'bio.file.new-project',
-  title: () => '新建',
+  title: () => t('host.ribbon.new-project'),
   tab: 'file',
   group: 'file',
-  groupLabel: '文件',
+  groupLabel: () => t('host.ribbon.group-file'),
   order: 5,
   size: 'large',
   icon: NEW_PROJECT_ICON,
@@ -1381,9 +1400,10 @@ shell.registerSettingsSection(modelSettings)
 shell.registerSettingsSection(
   createWorkspaceRootsSection({ injectStylesOnce: api.injectStylesOnce }),
 )
-// 插件管理：宿主级能力（看清单 + 启用/禁用），与下面按插件 schema 派生的
-// 「插件配置」分区是两件事——配置改参数，管理改**装不装**。
-// 插件市场先于「专业套件」「插件管理」展示（order 80）：先发现/安装，再启用/禁用。
+// 插件管理：宿主级能力（看清单 + 启用/禁用），与按插件 schema 派生的
+// 「插件配置」分区是两件事——配置改参数，管理改**装不装**；三个入口
+// 单独归入左侧「插件管理」组。组内市场先于「专业套件」「插件管理」展示
+// （order 80）：先发现/安装，再启用/禁用。
 shell.registerSettingsSection(createPluginMarketSection())
 shell.registerSettingsSection(createSuiteManagerSection())
 shell.registerSettingsSection(createPluginManagerSection())
@@ -1401,8 +1421,8 @@ const syncUpdateBadge = (data) => {
     updateBadgeHandle = shell.registerStatusItem({
       id: 'bio.system.update-badge',
       commandId: 'bio.system.updates',
-      text: () => `可更新 v${latest}`,
-      title: () => `发现 BiO 新版本 v${latest}，点击打开「设置 → 版本与更新」`,
+      text: () => t('host.update.available', { latest }),
+      title: () => t('host.update.title', { latest }),
       order: 890,
       onClick: () => shell.openSettings('bio.system.updates'),
     })
@@ -1443,7 +1463,9 @@ createPluginSettingsSections()
   .then((sections) => {
     for (const section of sections) shell.registerSettingsSection(section)
   })
-  .catch((error) => shell.notify(`读取插件设置失败：${error.message}`, 'error'))
+  .catch((error) =>
+    shell.notify(t('host.notify.settings-load-failed', { message: error.message }), 'error'),
+  )
 
 /**
  * 首屏工作区的决定（含"上次成功打开的工作区"恢复）。
@@ -1485,14 +1507,16 @@ async function resolveInitialWorkspace(profile) {
     }
     if (decision.failure !== null) {
       shell.notify(
-        `上次打开的工作区 ${decision.failure.workspaceId} 已无法打开：${decision.failure.reason}。` +
-          '记录已清除，回退到默认工作区。',
+        t('host.workspace.previous-failed', {
+          workspaceId: decision.failure.workspaceId,
+          reason: decision.failure.reason,
+        }),
         'error',
       )
     }
     return decision
   } catch (error) {
-    shell.notify(`读取工作区列表失败：${error.message}`, 'error')
+    shell.notify(t('host.workspace.list-load-failed', { message: error.message }), 'error')
     return {
       source: 'none',
       workspaceId: null,
@@ -1609,7 +1633,11 @@ async function runWorkbenchSolveInner(options = {}) {
       }),
     })
   } catch (error) {
-    throw new Error(`求解请求失败：${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(
+      t('host.solve.request-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    )
   }
   let payload = null
   try {
@@ -1621,7 +1649,7 @@ async function runWorkbenchSolveInner(options = {}) {
     const message =
       typeof payload?.error === 'string' && payload.error !== ''
         ? payload.error
-        : `求解失败（HTTP ${response.status}）`
+        : t('host.solve.http-failed', { status: response.status })
     throw new Error(message)
   }
   if (
@@ -1631,9 +1659,7 @@ async function runWorkbenchSolveInner(options = {}) {
     typeof payload.cases !== 'object' ||
     Array.isArray(payload.cases)
   ) {
-    throw new Error(
-      '求解响应缺少 cases 每工况结果对象，视口无法落地结果：服务端与客户端版本可能不一致。',
-    )
+    throw new Error(t('host.solve.missing-cases'))
   }
   // 先给视口、再刷新面板：两条通道都拿到**同一份**响应，不会出现"面板算完了、
   // 画布还在上一版"。
@@ -1710,9 +1736,7 @@ async function runWorkbenchSolveStreamInner(options = {}) {
     typeof payload.cases !== 'object' ||
     Array.isArray(payload.cases)
   ) {
-    throw new Error(
-      '求解流结果缺少 cases 每工况结果对象，视口无法落地结果：服务端与客户端版本可能不一致。',
-    )
+    throw new Error(t('host.solve.stream-missing-cases'))
   }
   // 视口事件先发；工作台快照由外层包装直接登记（旧宿主回退整份重读）。
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -1753,7 +1777,11 @@ async function runWorkbenchSolveStagedInner() {
       }),
     })
   } catch (error) {
-    throw new Error(`逐阶段求解请求失败：${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(
+      t('host.solve.staged-request-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    )
   }
   let payload = null
   try {
@@ -1767,7 +1795,7 @@ async function runWorkbenchSolveStagedInner() {
         ? payload.error
         : typeof payload?.error?.message === 'string' && payload.error.message !== ''
           ? payload.error.message
-          : `逐阶段求解失败（HTTP ${response.status}）`
+          : t('host.solve.staged-http-failed', { status: response.status })
     throw new Error(message)
   }
   if (
@@ -1777,9 +1805,7 @@ async function runWorkbenchSolveStagedInner() {
     typeof payload.cases !== 'object' ||
     Array.isArray(payload.cases)
   ) {
-    throw new Error(
-      '逐阶段求解响应缺少 cases 每工况结果对象，视口无法落地阶段结果：服务端与客户端版本可能不一致。',
-    )
+    throw new Error(t('host.solve.staged-missing-cases'))
   }
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
@@ -1883,7 +1909,7 @@ function createWorkbenchBanner() {
       dismiss.type = 'button'
       dismiss.className = 'bio-banner-dismiss'
       dismiss.textContent = '×'
-      dismiss.setAttribute('aria-label', '关闭提示')
+      dismiss.setAttribute('aria-label', t('host.banner.close'))
       dismiss.addEventListener('click', () => {
         node?.remove()
         node = null
@@ -1912,12 +1938,12 @@ async function bindF5SolveShortcut() {
   try {
     shortcuts = await import('/plugins/bio-plugin-struct-workbench/shortcuts.js')
   } catch (error) {
-    shell.notify(`F5 求解快捷键未绑定：${error.message}`, 'error')
+    shell.notify(t('host.shortcut.f5-bind-failed', { message: error.message }), 'error')
     return false
   }
   const { bindSolveShortcut, isCommandDisabled, SOLVE_COMMAND_ID } = shortcuts
   if (typeof bindSolveShortcut !== 'function' || typeof SOLVE_COMMAND_ID !== 'string') {
-    shell.notify('F5 求解快捷键未绑定：shortcuts.js 没有导出预期的接口。', 'error')
+    shell.notify(t('host.shortcut.f5-bad-export'), 'error')
     return false
   }
   bindSolveShortcut({
@@ -1925,7 +1951,7 @@ async function bindF5SolveShortcut() {
     run: () => {
       const button = document.querySelector(`[data-command="${SOLVE_COMMAND_ID}"]`)
       if (button === null) {
-        shell.notify('功能区里没有「选择工况求解」命令：请确认结构工作台客户端插件已加载。', 'error')
+        shell.notify(t('host.shortcut.no-solve-command'), 'error')
         return
       }
       // 按钮 click() 会走功能区自己的可用性判定（禁用时不执行命令）。
@@ -1951,12 +1977,12 @@ async function bindFileShortcutKeys() {
   try {
     shortcuts = await import('/plugins/bio-plugin-struct-workbench/shortcuts.js')
   } catch (error) {
-    shell.notify(`文件快捷键未绑定：${error.message}`, 'error')
+    shell.notify(t('host.shortcut.file-bind-failed', { message: error.message }), 'error')
     return false
   }
   const { bindFileShortcuts, FILE_COMMAND_IDS } = shortcuts
   if (typeof bindFileShortcuts !== 'function' || FILE_COMMAND_IDS === undefined) {
-    shell.notify('文件快捷键未绑定：shortcuts.js 没有导出预期的接口。', 'error')
+    shell.notify(t('host.shortcut.file-bad-export'), 'error')
     return false
   }
   try {
@@ -1965,10 +1991,7 @@ async function bindFileShortcutKeys() {
       runCommand: (commandId) => {
         const button = document.querySelector(`[data-command="${commandId}"]`)
         if (button === null) {
-          shell.notify(
-            `功能区里没有命令 ${commandId}：请确认结构工作台客户端插件已加载。`,
-            'error',
-          )
+          shell.notify(t('host.shortcut.no-command', { commandId }), 'error')
           return
         }
         // 按钮 click() 会走功能区自己的可用性判定；命令内部再兜 try/catch。
@@ -1976,7 +1999,7 @@ async function bindFileShortcutKeys() {
       },
     })
   } catch (error) {
-    shell.notify(`文件快捷键未绑定：${error.message}`, 'error')
+    shell.notify(t('host.shortcut.file-bind-failed', { message: error.message }), 'error')
     return false
   }
   return true
@@ -1996,10 +2019,6 @@ const PROFILE_SWITCH_ICON =
 /** 切换中的界面状态：命令禁用 + 文案「正在切换…」，防连点。 */
 const profileSwitchState = { switching: false }
 
-/** 有未保存标记时的二次确认原文（与产品行为一致：切换会关闭项目）。 */
-const PROFILE_SWITCH_UNSAVED_CONFIRM =
-  '切换将关闭当前项目，未保存修改会丢失。\n\n确定切换到所选专业吗？'
-
 /**
  * 「切换专业」对话框：列出全部 profile（名称 + 当前标记）。
  *
@@ -2015,7 +2034,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
   try {
     handle = api.openDialog({
       id: 'bio.profile.switch',
-      title: '切换专业',
+      title: t('host.profile.title'),
       // 720（wide 档）：5 个专业（含 BIM）排得下一行；620 时第 5 个会换行。
       width: 720,
       // 不写死高度：专业数会随套件增加（BIM 是第 5 个），固定 278 会把第二行
@@ -2023,7 +2042,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       modal: true,
     })
   } catch (error) {
-    api.notify(`打开「切换专业」失败：${error.message}`, 'error')
+    api.notify(t('host.profile.open-failed', { message: error.message }), 'error')
     return
   }
   const body = handle.body
@@ -2042,8 +2061,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
   body.append(
     el(
       'div',
-      '切换专业会重新装配服务端插件，并整页重载界面。当前打开的项目会关闭；' +
-        '未保存的修改会丢失。',
+      t('host.profile.description'),
       'font:12px/1.6 system-ui,sans-serif;color:var(--bio-muted)',
     ),
   )
@@ -2082,21 +2100,21 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     if (documentDirty) {
       // P155：统一消息对话框（模态、深色主题、红色主操作），不再用浏览器原生 confirm。
       const confirmed = await confirmDialog({
-        title: '切换专业',
-        message: PROFILE_SWITCH_UNSAVED_CONFIRM,
-        detail: '切换后界面会按新专业重新装配；未保存的文档改动会丢失。',
-        confirmLabel: '放弃修改并切换',
-        cancelLabel: '留在当前专业',
+        title: t('host.profile.title'),
+        message: t('host.profile.unsaved-confirm'),
+        detail: t('host.profile.confirm-detail'),
+        confirmLabel: t('host.profile.confirm-ok'),
+        cancelLabel: t('host.profile.confirm-cancel'),
         tone: 'danger',
       })
       if (!confirmed) {
-        status.textContent = '已取消切换：当前专业与项目保持不变。'
+        status.textContent = t('host.profile.cancelled')
         return
       }
     }
     profileSwitchState.switching = true
     setBusy(true)
-    status.textContent = '正在切换…'
+    status.textContent = t('host.profile.switching')
     shell.ribbon.refresh()
     let response
     try {
@@ -2108,7 +2126,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
         body: JSON.stringify({ profileId, confirm: true }),
       })
     } catch (error) {
-      const message = `切换请求失败：${error instanceof Error ? error.message : String(error)}`
+      const message = t('host.profile.request-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      })
       status.textContent = message
       profileSwitchState.switching = false
       setBusy(false)
@@ -2116,9 +2136,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       // P155：切换失败会让界面停在"看起来切换了、其实没有"的中间态，
       // 只写状态行容易被忽略；用统一消息对话框把原因与下一步说清楚。
       await alertDialog({
-        title: '切换专业失败',
+        title: t('host.profile.failed-title'),
         message,
-        detail: '当前专业与项目保持不变。检查服务端日志或网络后重试。',
+        detail: t('host.profile.failed-detail'),
       })
       return
     }
@@ -2135,7 +2155,8 @@ function openProfileSwitchDialog({ api, shell, profile }) {
           : typeof payload?.error === 'string' && payload.error !== ''
             ? payload.error
             : ''
-      const message = fromError === '' ? `切换失败（HTTP ${response.status}）` : fromError
+      const message =
+        fromError === '' ? t('host.profile.http-failed', { status: response.status }) : fromError
       // 服务端 message 是可操作原文（例如"正在切换/需要确认/装配失败原因"），
       // 原样显示，不在客户端改写成笼统的"切换失败"。
       status.textContent = message
@@ -2144,14 +2165,14 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       shell.ribbon.refresh()
       // P155：同上——失败要阻断，交给统一消息对话框。
       await alertDialog({
-        title: '切换专业失败',
+        title: t('host.profile.failed-title'),
         message,
-        detail: '当前专业与项目保持不变。',
+        detail: t('host.profile.failed-detail-simple'),
       })
       return
     }
 
-    status.textContent = '切换成功，正在重新加载…'
+    status.textContent = t('host.profile.success')
     // **整页重载到根路径**：保留旧 `?workspace=` 会让新 profile 下可能 404
     // （cad-only 没有结构夹具）。旧界面/旧插件实例由浏览器整页卸载丢弃，
     // 这正是产品行为（不做原地热切换）。
@@ -2188,6 +2209,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 
   for (const item of rows) {
     const current = item.id === currentId
+    const displayName = localizeConfigText(item.name)
     const row = el(
       'button',
       undefined,
@@ -2207,7 +2229,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       ? 'bio-profile-switch-row is-current'
       : 'bio-profile-switch-row'
     row.dataset.profileId = item.id
-    row.title = current ? '当前正在使用的专业' : `切换到 ${item.name}`
+    row.title = current
+      ? t('host.profile.current')
+      : t('host.profile.switch-to', { name: displayName })
     row.disabled = current
     row.setAttribute('aria-pressed', current ? 'true' : 'false')
     if (current) row.setAttribute('aria-current', 'true')
@@ -2215,7 +2239,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     icon.innerHTML = glyphFor(item.id)
     const label = el(
       'span',
-      item.name,
+      displayName,
       'max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
         (current ? 'font-weight:600' : ''),
     )
@@ -2231,7 +2255,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
   const footer = el('div', undefined, 'display:flex;justify-content:flex-end')
   const cancel = el(
     'button',
-    '取消',
+    t('host.profile.cancel'),
     'height:26px;padding:0 14px;font:12px system-ui,sans-serif',
   )
   cancel.type = 'button'
@@ -2252,15 +2276,16 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 function registerProfileSwitchCommand({ api, shell, profile }) {
   api.registerRibbonCommand({
     id: 'bio.profile.switch',
-    title: () => (profileSwitchState.switching ? '正在切换…' : '切换套件'),
+    title: () =>
+      profileSwitchState.switching ? t('host.profile.switching') : t('host.profile.command-title'),
     tab: 'file',
     group: 'system',
-    groupLabel: '系统',
+    groupLabel: () => t('host.profile.group-system'),
     order: 90,
     size: 'small',
     icon: PROFILE_SWITCH_ICON,
     enabled: () => !profileSwitchState.switching,
-    disabledReason: () => '正在切换专业，页面即将重新加载…',
+    disabledReason: () => t('host.profile.command-disabled'),
     run: () => openProfileSwitchDialog({ api, shell, profile }),
   })
 }
@@ -2268,7 +2293,9 @@ function registerProfileSwitchCommand({ api, shell, profile }) {
 /** 读取 profile 并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
-  if (!response.ok) throw new Error(`读取 profile 失败（HTTP ${response.status}）`)
+  if (!response.ok) {
+    throw new Error(t('host.profile.read-failed', { status: response.status }))
+  }
   const profile = await response.json()
 
   // 插件装配前把 profile 挂到 facade：CAD 用它决定是否注册自己的功能区页签。
@@ -2279,9 +2306,10 @@ async function assemble() {
   // 把 AI 禁用了）：否则界面会留一个点了没反应的输入框（看起来像 AI 插件坏了）。
   if (profile.capabilities?.ai !== true) shell.setSlotVisible('ai', false)
 
+  const profileName = localizeConfigText(profile.profile.name)
   const subtitle = document.querySelector('.bio-rail-subtitle')
-  if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`
-  document.title = `BiO · ${profile.profile.name}`
+  if (subtitle) subtitle.textContent = `Building-in-One · ${profileName}`
+  document.title = `BiO · ${profileName}`
 
   // 切换专业的入口：只要服务端给出多于一个 profile 就注册。放在能力分支之外
   // ——cad-only 下没有结构工作台，但同样需要切回结构的入口。
@@ -2491,7 +2519,7 @@ async function assemble() {
     // 点亮标记——要做到"任何修改"必须由服务端提供变更序号/命令栈摘要，
     // 客户端拿现有快照无法可靠判断。
     let unsaved = false
-    const UNSAVED_TEXT = '● 未保存'
+    const UNSAVED_TEXT = () => t('host.status.unsaved')
     let workbenchStatusText = ''
     let pluginStatusText = ''
     let pluginStatusAt = 0
@@ -2504,9 +2532,10 @@ async function assemble() {
      * "耗时 + 提示数"）。所以求解摘要一律让位给工作台状态；工作台状态
      * 不存在（没装工作台）时才显示它。
      */
-    const SOLVE_SUMMARY = /^(?:逐阶段)?求解 .* ms$/
+    // 中文与英文状态都要识别：插件文案随 locale 变，摘要判定不能只认中文。
+    const SOLVE_SUMMARY = /^(?:(?:逐阶段)?求解 .* ms|(?:Staged solve|Solved in) .* ms)$/
     const isEditOnlyStatus = (status) =>
-      status.startsWith('只能编辑') || status.startsWith('Edit only')
+      status.startsWith(t('status.editOnly')) || status.startsWith('Edit only')
     const publishStatus = () => {
       const solveSummary = SOLVE_SUMMARY.test(pluginStatusText)
       const commandFresh =
@@ -2515,7 +2544,7 @@ async function assemble() {
         commandFresh && !isEditOnlyStatus(workbenchStatusText)
           ? pluginStatusText
           : selectStatusText(pluginStatusText, workbenchStatusText)
-      const marked = unsaved ? `${UNSAVED_TEXT}${text === '' ? '' : ` · ${text}`}` : text
+      const marked = unsaved ? `${UNSAVED_TEXT()}${text === '' ? '' : ` · ${text}`}` : text
       // 锁定**不写**状态栏文字：锁状态由状态栏最左侧的按钮本身表达（文案在
       // 「锁定/解锁」之间切换、锁定时变红）。用户裁决：有这个按钮就不需要
       // 对应的文字状态说明；这里只保留「● 未保存」与求解/操作回执。
@@ -2688,7 +2717,7 @@ async function assemble() {
       await structWorkbench.ready()
     } catch (error) {
       // 数据源仍挂在那里：面板会显示读取失败的原因，而不是假装没有数据。
-      shell.notify(`结构工作台首屏快照读取失败：${error.message}`, 'error')
+      shell.notify(t('host.workspace.snapshot-load-failed', { message: error.message }), 'error')
     }
 
     // 首屏：宿主打开默认工作区与**装载客户端插件**并行。
@@ -2803,14 +2832,20 @@ async function assemble() {
       } else if (initialDecision.source === 'stored') {
         // 探针能读、但工作台打开失败（文档内容坏了等）：记录同样不可信，清掉。
         clearLastWorkspace()
-        const reason = initialResult?.readError ?? initialResult?.openError ?? '未知原因'
+        const reason =
+          initialResult?.readError ?? initialResult?.openError ?? t('host.startup.workspace-unknown')
         shell.notify(
-          `上次打开的工作区 ${initialWorkspaceId} 打不开：${reason}。记录已清除，请重新打开工作区。`,
+          t('host.startup.workspace-failed', {
+            workspaceId: initialWorkspaceId,
+            reason,
+          }),
           'error',
         )
         showWorkbenchBanner(
-          `上次打开的工作区 ${initialWorkspaceId} 打不开（${reason}）；记录已清除，` +
-            '请从右侧「工作区」重新打开一个项目。',
+          t('host.startup.workspace-banner', {
+            workspaceId: initialWorkspaceId,
+            reason,
+          }),
         )
       }
     }
@@ -2819,11 +2854,13 @@ async function assemble() {
       // 持久横幅给出可读原因——这正是"请打开工作区"的落点。
       const { workspaceId, reason } = initialDecision.failure
       const fallback = initialDecision.workspaceId
+      const separator = String(getLocale()).toLowerCase().startsWith('en') ? ' ' : ''
       showWorkbenchBanner(
-        `上次打开的工作区 ${workspaceId} 已无法打开（${reason}）；记录已清除。` +
+        t('host.startup.workspace-banner-failure', { workspaceId, reason }) +
+          separator +
           (fallback === null
-            ? '当前没有可打开的工作区，请检查工作区配置。'
-            : `已回退到默认工作区 ${fallback}，请从右侧「工作区」重新选择。`),
+            ? t('host.startup.workspace-banner-no-fallback')
+            : t('host.startup.workspace-banner-fallback', { fallback })),
       )
     }
   }
@@ -2849,7 +2886,10 @@ async function assemble() {
   // 加载失败要如实报告：一个插件炸了不该让整个应用白屏，
   // 但也不能悄悄少一块界面。
   for (const failure of result.failed) {
-    shell.notify(`客户端插件 ${failure.id} 加载失败：${failure.reason}`, 'error')
+    shell.notify(
+      t('host.plugin.client-load-failed', { id: failure.id, reason: failure.reason }),
+      'error',
+    )
     console.error('[bio] 客户端插件加载失败', failure)
   }
   // 失败信息也要持久留在界面上：toast 会消失，而"少了半块界面"不该消失
@@ -2860,15 +2900,26 @@ async function assemble() {
       'padding:var(--bio-space-2) var(--bio-space-3);border-radius:var(--bio-radius-md);background:var(--bio-panel);border:1px solid var(--bio-error);' +
       'color:var(--bio-error-text);box-shadow:var(--bio-shadow-strong);font:12px system-ui,sans-serif;max-width:70vw'
     banner.textContent =
-      `${result.failed.length} 个客户端插件加载失败：` +
-      result.failed.map((item) => `${item.id}（${item.reason}）`).join('；')
+      t('host.plugin.load-banner', {
+        count: result.failed.length,
+        items: result.failed
+          .map((item) =>
+            t('host.plugin.load-item', { id: item.id, reason: item.reason }),
+          )
+          .join(listSeparator()),
+      })
     document.body.append(banner)
   }
   for (const item of profile.failed ?? []) {
-    shell.notify(`插件装配失败 ${item.id}：${item.reason}`, 'error')
+    shell.notify(
+      t('host.plugin.assemble-failed', { id: item.id, reason: item.reason }),
+      'error',
+    )
   }
   for (const item of profile.degraded ?? []) {
-    shell.notify(`插件降级 ${item.id}：缺 ${item.missing.join(', ')}`)
+    shell.notify(
+      t('host.plugin.degraded', { id: item.id, missing: item.missing.join(', ') }),
+    )
   }
 
   return { profile, result }
@@ -2896,7 +2947,9 @@ function applyUrlParams() {
       // 旧别名 members / loads 指向已移除的面板，删除别名后 `tab` 会原样传给
       // `openPanel`。这类**不带点的短名**只可能来自旧分享链接，静默退回默认
       // 布局，不弹「没有面板」；真正的面板 id 带 `<plugin-id>.` 前缀，打错仍要报。
-      if (tab.includes('.')) shell.notify(`当前 profile 没有面板 ${panelId}`, 'error')
+      if (tab.includes('.')) {
+        shell.notify(t('host.panel.missing', { panelId }), 'error')
+      }
     }
   }
   const settingsParam = params.get('settings')
@@ -2908,8 +2961,9 @@ function applyUrlParams() {
 assemble()
   .then(() => applyUrlParams())
   .catch((error) => {
-    shell.notify(`启动失败：${error.message}`, 'error')
-    shell.setStatus(`启动失败：${error.message}`)
+    const message = t('host.startup.failed', { message: error.message })
+    shell.notify(message, 'error')
+    shell.setStatus(message)
   })
 
 globalThis.bioDemo = { shell }

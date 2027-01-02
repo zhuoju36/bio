@@ -22,6 +22,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION_COORDINATE,
+  migrateDocumentToCurrent,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -409,7 +410,9 @@ function makeDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
  * 是两件事：构造只发生在测试夹具边界，导出读到的就是真实的 joints 表。
  */
 function makeDocumentV7(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
-  return v8Document(makeDocument(overrides))
+  // 夹具仍是 v6 形状；经当前迁移入口归一，旧 Link 的六刚度在**迁移**阶段
+  // 变成 linkProperties / linkPropertyId，导出器本身不消费成员级 stiffness。
+  return migrateDocumentToCurrent(v8Document(makeDocument(overrides)))
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
@@ -1110,7 +1113,7 @@ test('排除项：体块 / 变截面 / 刚性连接逐类计数；Link 导出为
   assert.equal(skipped.get('member-solid-not-exported'), 1)
   assert.equal(skipped.get('frame-taper-not-exported'), 1)
   assert.equal(skipped.get('rigid-link-not-exported'), 1)
-  // Link 构件 + 只有 stiffness 的旧 Link 合成 linear 属性后导出。
+  // 夹具里的旧六刚度 Link 经迁移归一为 linkPropertyId 后导出（不是导出器 fallback）。
   assert.equal(skipped.get('link-not-exported'), undefined)
   assert.equal(result.stats.links, 1)
   assert.equal(result.stats.linkProperties, 1)
@@ -1127,6 +1130,29 @@ test('排除项：体块 / 变截面 / 刚性连接逐类计数；Link 导出为
   const loadOnly = rowBy(assignments, 'Area', '1012')
   assert.equal(field(loadOnly, 'Section'), 'None')
   assert.equal(field(loadOnly, 'MatProp'), 'Default')
+})
+
+test('Link 无 linkPropertyId：不从内联 stiffness 合成属性，跳过并计数', () => {
+  const base = makeDocumentV7()
+  const legacy: ProjectDocumentV8 = {
+    ...base,
+    linkProperties: [],
+    members: base.members.map((member) => {
+      if (member.kind !== 'link') return member
+      const { linkPropertyId: _linkPropertyId, ...rest } = member
+      void _linkPropertyId
+      return {
+        ...rest,
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+      } as unknown as DocumentMemberV8
+    }),
+  }
+
+  const result = documentToS2k(legacy)
+  assert.equal(result.stats.links, 0, '没有 linkPropertyId 的 Link 不得被导出')
+  assert.equal(result.stats.linkProperties, 0, '不得为内联 stiffness 合成 Link 属性')
+  assert.equal(result.skipped.find((group) => group.code === 'link-property-missing')?.count, 1)
+  assert.equal(result.text.includes('CONNECTIVITY - LINK'), false, '没有可导出的 Link 时不写 Link 表')
 })
 
 test('空模型：只有体块 / 变截面 → S2kExportError s2k-nothing-to-export（含 skipped）', () => {

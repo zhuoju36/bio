@@ -41,13 +41,12 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.dialog.roots-load-failed': '读取工作区根目录失败：{message}',
     'file.dialog.no-roots': '还没有工作区根目录；请先在「设置 → 工作区根目录」里添加一个。',
     'file.dialog.up': '上一级',
-    'file.dialog.root': '根目录',
     'file.dialog.loading': '正在读取目录…',
     'file.dialog.empty': '这个文件夹里没有子文件夹',
     'file.dialog.truncated': '目录项过多，只显示前 500 项',
     'file.dialog.name': '项目名',
     'file.dialog.name-placeholder': '例如：测试项目',
-    'file.dialog.preview': '将创建',
+    'file.dialog.preview-line': '将创建：{path}',
     'file.dialog.cancel': '取消',
     'file.dialog.create': '创建',
     'file.dialog.creating': '正在创建…',
@@ -63,6 +62,10 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.dialog.no-fetch': '当前环境没有 fetch，无法新建项目。',
     'file.dialog.list-load-failed': '读取目录失败：{message}',
     'file.dialog.bad-create-response': '创建项目的响应缺少 id/name/path，请检查服务端版本。',
+    'file.dialog.bad-list-response': '响应不是 { ok: true, entries }',
+    'file.dialog.shell-register-failed':
+      '项目已创建（{path}），但界面登记失败：{message}；请刷新页面。',
+    'file.error.unreadable': '<无法显示的错误>',
   },
   'en-US': {
     'file.new-project': 'New',
@@ -75,13 +78,12 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.dialog.roots-load-failed': 'Reading workspace roots failed: {message}', // needs-review
     'file.dialog.no-roots': 'No workspace roots yet; add one in Settings → Workspace roots first.', // needs-review
     'file.dialog.up': 'Up', // needs-review
-    'file.dialog.root': 'Root', // needs-review
     'file.dialog.loading': 'Reading the folder…', // needs-review
     'file.dialog.empty': 'No subfolders in this folder', // needs-review
     'file.dialog.truncated': 'Too many entries; showing the first 500', // needs-review
     'file.dialog.name': 'Project name', // needs-review
     'file.dialog.name-placeholder': 'e.g. Test project', // needs-review
-    'file.dialog.preview': 'Will create', // needs-review
+    'file.dialog.preview-line': 'Will create: {path}',
     'file.dialog.cancel': 'Cancel', // needs-review
     'file.dialog.create': 'Create', // needs-review
     'file.dialog.creating': 'Creating…', // needs-review
@@ -97,6 +99,10 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.dialog.no-fetch': 'This environment has no fetch; cannot create a project.', // needs-review
     'file.dialog.list-load-failed': 'Reading the folder failed: {message}', // needs-review
     'file.dialog.bad-create-response': 'The create-project response lacks id/name/path; check the server version.', // needs-review
+    'file.dialog.bad-list-response': 'The response is not { ok: true, entries }',
+    'file.dialog.shell-register-failed':
+      'Project created ({path}), but registering it in the interface failed: {message}; refresh the page.',
+    'file.error.unreadable': '<error could not be displayed>',
   },
 }
 
@@ -139,7 +145,7 @@ export function messageOf(error) {
   try {
     return String(error)
   } catch {
-    return '<无法显示的错误>'
+    return t('file.error.unreadable')
   }
 }
 
@@ -337,7 +343,9 @@ export async function fetchProjectDirectories({
     return {
       ok: false,
       status: response.status,
-      message: t('file.dialog.list-load-failed', { message: '响应不是 { ok: true, entries }' }),
+      message: t('file.dialog.list-load-failed', {
+        message: t('file.dialog.bad-list-response'),
+      }),
     }
   }
   return {
@@ -483,7 +491,10 @@ export async function createProjectFlow({
     // 已经写盘了：这里失败只能如实报告，不能回滚一个成功的项目。
     return {
       ok: false,
-      message: `项目已创建（${created.path}），但界面登记失败：${messageOf(error)}；请刷新页面。`,
+      message: t('file.dialog.shell-register-failed', {
+        path: created.path,
+        message: messageOf(error),
+      }),
     }
   }
   try {
@@ -685,9 +696,9 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
     }
   }
   const updatePreview = () => {
-    previewLine.textContent =
-      `${t('file.dialog.preview')}：` +
-      projectPathPreview(currentPath, nameInput.value, rootName)
+    previewLine.textContent = t('file.dialog.preview-line', {
+      path: projectPathPreview(currentPath, nameInput.value, rootName),
+    })
   }
   const renderRootSelect = () => {
     rootSelect.textContent = ''

@@ -1,5 +1,5 @@
 /**
- * 对象页签（节点 / 框架 / 面 / 体块 / 连接）命令契约：五组、顺序、选中过滤、
+ * 对象页签（节点 / 框架 / 面 / 体块）命令契约：四组、顺序、选中过滤、
  * 空选 / 求解中禁用原因、锁定态允许打开查看、run 打开哪个对话框。
  *
  * 这些是用户能看见的决策点：按钮在不在、灰不灰、为什么灰、点了开哪个窗口。
@@ -52,7 +52,6 @@ const EXPECTED_COMMANDS = [
   'struct.assign.surface-reverse-axes',
   'struct.assign.solid-section',
   'struct.assign.solid-analysis-hint',
-  'struct.assign.link-stiffness',
 ]
 
 /** 一份用来测命令的文档：框架 + 面 + 体块 + 支座 + 连接。 */
@@ -163,7 +162,7 @@ function commandsOf(store, options = {}) {
   return { api, commands, byId }
 }
 
-test('对象页签：注册 20 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 19 条命令，四组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -179,7 +178,7 @@ test('对象页签：注册 20 条命令，五组各归对应页签，顺序与�
     }
     if (id.startsWith('struct.assign.surface-')) return OBJECT_TABS.surfaces
     if (id.startsWith('struct.assign.solid-')) return OBJECT_TABS.solids
-    return OBJECT_TABS.links
+    return undefined
   }
   for (const command of commands) {
     assert.equal(command.tab, tabOf(command.id), `${command.id} 页签`)
@@ -190,7 +189,6 @@ test('对象页签：注册 20 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 14)
   // 弹簧与支座相邻：同在节点页「指定」组，order 紧接支座。
   const support = commands.find((command) => command.id === 'struct.assign.node-constraints')
@@ -212,7 +210,10 @@ test('对象页签：注册 20 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-reverse-axes').order, 33)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-section').order, 40)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
+  // v10：连接只引用属性库，不再有「指定连接刚度」命令，也不留空的 links 分组。
+  assert.equal(commands.some((command) => command.id === 'struct.assign.link-stiffness'), false)
+  assert.equal(commands.some((command) => command.title() === '刚度'), false)
+  assert.equal(Object.hasOwn(OBJECT_TABS, 'links'), false)
 })
 
 test('P14：框架 / 面的「指定截面」在「指定」组第一个，且是大按钮；其余仍是 small', () => {
@@ -250,7 +251,6 @@ test('指定页：空选时每条命令都禁用，并给出"先选择…"的可
   assert.match(byId.get('struct.assign.surface-section').disabledReason(), /先选择面构件/)
   assert.match(byId.get('struct.assign.solid-section').disabledReason(), /先选择体块构件/)
   assert.match(byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)
-  assert.match(byId.get('struct.assign.link-stiffness').disabledReason(), /先选择一条连接/)
 })
 
 test('指定页：选中框架只启用框架组，其它组仍禁用', () => {

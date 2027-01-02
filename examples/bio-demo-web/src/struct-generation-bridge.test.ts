@@ -16,6 +16,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import {
   DOCUMENT_REPLACED_EVENT,
   createHttpStructWorkbenchSource,
@@ -484,4 +486,30 @@ test('重做被拒绝（409）：原因原样交出，不 reload、不广播', a
   assert.match(result.error?.message ?? '', /没有可重做的操作/)
   assert.equal(reloads, 0)
   assert.equal(notified, 0)
+})
+
+test('生成文案：英文 locale 下缺 preview 的错误为英文，切回中文恢复', async () => {
+  setLocale('en-US')
+  try {
+    const fake = createFakeFetch(() => ({ status: 200, payload: {} }))
+    const result = (await createStructGenerationClient({
+      fetch: fake.fetch,
+    }).previewGeneration({})) as unknown as {
+      ok: boolean
+      error?: { message: string }
+    }
+    assert.equal(result.ok, false)
+    assert.match(result.error?.message ?? '', /lacks a preview field/u)
+    assert.match(result.error?.message ?? '', /POST \/api\/struct\/preview-generate/u)
+  } finally {
+    setLocale('zh-CN')
+  }
+  const fake = createFakeFetch(() => ({ status: 200, payload: {} }))
+  const result = (await createStructGenerationClient({
+    fetch: fake.fetch,
+  }).previewGeneration({})) as unknown as {
+    ok: boolean
+    error?: { message: string }
+  }
+  assert.match(result.error?.message ?? '', /缺少 preview 字段/u)
 })

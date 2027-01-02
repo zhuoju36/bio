@@ -17,6 +17,8 @@
  *    不会因为注册表里恰好有更长的 id 把它挤下去。
  */
 
+import { t } from './i18n.js'
+
 /** 帮助/列表的触发字符；`?co` 这种带前缀的写法列出匹配项。 */
 export const COMMANDLINE_HELP_TOKEN = '?'
 
@@ -148,7 +150,7 @@ export function parseCommandLine(input) {
   return {
     kind: 'unknown',
     token: raw,
-    message: `未知命令「${raw}」。输入 ? 查看命令列表。`,
+    message: t('cad3d.commandline.unknown-command-p0-type-for-the-command-list', { p0: raw }),
   }
 }
 
@@ -250,7 +252,7 @@ export function commandCandidates(prefix, catalog) {
  */
 export function formatCommandHelp(candidates) {
   const rows = Array.isArray(candidates) ? candidates : []
-  if (rows.length === 0) return '没有匹配的命令。'
+  if (rows.length === 0) return t('cad3d.commandline.no-matching-commands')
   const labels = rows.map((row) =>
     row.aliases.length > 0 ? row.aliases.join(' / ') : row.id,
   )
@@ -259,15 +261,16 @@ export function formatCommandHelp(candidates) {
     const title = row.title.replace(/…+$/, '')
     return `${labels[index].padEnd(width)}  ${title}`
   })
-  return [`命令（共 ${rows.length} 条，输入别名后回车）：`, ...lines].join('\n')
+  return [t('cad3d.commandline.commands-p0-total-type-an-alias-and-press-enter', { p0: rows.length }), ...lines].join('\n')
 }
 
 /** 输入框上方补全下拉的硬上限：再多会把画布挡掉半屏，Rhino 也只显示一小列。 */
 export const COMMANDLINE_COMPLETION_LIMIT = 8
 
-/** 空输入回车且没有成功历史时的提示；保持命令行打开，用户能继续输入。 */
-export const COMMANDLINE_REPEAT_EMPTY_HINT =
-  '没有可重复的命令：先执行一条命令（例如 l / cp / ze），再按 Enter。'
+/** 空输入回车且没有成功历史时的提示；函数以便语言切换后现算。 */
+export function commandLineRepeatEmptyHint() {
+  return t('cad3d.commandline.nothing-to-repeat-run-a-command-first-for')
+}
 
 /** 别名表 → 命令 id 的别名列表；`aliases` 由调用方传入（内置 + 自定义合并后）。 */
 function aliasesByCommandIdFrom(aliases) {

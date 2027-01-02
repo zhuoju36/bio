@@ -23,13 +23,26 @@
  * 原语；本文件不再自己拼 `.bio-settings-card*` DOM，也不写内联样式。
  */
 import { getLocale, registerCatalog, subscribeLocale, t } from '@building-in-one/bio-i18n'
+import { localizeConfigSchema, localizeConfigText } from './settings-config-text.js'
 
 
 // 应用级设置页自己的卡片标题（插件配置卡片用）。
-registerCatalog('demo-settings-sections', {
+export const SETTINGS_SECTIONS_MESSAGES = {
   'zh-CN': {
     'demo.settings.connection': '连接',
     'demo.settings.actions': '操作',
+    'demo.settings.actions.instant': '改动即时生效，不需要重启',
+    'demo.settings.save.saving': '保存中…',
+    'demo.settings.save.failed': '保存失败',
+    'demo.settings.save.applied': '已生效',
+    'demo.settings.reset.button': '恢复默认',
+    'demo.settings.reset.inProgress': '恢复中…',
+    'demo.settings.reset.failed': '恢复失败',
+    'demo.settings.reset.done': '已恢复默认',
+    'demo.settings.load.failed': '读取设置失败（HTTP {status}）',
+    'demo.settings.response.invalid': '返回体不是对象',
+    'demo.settings.ai.test.httpFailed': '测试连接失败（HTTP {status}）',
+    'demo.settings.ai.test.no-reason': '测试连接失败：服务端没有给出原因',
     'demo.settings.ai.models-title': '模型与推理',
     'demo.settings.ai.model': '模型',
     'demo.settings.ai.model-default': '按服务商默认（{model}）',
@@ -389,6 +402,8 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.installBtn': '下载/校验运行时',
     'demo.settings.python.installing': '正在下载 Pyodide 运行时…',
     'demo.settings.python.installed': 'Pyodide v{version} 已下载并校验通过。',
+    'demo.settings.python.notReadyDetail':
+      'Pyodide 运行时未就绪（目录：{dir}，缺少：{missing}）。请在「设置 → Python 沙箱」下载运行时，或联系管理员准备离线运行时。',
     'demo.settings.python.installFailed': '下载失败：{message}',
     'demo.settings.python.clearCacheBtn': '清理默认缓存',
     'demo.settings.python.clearing': '正在清理默认缓存…',
@@ -400,10 +415,33 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.source.cache': '本地缓存目录',
     'demo.settings.python.source.package': '本地 npm 包（pyodide）',
     'demo.settings.python.source.missing': '未安装',
+    'demo.settings.model.title': '模型与单位',
+    'demo.settings.model.description':
+      '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+    'demo.settings.model.length-unit.label': '长度单位',
+    'demo.settings.model.length-unit.value': '米（m）',
+    'demo.settings.model.section-notation.label': '截面记号',
+    'demo.settings.model.section-notation.value': '毫米（解析时一次换算）',
+    'demo.settings.model.coordinates.label': '坐标系',
+    'demo.settings.model.coordinates.value': '右手系，Z 轴向上',
+    'demo.settings.model.dof.label': '自由度',
+    'demo.settings.model.dof.value': '每节点 6 个自由度（3 平动 + 3 转动）',
   },
   'en-US': {
     'demo.settings.connection': 'Connection',
     'demo.settings.actions': 'Actions',
+    'demo.settings.actions.instant': 'Changes apply immediately; no restart needed.',
+    'demo.settings.save.saving': 'Saving…',
+    'demo.settings.save.failed': 'Save failed',
+    'demo.settings.save.applied': 'Applied',
+    'demo.settings.reset.button': 'Restore defaults',
+    'demo.settings.reset.inProgress': 'Restoring…',
+    'demo.settings.reset.failed': 'Restore failed',
+    'demo.settings.reset.done': 'Defaults restored',
+    'demo.settings.load.failed': 'Failed to load settings (HTTP {status})',
+    'demo.settings.response.invalid': 'Response body is not an object',
+    'demo.settings.ai.test.httpFailed': 'Connection test failed (HTTP {status})',
+    'demo.settings.ai.test.no-reason': 'Connection test failed: the server gave no reason',
     'demo.settings.ai.models-title': 'Model & reasoning', // needs-review
     'demo.settings.ai.model': 'Model', // needs-review
     'demo.settings.ai.model-default': 'Provider default ({model})', // needs-review
@@ -719,6 +757,12 @@ registerCatalog('demo-settings-sections', {
       'In-app auto-update is unavailable for this desktop build (Windows x64 / macOS arm64 installers only).',
     'demo.settings.updates.desktopUnsupportedDevelopment':
       'Source runs cannot update in place; use an official desktop installer.',
+    'demo.settings.updates.desktopUnsupportedPortable':
+      'This is the portable Windows build, which cannot be updated in place. Click "Open release page" to download the new version and replace this copy.',
+    'demo.settings.updates.desktopUnsupportedUnsignedMac':
+      'This preview macOS build is not code-signed, so in-app auto-update is unavailable. Click "Open release page" to download the DMG and replace the app manually.',
+    'demo.settings.updates.desktopUnsupportedInvalidConfig':
+      'The custom update source is invalid (only https:// is supported). Fix the environment variable or click "Open release page" to download manually.',
     'demo.settings.updates.desktopUnsupportedComponent':
       'The desktop update component is missing. Reinstall the latest desktop installer.',
     'demo.settings.updates.checkError': 'Update check failed: {message}',
@@ -759,6 +803,8 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.installBtn': 'Download & verify runtime',
     'demo.settings.python.installing': 'Downloading Pyodide runtime…',
     'demo.settings.python.installed': 'Pyodide v{version} downloaded and verified.',
+    'demo.settings.python.notReadyDetail':
+      'Pyodide runtime is not ready (directory: {dir}; missing: {missing}). Download it from “Settings → Python Sandbox” or ask an administrator to provide an offline runtime.',
     'demo.settings.python.installFailed': 'Download failed: {message}',
     'demo.settings.python.clearCacheBtn': 'Clear default cache',
     'demo.settings.python.clearing': 'Clearing default cache…',
@@ -770,14 +816,32 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.source.cache': 'Local cache directory',
     'demo.settings.python.source.package': 'Local npm package (pyodide)',
     'demo.settings.python.source.missing': 'Not installed',
+    'demo.settings.model.title': 'Model & units',
+    'demo.settings.model.description':
+      'Platform conventions (L1s shared base services), not owned by any single discipline plugin.',
+    'demo.settings.model.length-unit.label': 'Length unit',
+    'demo.settings.model.length-unit.value': 'Meters (m)',
+    'demo.settings.model.section-notation.label': 'Section notation',
+    'demo.settings.model.section-notation.value': 'Millimeters (converted once when parsed)',
+    'demo.settings.model.coordinates.label': 'Coordinate system',
+    'demo.settings.model.coordinates.value': 'Right-handed, Z axis up',
+    'demo.settings.model.dof.label': 'Degrees of freedom',
+    'demo.settings.model.dof.value': '6 DOF per node (3 translations + 3 rotations)',
   },
-})
+}
+
+registerCatalog('demo-settings-sections', SETTINGS_SECTIONS_MESSAGES)
 
 /** 模型与单位（平台级约定，只读）。 */
 export const modelSettings = {
   id: 'bio.model',
-  title: '模型与单位',
-  description: '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+  // 用 getter 而不是模块加载时求值：切换语言后设置导航要立刻拿到新语言。
+  get title() {
+    return t('demo.settings.model.title')
+  },
+  get description() {
+    return t('demo.settings.model.description')
+  },
   order: 90,
   group: 'model',
   icon: '▦',
@@ -786,15 +850,15 @@ export const modelSettings = {
     const info = doc.createElement('dl')
     info.className = 'bio-kv'
     for (const [key, value] of [
-      ['长度单位', '米（m）'],
-      ['截面记号', '毫米（解析时一次换算）'],
-      ['坐标系', '右手系，Z 轴向上'],
-      ['自由度', '每节点 6 个自由度（3 平动 + 3 转动）'],
+      ['demo.settings.model.length-unit.label', 'demo.settings.model.length-unit.value'],
+      ['demo.settings.model.section-notation.label', 'demo.settings.model.section-notation.value'],
+      ['demo.settings.model.coordinates.label', 'demo.settings.model.coordinates.value'],
+      ['demo.settings.model.dof.label', 'demo.settings.model.dof.value'],
     ]) {
       const dt = doc.createElement('dt')
-      dt.textContent = key
+      dt.textContent = t(key)
       const dd = doc.createElement('dd')
-      dd.textContent = value
+      dd.textContent = t(value)
       info.append(dt, dd)
     }
     const card = context.ui.Card({ children: [info] })
@@ -915,7 +979,9 @@ function createAiFeedback(ui) {
       const response = await fetch('/api/ai/status')
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const payload = await response.json()
-      if (payload === null || typeof payload !== 'object') throw new Error('返回体不是对象')
+      if (payload === null || typeof payload !== 'object') {
+        throw new Error(t('demo.settings.response.invalid'))
+      }
       lastStatus = payload
       renderStatus()
     } catch (error) {
@@ -940,9 +1006,13 @@ function createAiFeedback(ui) {
           body: '{}',
         })
         const payload = await response.json().catch(() => ({}))
-        if (!response.ok) throw new Error(payload.error ?? `测试连接失败（HTTP ${response.status}）`)
+        if (!response.ok) {
+          throw new Error(
+            payload.error ?? t('demo.settings.ai.test.httpFailed', { status: response.status }),
+          )
+        }
         if (payload.ok !== true) {
-          throw new Error(payload.error ?? '测试连接失败：服务端没有给出原因')
+          throw new Error(payload.error ?? t('demo.settings.ai.test.no-reason'))
         }
         lastVerify = {
           ok: true,
@@ -1221,7 +1291,9 @@ function createAiModelCard({ context, entry, savePatch }) {
       const payload = await response.json().catch(() => null)
       if (disposed) return
       if (!response.ok || payload?.ok !== true || !Array.isArray(payload.models)) {
-        throw new Error(payload?.error ?? `HTTP ${response.status}`)
+        throw new Error(
+          localizeConfigText(payload?.error) ?? `HTTP ${response.status}`,
+        )
       }
       const next = []
       for (const candidate of payload.models) {
@@ -1364,22 +1436,34 @@ export function createPluginSettingsSections() {
     const isAi = entry.ns === 'bio-plugin-ai'
     return {
       id: `plugin.${entry.ns}`,
-      title: entry.label,
-      ...(entry.description !== undefined ? { description: entry.description } : {}),
+      // 用 getter：section 在装配时创建一次，语言切换后外壳只会重画设置页，
+      // 不会重新创建 section；冻结成字符串会让导航标题停在注册时的语言。
+      get title() {
+        return localizeConfigText(entry.label)
+      },
+      get description() {
+        return localizeConfigText(entry.description)
+      },
       order: 20,
       group: 'plugins',
       icon: isAi ? '✦' : '⚙',
       render(container, context) {
         const { Button, Card, Spacer, Toolbar } = context.ui
         const overridden = new Set(Object.keys(entry.user ?? {}))
+        // 服务端 ConfigDescribe 只有中文原文；渲染前按当前 locale 查表，
+        // 未知文本由 localizeConfig* 原样返回（不丢字段、不显示 key）。
+        const localizedSchema = localizeConfigSchema(entry.schema)
+        const schemaFields = Array.isArray(localizedSchema?.fields)
+          ? localizedSchema.fields
+          : []
         const useModelCards =
-          isAi && entry.schema.fields.some(({ key }) => AI_MODEL_FIELD_KEYS.has(key))
+          isAi && schemaFields.some(({ key }) => AI_MODEL_FIELD_KEYS.has(key))
         const formSchema = useModelCards
           ? {
-              ...entry.schema,
-              fields: entry.schema.fields.filter(({ key }) => !AI_MODEL_FIELD_KEYS.has(key)),
+              ...localizedSchema,
+              fields: schemaFields.filter(({ key }) => !AI_MODEL_FIELD_KEYS.has(key)),
             }
-          : entry.schema
+          : localizedSchema
         // AI 分区底部要挂"服务端真实状态"，保存/恢复后由它重新求值。
         let feedback = null
         let form = null
@@ -1388,7 +1472,7 @@ export function createPluginSettingsSections() {
         // 统一保存入口：通用字段与动态模型卡片共用，保存后同时刷新表单、
         // 模型卡片与服务端状态。失败向上抛，由当前控件显示可读原因。
         const savePatch = async (patch) => {
-          form?.setStatus('保存中…')
+          form?.setStatus(t('demo.settings.save.saving'))
           try {
             const response = await fetch('/api/settings/update', {
               method: 'POST',
@@ -1400,7 +1484,7 @@ export function createPluginSettingsSections() {
               }),
             })
             const payload = await response.json()
-            if (!response.ok) throw new Error(payload.error ?? '保存失败')
+            if (!response.ok) throw new Error(payload.error ?? t('demo.settings.save.failed'))
             const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
             if (updated !== undefined) {
               entry.value = updated.value
@@ -1410,7 +1494,7 @@ export function createPluginSettingsSections() {
               form?.update(updated.value, updated.secrets ?? {})
               modelCard?.sync()
             }
-            form?.setStatus('已生效', 'ok')
+            form?.setStatus(t('demo.settings.save.applied'), 'ok')
             window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
             if (feedback !== null) await feedback.refresh({ saved: true })
             return updated
@@ -1463,12 +1547,12 @@ export function createPluginSettingsSections() {
 
         const note = document.createElement('span')
         note.className = 'bio-settings-actions-note'
-        note.textContent = '改动即时生效，不需要重启'
+        note.textContent = t('demo.settings.actions.instant')
         const resetButton = Button({
-          label: '恢复默认',
+          label: t('demo.settings.reset.button'),
           size: 'sm',
           onClick: async () => {
-            form.setStatus('恢复中…')
+            form.setStatus(t('demo.settings.reset.inProgress'))
             try {
               const response = await fetch('/api/settings/reset', {
                 method: 'POST',
@@ -1476,7 +1560,9 @@ export function createPluginSettingsSections() {
                 body: JSON.stringify({ ns: entry.ns }),
               })
               const payload = await response.json()
-              if (!response.ok) throw new Error(payload.error ?? '恢复失败')
+              if (!response.ok) {
+                throw new Error(payload.error ?? t('demo.settings.reset.failed'))
+              }
               const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
               if (updated !== undefined) {
                 entry.value = updated.value
@@ -1485,7 +1571,7 @@ export function createPluginSettingsSections() {
                 entry.secrets = updated.secrets
                 form.update(updated.value, updated.secrets ?? {})
               }
-              form.setStatus('已恢复默认', 'ok')
+              form.setStatus(t('demo.settings.reset.done'), 'ok')
               modelCard?.sync()
               window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
               if (feedback !== null) await feedback.refresh()
@@ -1532,7 +1618,9 @@ export function createPluginSettingsSections() {
     /** 拉取设置并返回分区数组（每次调用都取最新）。 */
     async load() {
       const response = await fetch('/api/settings')
-      if (!response.ok) throw new Error(`读取设置失败（HTTP ${response.status}）`)
+      if (!response.ok) {
+        throw new Error(t('demo.settings.load.failed', { status: response.status }))
+      }
       const payload = await response.json()
       sections.length = 0
       for (const entry of payload.entries) sections.push(sectionFor(entry))
@@ -1595,17 +1683,35 @@ function sentenceSeparator() {
   return isEnglishLocale() ? '; ' : '；'
 }
 
+/**
+ * Pyodide 未就绪提示由服务端拼上目录/缺失文件后下发；动态值不认识，
+ * 但固定句式在这里按当前 locale 重排，避免英文界面残留中文整段提示。
+ */
+const PYODIDE_NOT_READY_DETAIL =
+  /^Pyodide 运行时未就绪（目录：(.+?)，缺少：(.+?)）。请在「设置 → Python 沙箱」下载运行时，或联系管理员准备离线运行时。$/
+
+function localizeActionableHint(text) {
+  if (typeof text !== 'string') return text
+  const match = text.match(PYODIDE_NOT_READY_DETAIL)
+  if (match === null) return localizeConfigText(text)
+  return t('demo.settings.python.notReadyDetail', {
+    dir: match[1],
+    missing: match[2],
+  })
+}
+
 function formatCascadeItem(item) {
-  return isEnglishLocale() ? `${item.name} (${item.id})` : `${item.name}（${item.id}）`
+  const name = localizeConfigText(item.name)
+  return isEnglishLocale() ? `${name} (${item.id})` : `${name}（${item.id}）`
 }
 
 /** 从错误响应体或 HTTP 状态提取一行可读消息。 */
 function extractErrorMessage(payload, status) {
   if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
-    return payload.error.message
+    return localizeConfigText(payload.error.message)
   }
   if (typeof payload?.message === 'string' && payload.message !== '') {
-    return payload.message
+    return localizeConfigText(payload.message)
   }
   return `HTTP ${status}`
 }
@@ -2217,7 +2323,7 @@ function buildUserPluginRows(entries, userPluginErrors, checkedUpdates) {
     rows.push({
       key: entry.id,
       target: entry.id || entry.packageName,
-      name: entry.name || entry.id,
+      name: localizeConfigText(entry.name || entry.id),
       id: entry.id,
       packageName: entry.packageName ?? updateInfo?.packageName ?? null,
       version: entry.version ?? updateInfo?.currentVersion ?? null,
@@ -2295,7 +2401,7 @@ function renderUserPluginRows({
     row.dataset.pluginId = item.key
 
     const pluginCell = doc.createElement('td')
-    pluginCell.textContent = item.name
+    pluginCell.textContent = localizeConfigText(item.name)
     if (item.id || item.packageName) {
       const meta = doc.createElement('div')
       meta.className = 'bio-muted'
@@ -3175,9 +3281,12 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
             list: cascade.map(formatCascadeItem).join(listSeparator()),
           })
     const message = nextEnabled
-      ? t('demo.settings.plugins.confirm-enable', { name: entry.name, id: entry.id })
+      ? t('demo.settings.plugins.confirm-enable', {
+          name: localizeConfigText(entry.name),
+          id: entry.id,
+        })
       : t('demo.settings.plugins.confirm-disable', {
-          name: entry.name,
+          name: localizeConfigText(entry.name),
           id: entry.id,
           cascade: cascadeText,
         })
@@ -3261,7 +3370,7 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
       {
         title: t('demo.settings.suites.confirmSwitchTitle'),
         message: t('demo.settings.suites.confirmSwitch', {
-          name: profile.name || profile.id,
+          name: localizeConfigText(profile.name || profile.id),
           id: profile.id,
         }),
         confirmLabel: t('demo.settings.suites.confirmSwitchOk'),
@@ -3272,7 +3381,9 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
     if (!confirmed || isDisposed()) return
     setBusy(true)
     setStatus(
-      t('demo.settings.suites.switching', { name: profile.name || profile.id }),
+      t('demo.settings.suites.switching', {
+        name: localizeConfigText(profile.name || profile.id),
+      }),
       'muted',
     )
     try {
@@ -3329,11 +3440,15 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
 export function createPluginManagerSection() {
   return {
     id: 'bio.plugins.manage',
-    title: t('demo.settings.plugins.title'),
-    description: t('demo.settings.plugins.description'),
-    // 插件配置分区是 order 20；管理排在其后。
+    get title() {
+      return t('demo.settings.plugins.title')
+    },
+    get description() {
+      return t('demo.settings.plugins.description')
+    },
+    // 插件市场（80）与专业套件（85）同属独立「插件管理」分组，管理排在其后。
     order: 90,
-    group: 'plugins',
+    group: 'plugin-management',
     icon: '⬡',
     render(container, context) {
       const { Button, Card, Spacer, StatusChip, Switch, TextInput, Toolbar } = context.ui
@@ -3719,7 +3834,7 @@ export function createPluginManagerSection() {
           row.dataset.enabled = entry.enabled === true ? 'true' : 'false'
 
           const nameCell = doc.createElement('td')
-          nameCell.textContent = entry.name
+          nameCell.textContent = localizeConfigText(entry.name)
           if (entry.note) {
             const note = doc.createElement('div')
             note.className = 'bio-muted'
@@ -3749,7 +3864,7 @@ export function createPluginManagerSection() {
               action: entry.enabled
                 ? t('demo.settings.plugins.disable')
                 : t('demo.settings.plugins.enable'),
-              name: entry.name,
+              name: localizeConfigText(entry.name),
             }),
             onChange: (checked) => {
               void toggle(entry, checked)
@@ -4011,10 +4126,14 @@ export function createPluginManagerSection() {
 export function createSuiteManagerSection() {
   return {
     id: 'bio.suites.manage',
-    title: t('demo.settings.suites.title'),
-    description: t('demo.settings.suites.description'),
+    get title() {
+      return t('demo.settings.suites.title')
+    },
+    get description() {
+      return t('demo.settings.suites.description')
+    },
     order: 85,
-    group: 'plugins',
+    group: 'plugin-management',
     icon: '⊞',
     render(container, context) {
       const { Button, Card, Spacer, StatusChip, TextInput, Toolbar } = context.ui
@@ -4250,8 +4369,8 @@ export function createSuiteManagerSection() {
           seenIds.add(suite.id)
           rows.push({
             id: suite.id,
-            name: suite.name || suite.id,
-            description: suite.description ?? '',
+            name: localizeConfigText(suite.name || suite.id),
+            description: localizeConfigText(suite.description ?? ''),
             kind: suite.kind || 'base',
             extendsTarget: suite.extends ?? null,
             source: suite.source || 'user-package',
@@ -4313,7 +4432,7 @@ export function createSuiteManagerSection() {
 
           const nameCell = doc.createElement('td')
           const title = doc.createElement('div')
-          title.textContent = item.name
+          title.textContent = localizeConfigText(item.name)
           const meta = doc.createElement('div')
           meta.className = 'bio-muted'
           meta.textContent = item.packageName ? `${item.id} · ${item.packageName}` : item.id
@@ -4803,12 +4922,16 @@ export function createSuiteManagerSection() {
 export function createPluginMarketSection() {
   return {
     id: 'bio.plugins.market',
-    title: t('demo.settings.market.title'),
-    description: t('demo.settings.market.description'),
-    // 插件配置分区是 order 20；市场放在套件管理（85）与插件管理（90）之前，
-    // 让"发现/安装"先于"启用/禁用"。
+    get title() {
+      return t('demo.settings.market.title')
+    },
+    get description() {
+      return t('demo.settings.market.description')
+    },
+    // 「插件管理」分组内市场排在专业套件（85）与插件管理（90）之前，
+    // 让“发现/安装”先于“启用/禁用”；插件配置仍在独立的「插件设置」分组。
     order: 80,
-    group: 'plugins',
+    group: 'plugin-management',
     icon: '◈',
     render(container, context) {
       const { Button, Card, Spacer, StatusChip, TextInput, Toolbar } = context.ui
@@ -6274,8 +6397,12 @@ export function createUpdatesSection(options = {}) {
   const onStatusChange = typeof options.onStatusChange === 'function' ? options.onStatusChange : null
   return {
     id: 'bio.system.updates',
-    title: t('demo.settings.updates.title'),
-    description: t('demo.settings.updates.description'),
+    get title() {
+      return t('demo.settings.updates.title')
+    },
+    get description() {
+      return t('demo.settings.updates.description')
+    },
     order: 95,
     group: 'project',
     icon: '↻',
@@ -6713,8 +6840,12 @@ function formatBytesHuman(bytes) {
 export function createPythonSandboxSection() {
   return {
     id: 'bio.python.sandbox',
-    title: t('demo.settings.python.title'),
-    description: t('demo.settings.python.description'),
+    get title() {
+      return t('demo.settings.python.title')
+    },
+    get description() {
+      return t('demo.settings.python.description')
+    },
     order: 92,
     group: 'project',
     icon: '🐍',
@@ -6836,7 +6967,7 @@ export function createPythonSandboxSection() {
             tone: 'warn',
           })
           if (typeof data.actionableHint === 'string' && data.actionableHint !== '') {
-            hint.textContent = data.actionableHint
+            hint.textContent = localizeActionableHint(data.actionableHint)
             hint.hidden = false
           } else {
             hint.hidden = true

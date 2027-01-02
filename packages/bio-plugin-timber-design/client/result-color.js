@@ -36,6 +36,7 @@
  * - 数据只来自 `GET /api/timber/state`（服务端权威），本模块不自行求解。
  */
 
+import { t } from './i18n.js'
 import {
   createResultColorPayload,
   notifyResultColorProvidersChanged,
@@ -52,7 +53,9 @@ import { formatDc } from './logic.js'
 export const TIMBER_UTILIZATION_PROVIDER_ID = 'timber-utilization'
 
 /** 功能区按钮 / 色条标题用的显示名（木结构客户端的既有文案都是中文）。 */
-export const TIMBER_UTILIZATION_LABEL = '木结构 D/C 利用率'
+export function timberUtilizationLabel() {
+  return t('timber.ui.timber-d-c-utilization')
+}
 
 /** 量纲（只用于提示；D/C 无量纲）。 */
 export const TIMBER_UTILIZATION_UNIT = 'D/C'
@@ -63,8 +66,9 @@ export const TIMBER_UTILIZATION_UNIT = 'D/C'
  * 它由**木结构插件自己**给出而不是基础侧拼一句泛泛的"暂无结果"：基础包
  * 不知道"木结构验算"这个动作，也就不可能指路到「木结构」页的「运行验算」。
  */
-export const TIMBER_UTILIZATION_EMPTY_HINT =
-  '木结构 D/C 云图：暂无可用结果。请先在「木结构」页点「运行验算」（结果必须对应当前求解）。'
+export function timberUtilizationEmptyHint() {
+  return t('timber.ui.timber-d-c-cloud-map-no-result-available-click-run-design-check-on')
+}
 
 /** 是不是可用的有限数值。 */
 function isFiniteNumber(value) {
@@ -125,13 +129,13 @@ export function buildTimberUtilizationPayload(state) {
       ? result.skippedMembers.length
       : 0
   const notes = []
-  if (skipped > 0) notes.push(`${skipped} 根构件未参与（不适用或数据不完整）`)
+  if (skipped > 0) notes.push(t('timber.ui.count-members-excluded-not-applicable-or-incomplete-data', { count: skipped }))
   // "面/体块不参与"由基础侧按几何判断后再补一句；这里只说木结构自己的口径。
-  notes.push('按构件包络最大 D/C，不按站/单元')
+  notes.push(t('timber.ui.uses-each-member-s-envelope-maximum-d-c-not-per-station-element'))
 
   // 最大 D/C 只进脚注（让用户知道真实最大值），**不再**决定色阶上限：
   // 色阶固定 0–1，D/C>1 夹到红端；数字仍显示真实值。
-  notes.push(`最大 D/C ${formatDc(maxDc)}`)
+  notes.push(t('timber.ui.max-d-c-dc', { dc: formatDc(maxDc) }))
   notes.push(UTILIZATION_COLOR_NOTE)
   return createResultColorPayload({
     min: 0,
@@ -142,7 +146,7 @@ export function buildTimberUtilizationPayload(state) {
     // ticks 由**小到大**给（基础侧会翻成从上到下）；固定 0 / 0.5 / 1.0，
     // 与 0–1 色阶一一对应（不再按本次最大值取中点）。
     legend: {
-      title: TIMBER_UTILIZATION_LABEL,
+      title: timberUtilizationLabel(),
       ticks: utilizationTicks(),
       note: notes.join(' · '),
     },
@@ -179,11 +183,17 @@ export function createTimberUtilizationProvider({ api = timberApi, targetWindow 
 
   const provider = {
     id: TIMBER_UTILIZATION_PROVIDER_ID,
-    label: TIMBER_UTILIZATION_LABEL,
-    group: '木结构',
+    get label() {
+      return timberUtilizationLabel()
+    },
+    get group() {
+      return t('timber.ui.timber')
+    },
     unit: TIMBER_UTILIZATION_UNIT,
     order: 60,
-    emptyHint: TIMBER_UTILIZATION_EMPTY_HINT,
+    get emptyHint() {
+      return timberUtilizationEmptyHint()
+    },
     /**
      * 基础侧取数入口（同步）。
      *

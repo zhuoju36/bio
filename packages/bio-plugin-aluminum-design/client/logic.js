@@ -5,6 +5,7 @@
  * `node --test client/*.test.js` 里直接测。
  */
 
+import { t } from './i18n.js'
 import { utilizationTone } from '../bio-plugin-struct/result-color.js'
 
 /** 数字格式化；非有限数写 `—`（不把 NaN 当 0 展示）。 */
@@ -21,11 +22,11 @@ export function formatDc(value) {
 export function statusLabel(status) {
   switch (status) {
     case 'pass':
-      return '通过'
+      return t('aluminum.ui.pass')
     case 'fail':
-      return '失败'
+      return t('aluminum.ui.fail')
     case 'skipped':
-      return '跳过'
+      return t('aluminum.ui.skipped')
     default:
       return '—'
   }
@@ -121,7 +122,7 @@ export function memberGoverningRows(result) {
       name: member.name,
       section: member.sectionLabel,
       grade: member.grade,
-      hardening: member.hardening === 'weak' ? '弱硬化' : '强硬化',
+      hardening: member.hardening === 'weak' ? t('aluminum.ui.weak-hardening') : t('aluminum.ui.strong-hardening'),
       lambdaX: member.lambdaX,
       lambdaY: member.lambdaY,
       station: governing === null ? null : governing.station,
@@ -220,12 +221,12 @@ export function dcColor(value) {
 
 /** 摘要行文本。 */
 export function summaryText(result) {
-  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
+  if (result === null || typeof result !== 'object' || result.summary === undefined) return t('aluminum.ui.not-checked-yet')
   const summary = result.summary
   return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
+    t('aluminum.ui.members-members-stations-stations-combinations-combinations', { members: summary.memberCount, stations: summary.stationCount, combinations: summary.combinationCount }) +
+    t('aluminum.ui.pass-pass-fail-fail-skipped-skipped', { pass: summary.passCount, fail: summary.failCount, skipped: summary.skipCount }) +
+    t('aluminum.ui.max-d-c-dc', { dc: formatDc(summary.maxDc) })
   )
 }
 

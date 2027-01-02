@@ -788,16 +788,20 @@ function spectrumNotesOf(spectrum) {
   if (typeof spectrum.dampingRatio === 'number' && Number.isFinite(spectrum.dampingRatio)) {
     parts.push(`ζ=${spectrum.dampingRatio}`)
   }
-  if (Number.isInteger(spectrum.modesUsed)) parts.push(`模态 ${spectrum.modesUsed} 阶`)
+  if (Number.isInteger(spectrum.modesUsed)) {
+    parts.push(t('workbench.selected-results.spectrum.modes', { count: spectrum.modesUsed }))
+  }
   if (isVectorLike(spectrum.massRatioByDir) && spectrum.massRatioByDir.length === 3) {
     const ratios = spectrum.massRatioByDir
       .map((value, index) => `${'XYZ'[index]}=${Number.isFinite(value) ? value : '—'}`)
       .join(' / ')
     const target =
       typeof spectrum.targetMassRatio === 'number' && Number.isFinite(spectrum.targetMassRatio)
-        ? `（目标 ${spectrum.targetMassRatio}）`
+        ? t('workbench.selected-results.spectrum.target', { value: spectrum.targetMassRatio })
         : ''
-    parts.push(`质量参与 ${ratios}${target}`)
+    parts.push(
+      t('workbench.selected-results.spectrum.mass-ratio', { ratios, target }),
+    )
   }
   if (
     isRecord(spectrum.periodRange) &&
@@ -806,14 +810,21 @@ function spectrumNotesOf(spectrum) {
     typeof spectrum.periodRange.max === 'number' &&
     Number.isFinite(spectrum.periodRange.max)
   ) {
-    parts.push(`周期 ${spectrum.periodRange.min}–${spectrum.periodRange.max} s`)
+    parts.push(
+      t('workbench.selected-results.spectrum.period', {
+        min: spectrum.periodRange.min,
+        max: spectrum.periodRange.max,
+      }),
+    )
   }
   if (isVectorLike(spectrum.directionalFactors)) {
     const factors = spectrum.directionalFactors
       .filter((item) => isRecord(item))
       .map((item) => `${'XYZ'[item.dir] ?? String(item.dir)}×${item.factor}`)
-      .join('、')
-    if (factors !== '') parts.push(`方向系数 ${factors}`)
+      .join(t('workbench.list-separator'))
+    if (factors !== '') {
+      parts.push(t('workbench.selected-results.spectrum.directional', { factors }))
+    }
   }
   if (parts.length > 0) {
     notes.push(t('workbench.selected-results.spectrum-summary', { text: parts.join(' · ') }))

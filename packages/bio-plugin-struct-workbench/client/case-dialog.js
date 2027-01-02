@@ -53,6 +53,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
@@ -130,6 +131,17 @@ export const CASE_TYPE_OPTIONS = Object.freeze([
     get title() { return t('workbench.case.not-impl.hyperstatic') },
   },
 ])
+
+/**
+ * 顶层 `loads`（样式叠加）只有线性 / 非线性静力工况使用。
+ *
+ * 模态 / 反应谱 / 屈曲 / 施工阶段本来就不施加这层静力荷载；时程工况有
+ * 独立的「时程荷载」表（`spec.timeHistoryLoads` / 地面运动），不在这里重复。
+ * 因此编辑这些类型时隐藏「样式」区块，保存也不把隐藏的旧字段写回文档。
+ */
+export function caseUsesPatternLoads(type) {
+  return type === 'linear-static' || type === 'nonlinear-static'
+}
 
 /** 类型名（与 `case-graph.ts` 的 `CASE_TYPE_LABELS` 同一套措辞，工况树共用）。 */
 export const CASE_TYPE_LABELS = Object.freeze({
@@ -327,6 +339,32 @@ export function blankCaseDraft(overrides = {}) {
 }
 
 /**
+ * 新建工况的默认草稿：唯一名称；线性静力/非线性静力默认引用第一条荷载样式
+ * （系数 1），避免打开即因“没有荷载样式”不可保存。没有样式时保持空数组，
+ * 由对话框提示先创建样式。
+ */
+export function newCaseDraft(document, options = {}) {
+  const usedNames = [...casesByName(document).keys()]
+  const overrides = {}
+  if (typeof options.name === 'string' && options.name.trim() !== '') {
+    overrides.name = options.name
+  } else {
+    overrides.name = uniqueDefinitionName(t('workbench.default-name.case'), usedNames)
+  }
+  if (typeof options.type === 'string') overrides.type = options.type
+  const draft = blankCaseDraft(overrides)
+  if (caseUsesPatternLoads(draft.type) && draft.loads.length === 0) {
+    const pattern = Array.isArray(document?.patterns)
+      ? document.patterns.find(
+          (entry) => typeof entry?.name === 'string' && entry.name.trim() !== '',
+        )
+      : undefined
+    if (pattern !== undefined) draft.loads = [{ pattern: pattern.name, factor: '1' }]
+  }
+  return draft
+}
+
+/**
  * 文档里的 `spec.groundMotion` → 地面运动编辑状态（ADR-0026 §②）。
  *
  * 畸形值（不是对象）按**未启用**处理：界面不替用户猜一个方向 / 波形，
@@ -451,7 +489,7 @@ function timeFunctionNamesOf(document) {
 
 /** 列出可用的名字（错误文案里告诉用户能填什么）。 */
 function nameList(names, separator) {
-  return names.length === 0 ? '（空）' : names.map((name) => JSON.stringify(name)).join(separator)
+  return names.length === 0 ? t('workbench.auto.7cebe62e54') : names.map((name) => JSON.stringify(name)).join(separator)
 }
 
 /**
@@ -1333,7 +1371,11 @@ export function missingDensityMaterials(document) {
  */
 export function buildCaseDefinition(draft, document) {
   const name = String(draft.name ?? '').trim()
-  const loads = (Array.isArray(draft.loads) ? draft.loads : []).map((row) => {
+  const loadRows =
+    caseUsesPatternLoads(draft.type) && Array.isArray(draft.loads)
+    ? draft.loads
+    : []
+  const loads = loadRows.map((row) => {
     const factor = numberFromText(row.factor)
     if (factor === undefined) {
       throw new Error('buildCaseDefinition：参与系数非法，调用方必须先跑 caseDraftErrors。')
@@ -1485,7 +1527,7 @@ function specFromDraft(draft, document) {
       ) {
         throw new Error(
           'buildCaseDefinition：同一时程工况不能同时保存旧版逐点输入与「样式 + 函数」输入' +
-            '（会被施加两次）；请先清除旧定义。',
+            t('workbench.auto.5fa595a313'),
         )
       }
       return {
@@ -1652,44 +1694,46 @@ export function caseDraftErrors(draft, document, options = {}) {
   }
 
   // ── 荷载样式引用 ──────────────────────────────────────────────────
-  const loads = Array.isArray(draft?.loads) ? draft.loads : []
-  const seenPatterns = new Set()
-  for (let index = 0; index < loads.length; index += 1) {
-    const row = loads[index] ?? {}
-    const pattern = String(row.pattern ?? '').trim()
-    if (pattern === '') {
-      push(`loads[${index}].pattern`, t('workbench.case.load.pattern-missing', { index: index + 1 }))
-    } else if (!patternNames.has(pattern)) {
+  if (caseUsesPatternLoads(type)) {
+    const loads = Array.isArray(draft?.loads) ? draft.loads : []
+    const seenPatterns = new Set()
+    for (let index = 0; index < loads.length; index += 1) {
+      const row = loads[index] ?? {}
+      const pattern = String(row.pattern ?? '').trim()
+      if (pattern === '') {
+        push(`loads[${index}].pattern`, t('workbench.case.load.pattern-missing', { index: index + 1 }))
+      } else if (!patternNames.has(pattern)) {
+        push(
+          `loads[${index}].pattern`,
+          t('workbench.case.load.pattern-unknown', { pattern: JSON.stringify(pattern) }),
+        )
+      } else if (seenPatterns.has(pattern)) {
+        push(
+          `loads[${index}].pattern`,
+          t('workbench.case.load.pattern-duplicate', { pattern: JSON.stringify(pattern) }),
+        )
+      }
+      seenPatterns.add(pattern)
+      const factorText = String(row.factor ?? '').trim()
+      const factor = numberFromText(factorText)
+      if (factor === undefined) {
+        push(
+          `loads[${index}].factor`,
+          t('workbench.case.load.factor', { index: index + 1 }),
+        )
+      } else if (factor === 0) {
+        push(
+          `loads[${index}].factor`,
+          t('workbench.case.load.factor-zero', { index: index + 1 }),
+        )
+      }
+    }
+    if (loads.length === 0) {
       push(
-        `loads[${index}].pattern`,
-        t('workbench.case.load.pattern-unknown', { pattern: JSON.stringify(pattern) }),
-      )
-    } else if (seenPatterns.has(pattern)) {
-      push(
-        `loads[${index}].pattern`,
-        t('workbench.case.load.pattern-duplicate', { pattern: JSON.stringify(pattern) }),
+        'loads',
+        t('workbench.case.load.empty', { label: CASE_TYPE_LABELS[type] }),
       )
     }
-    seenPatterns.add(pattern)
-    const factorText = String(row.factor ?? '').trim()
-    const factor = numberFromText(factorText)
-    if (factor === undefined) {
-      push(
-        `loads[${index}].factor`,
-        t('workbench.case.load.factor', { index: index + 1 }),
-      )
-    } else if (factor === 0) {
-      push(
-        `loads[${index}].factor`,
-        t('workbench.case.load.factor-zero', { index: index + 1 }),
-      )
-    }
-  }
-  if ((type === 'linear-static' || type === 'nonlinear-static') && loads.length === 0) {
-    push(
-      'loads',
-      t('workbench.case.load.empty', { label: CASE_TYPE_LABELS[type] }),
-    )
   }
 
   // ── 初始条件 / 续算（ADR-0024 §3）────────────────────────────────
@@ -2262,7 +2306,7 @@ export function openCaseDialog(api, options = {}) {
   const existing = options.case
   let draft =
     existing === undefined || existing === null
-      ? blankCaseDraft({
+      ? newCaseDraft(currentDocument, {
           ...(typeof options.defaultName === 'string' ? { name: options.defaultName } : {}),
           ...(typeof options.defaultType === 'string' ? { type: options.defaultType } : {}),
         })
@@ -2308,6 +2352,7 @@ export function openCaseDialog(api, options = {}) {
     },
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  ensureCaseDialogStyles()
   // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
   // 右=编辑表单。列表点击即载入该工况，新建走列表标题旁的「+ 新建」。
   const kit = createDialogKit(api, doc)
@@ -2362,7 +2407,6 @@ export function openCaseDialog(api, options = {}) {
   loadsHeader.append(addLoadButton.element)
   const loadsHost = kit.element('div', 'bio-form-block case-loads')
   loadsSection.body.append(loadsHeader, loadsHost)
-  root.append(loadsSection.element)
 
   /* ── 初始条件 ────────────────────────────────────────────────── */
   const initialSection = kit.section({
@@ -2409,6 +2453,9 @@ export function openCaseDialog(api, options = {}) {
   const datalistHost = kit.element('div', 'case-datalists')
   paramsSection.body.append(paramsHost, paramsNote, datalistHost)
   root.append(paramsSection.element)
+  // 样式叠加只对静力工况有意义，且放在表单最后，避免打断类型参数与初始条件。
+  // 模态 / 反应谱 / 屈曲 / 施工阶段 / 时程都不使用这层输入（时程有专用表）。
+  root.append(loadsSection.element)
 
   const errorLine = kit.status({ text: '', tone: 'error', className: 'case-error' })
   errorLine.element.hidden = true
@@ -2559,7 +2606,7 @@ export function openCaseDialog(api, options = {}) {
   /** 清空成"新建"状态（列表标题旁的「+ 新建」）。 */
   function startNewCase() {
     cleanSnapshot = null
-    draft = blankCaseDraft({
+    draft = newCaseDraft(currentDocument, {
       ...(typeof options.defaultName === 'string' ? { name: options.defaultName } : {}),
       ...(typeof options.defaultType === 'string' ? { type: options.defaultType } : {}),
     })
@@ -2650,7 +2697,7 @@ export function openCaseDialog(api, options = {}) {
       const row = draft.loads[index] ?? { pattern: '', factor: '1' }
       const rowNode = kit.element('div', `bio-form-row case-load-row case-load-row-${index}`)
       const choices = [
-        { value: '', label: '请选择…' },
+        { value: '', label: t('workbench.auto.389bb91670') },
         ...patternNames.map((patternName) => ({
           value: patternName,
           label: patternName,
@@ -2948,9 +2995,9 @@ export function openCaseDialog(api, options = {}) {
               if (
                 confirmFn !== undefined &&
                 (await confirmFn(t('workbench.case.legacy.clear-confirm'), {
-                  title: '清除旧版阶段参数',
-                  detail: '清除后该工况的阶段参数按新结构重填；可以用撤销恢复。',
-                  confirmLabel: '清除',
+                  title: t('workbench.auto.22345c8d20'),
+                  detail: t('workbench.auto.a0b7bbec57'),
+                  confirmLabel: t('workbench.auto.8ac284da9f'),
                   tone: 'danger',
                 })) !== true
               ) {
@@ -3391,7 +3438,7 @@ export function openCaseDialog(api, options = {}) {
             ...spectra.map((entry) => ({
               value: String(entry?.id ?? ''),
               label: `${String(entry?.name ?? '')}（${entry?.unit === 'm' ? 'm' : 'm/s²'}，` +
-                `${Array.isArray(entry?.points) ? entry.points.length : 0} 点）`,
+                t('workbench.auto.d75947812f', { p0: Array.isArray(entry?.points) ? entry.points.length : 0 }),
             })),
           ]
           // legayc 内联谱：迁移未生效时显示只读提示，不提供一个"按内联谱保存"的出口。
@@ -3421,15 +3468,15 @@ export function openCaseDialog(api, options = {}) {
   }
 
   /**
-   * 结构化阶段编辑器的样式（走注入器，不用内联样式：`check:styles` 只允许
+   * 工况对话框的专用样式（走注入器，不用内联样式：`check:styles` 只允许
    * token 与运行时测量值写内联）。只用 token 变量，不写裸色值。
    */
-  function ensureStageEditorStyles() {
+  function ensureCaseDialogStyles() {
     if (typeof api.injectStylesOnce !== 'function') return
     try {
-      api.injectStylesOnce('bio-workbench.case-stage-editor', STAGE_EDITOR_STYLES, { doc })
+      api.injectStylesOnce('bio-workbench.case-dialog', CASE_DIALOG_STYLES, { doc })
     } catch (error) {
-      console.warn('[bio-workbench-client] 阶段编辑器样式注入失败', error)
+      console.warn('[bio-workbench-client] 工况对话框样式注入失败', error)
     }
   }
 
@@ -3714,7 +3761,7 @@ export function openCaseDialog(api, options = {}) {
       const patternSelect = doc.createElement('select')
       patternSelect.className = `case-stage-load-pattern case-stage-load-pattern-${index}-${loadIndex}`
       const choices = [
-        { value: '', label: '请选择…' },
+        { value: '', label: t('workbench.auto.389bb91670') },
         ...patternNames.map((patternName) => ({ value: patternName, label: patternName })),
       ]
       if (load.pattern !== '' && !patternNames.includes(load.pattern)) {
@@ -3811,7 +3858,7 @@ export function openCaseDialog(api, options = {}) {
 
   /** 重建「阶段列表 + 模式切换」整块参数区（staged 类型的 `renderParams` 内容）。 */
   function renderStagedParams() {
-    ensureStageEditorStyles()
+    ensureCaseDialogStyles()
     stageFieldNodes = new Map()
     stageIssueHosts = []
     stagePreviewHosts = []
@@ -3846,8 +3893,7 @@ export function openCaseDialog(api, options = {}) {
         className: 'case-param-block-stagesText case-param-spec-stagesText',
         value: draft.params.stagesText,
         rows: 12,
-        placeholder:
-          '[\n  { "name": "第 1 段", "activateGroups": [12], "loads": [{ "pattern": "恒载", "factor": 1 }] },\n  { "name": "第 2 段", "activates": [7], "loads": [] }\n]',
+        placeholder: t('workbench.case.stage-json-placeholder'),
       })
       bindInvalid('spec.stagesText', area)
       area.native.addEventListener('input', () => {
@@ -3917,7 +3963,7 @@ export function openCaseDialog(api, options = {}) {
           ? t('workbench.stage.preview-no-groups')
           : t('workbench.stage.preview-groups', {
               list: [...data.activateGroups, ...data.deactivateGroups]
-                .map((group) => `#${group.groupId}（${group.memberCount} 根）`)
+                .map((group) => t('workbench.auto.99d0951425', { p0: group.groupId, p1: group.memberCount }))
                 .join('、'),
             })
       entry.host.textContent = `${t('workbench.stage.preview', {
@@ -4014,6 +4060,7 @@ export function openCaseDialog(api, options = {}) {
     const before = readDraft()
     const typeChanged = before.type !== draft.type
     draft = before
+    loadsSection.element.hidden = !caseUsesPatternLoads(draft.type)
     if (typeChanged) renderParams()
     renderContinueOptions(draft.continuesFrom)
 
@@ -4271,14 +4318,19 @@ export function openCaseDialog(api, options = {}) {
 }
 
 /**
- * 结构化阶段编辑器的样式（P7.3）。
+ * 工况对话框的专用样式（P7.3 阶段编辑器 + 样式引用行）。
  *
  * 为什么走 `api.injectStylesOnce` 而不是内联样式 / 裸 `<style>`：
  * `pnpm run check:styles` 只允许 token 文件写色值、只允许几何/画布写内联样式；
  * 面板样式统一由注入器带 `doc` 注入（与模型树 `ensureModelTreeStyles` 同构）。
  * 这里的色值全部取 `var(--bio-*)` token，不出现裸十六进制。
  */
-const STAGE_EDITOR_STYLES = `
+const CASE_DIALOG_STYLES = `
+.bio-dialog .case-load-row { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--bio-space-2); }
+.bio-dialog .case-load-row > .bio-ui-select { flex: 1 1 0; width: auto; min-width: 0; }
+.bio-dialog .case-load-row > .bio-ui-input { flex: 0 0 88px; width: 88px; min-width: 0; }
+.bio-dialog .case-load-row > .bio-ui-btn { flex: 0 0 auto; }
+.bio-dialog .case-loads-section[hidden] { display: none; }
 .bio-dialog .case-stage-editor { display: flex; flex-direction: column; gap: 8px; }
 .bio-dialog .case-stage-mode { gap: 6px; }
 .bio-dialog .case-stage-mode button { height: 24px; padding: 0 10px; }

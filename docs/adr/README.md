@@ -97,7 +97,7 @@
 | [0083](0083-desktop-update-ai-images-bim-io-audit.md) | 桌面应用内更新、AI 图片输入与 BIM 文件 I/O 审计缺陷定性与 3 批次修复契约（Nightly 通道清单、Windows 进程树与安装恢复、BIM 路径安全边界、AI 跨消息 Base64 上限与会话防锁死） | 已实施（Batch 1–3 全部落地） | 2026-12-27 |
 | [0084](0084-ai-project-permissions.md) | AI 助手项目级权限：L0 只读 / L1 安全编辑 / L2 项目受控（项目文件、导入导出、保存、文件管理与求解逐次确认；不做工作区范围，L3 不进入普通界面） | 已实施（2026-12-27） | 2026-12-27 |
 | [0085](0085-struct-multistory-addon-ribbon-and-storey-groups.md) | 多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon（`@building-in-one/bio-bundle-addon-struct-multistory` 默认不安装、求解 Worker 静态依赖解耦、`attributes.storey` 非破坏性指定、M1 位移比与 M2 剪力/刚度比） | 已实施（M1；M2 待实施） | 2026-12-28 |
-| [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已实施 | 2026-12-28 |
+| [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已取代（材料统计插件已移除，体积/质量派生核心并入工程量统计） | 2026-12-28 |
 | [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）：派生跳过、文档校验 warning；原设计页签禁用门禁已由 ADR-0091 取消；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
 | [0088](0088-split-load-ribbon-entries-by-target.md) | 荷载页按目标对象拆分施加入口：框架 / 面 / 体块温度、面温度 / 面应变、合并的面导荷载；不改文档 kind / transfer 字段 | 已实施 | 2026-12-29 |
 | [0089](0089-auto-ignore-incompatible-temperature-strain-loads.md) | 派生自动忽略目标能力不匹配的温度 / 应变荷载：能力问题 warning、数据错误仍硬失败、不写 `ignored`；原设计页签禁用门禁已由 ADR-0091 取消 | 已实施 | 2026-12-29 |
@@ -110,11 +110,11 @@
 | [0096](0096-bridge-design-suite-architecture.md) | 桥梁设计套件架构、插件边界与仓库归属（路线 A 不 fork 工作台、特化不参与派生、移动荷载/预应力/徐变归通用力学契约层、v9 可选字段兼容、外部 Suite Bundle 分发、代码暂留单仓按可拆仓纪律守边界） | 已接受（实施未排期） | 2026-12-30 |
 | [0097](0097-deferred-derivation-and-view-decoupling.md) | 文档校验与分析门禁分层、派生/导荷延迟到分析前（编辑快速校验跳过导荷切分几何预检、分析完整校验独立缓存、导荷错误不清空三维骨架视图） | 已接受（核心分层已实施） | 2026-12-30 |
 | [0098](0098-sap-u2f-load-transfer-module.md) | SAP 式导荷网格导梁（U2F）节点等效导荷模块（`bio-load-transfer-u2f`、三角剖分精确守恒权重 + 孤儿移轴力偶归并、`transfer.method: 'u2f'`） | 已接受（分批实施中） | 2026-12-30 |
-| [0099](0099-document-v10-and-migration.md) | 结构文档 v10：版本门、唯一白名单 v9→v10 无损迁移、首次保存前只读备份、工字型不等翼缘 | 已接受（实施中） | 2026-12-31 |
-| [0100](0100-link-properties-local-axes-and-s2k-contract.md) | Link 属性库、构件字段、局部轴语义、固定自由度约束与 S2K Link 表契约 | 已接受（实施中） | 2026-12-31 |
+| [0099](0099-document-v10-and-migration.md) | 结构文档 v10：版本门、唯一白名单 v9→v10 无损迁移、首次保存前只读备份、工字型不等翼缘 | 已接受（实施中；2027-01-02 修订：移除成员级 `stiffness` 兼容输入） | 2026-12-31 |
+| [0100](0100-link-properties-local-axes-and-s2k-contract.md) | Link 属性库、构件字段、局部轴语义、固定自由度约束与 S2K Link 表契约 | 已接受（实施中；2027-01-02 修订：移除成员级 `stiffness` 兼容输入） | 2026-12-31 |
 | [0101](0101-nonlinear-link-and-nonlinear-time-history.md) | 非线性 Link 本构与非线性时程：`ke/ce` 规则、HHT-α + Newton、子步回退与中震/大震强制门禁 | 已接受（实施中） | 2026-12-31 |
-| [0102](0102-s2k-link-roundtrip-and-acceptance.md) | S2K Link 逐表映射、未知字段 fail-closed 策略、工字型 `t2b/tfb` 与 round-trip 验收基准 | 已接受（实施中） | 2026-12-31 |
+| [0102](0102-s2k-link-roundtrip-and-acceptance.md) | S2K Link 逐表映射、未知字段 fail-closed 策略、工字型 `t2b/tfb` 与 round-trip 验收基准 | 已接受（实施中；2027-01-02 修订：导出不再合成内联六刚度 fallback） | 2026-12-31 |
 | [0103](0103-linear-batch-native-solver-path.md) | 线性静力批量求解走原生 sidecar 快路径：一次分解 + 多列 RHS，按工况预计算并由同一结果收尾路径恢复，保守资格 + 自动回退 | 已实施 | 2026-12-31 |
 | [0104](0104-link-shear-location-and-kinematics.md) | 非零长 Link 剪切位置（`shearDistance` / SAP `DJ`）耦合运动学与 S2K 往返，全面废除旧点弹簧近似 | 已采纳（待实施） | 2026-12-31 |
-| [0105](0105-struct-quantity-takeoff.md) | 结构工程量统计：独立 Ribbon「工程量」页签，按编组只读派生内外表面积、体积、重量与质量；复用材料统计派生、组合截面表面积显式不可用，含 HTTP/CSV/AI 工具 | 已实施 | 2027-01-02 |
+| [0105](0105-struct-quantity-takeoff.md) | 结构工程量统计：独立 Ribbon「工程量」页签，按编组只读派生内外表面积、体积、重量与质量；内置材料体积/质量派生核心、组合截面表面积显式不可用，含 HTTP/CSV/AI 工具 | 已实施 | 2027-01-02 |
 | [0106](0106-joint-added-mass.md) | 节点附加质量改为结点属性：`Joint.mass` 6 分量，节点「指定」组入口；质量源删除 `addedMasses`（旧字段显式报错），IR `AnalysisNode.mass` → femrs `addNodalMass` | 已实施 | 2027-01-02 |

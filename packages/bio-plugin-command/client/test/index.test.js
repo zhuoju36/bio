@@ -20,6 +20,8 @@ import plugin, {
   COMMAND_DOCK_TAB_KEY,
   PLUGIN_ID,
 } from '../index.js'
+import { setLocale, t } from '../i18n.js'
+import { commandMessages } from '../messages.js'
 
 function fakeClassList() {
   return {
@@ -525,5 +527,58 @@ test('薄插件：split 骨架由 provider 声明（壳 + 右侧执行器栏 + �
     assert.equal(sink, null, '卸载时退订 provider')
   } finally {
     dispose()
+  }
+})
+
+test('命令坞词条：中英 key 成对、占位符一致', () => {
+  const zh = commandMessages['zh-CN']
+  const en = commandMessages['en-US']
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort())
+  for (const [key, message] of Object.entries(zh)) {
+    assert.notEqual(en[key], '')
+    assert.notEqual(en[key], message)
+  }
+})
+
+test('命令坞：en-US 下兜底文案（标题/无壳提示/输入提示）为英文', () => {
+  try {
+    setLocale('en-US')
+    assert.equal(t('command.tab.title'), 'Commands')
+    assert.match(t('command.input.hint'), /Enter to run/)
+    assert.match(t('command.chip.finish'), /Finish/)
+
+    const service = fakeService()
+    const { api, state } = fakeApi(service)
+    const dispose = plugin.apply(api)
+    try {
+      const defaultTab = service.registerProvider(
+        provider({
+          dock: {
+            tab: {},
+            layout: 'inline',
+          },
+        }),
+      )
+      assert.equal(state.tabs[0].title, 'Commands', 'provider 未给标题时用英文兜底')
+      defaultTab()
+
+      api.ui.CommandDock = undefined
+      service.registerProvider(
+        provider({
+          dock: {
+            tab: {},
+            layout: 'inline',
+          },
+        }),
+      )
+      const container = fakeNode()
+      const unmount = state.tabs[0].mount(container, {})
+      assert.equal(container.textContent, t('command.host.no-shell'))
+      unmount()
+    } finally {
+      dispose()
+    }
+  } finally {
+    setLocale('zh-CN')
   }
 })

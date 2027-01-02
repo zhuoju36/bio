@@ -698,7 +698,7 @@ export const store = {
    * 文件末尾的 `installLockMirror`）。刷新页面即回到 `false`——锁不持久化。
    */
   locked: false,
-  status: '就绪',
+  status: t('struct.status.ready'),
 
   subscribe(fn) {
     listeners.add(fn)
@@ -721,7 +721,7 @@ export const store = {
 
   async loadWorkspaces() {
     const response = await fetch('/api/workspaces')
-    if (!response.ok) throw new Error('读取工作区列表失败')
+    if (!response.ok) throw new Error(t('struct.auto.059628920e'))
     const payload = await response.json()
     return payload.workspaces
   },
@@ -825,7 +825,7 @@ export const store = {
     this.lastHiddenMemberIds = new Set()
     this.lastHiddenJointIds = new Set()
     this.lastHiddenAxisIds = new Set()
-    this.setStatus('正在加载模型…')
+    this.setStatus(t('struct.auto.70516cb65d'))
     this.emit()
 
     let payload = null
@@ -843,7 +843,7 @@ export const store = {
     }
     if (payload === null) {
       const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
-      if (!response.ok) throw new Error('读取模型失败')
+      if (!response.ok) throw new Error(t('struct.auto.0427fb263d'))
       payload = await response.json()
     }
     // 请求期间用户切走了：旧响应**不能**覆盖新工作区的几何（宁可少画一帧，
@@ -855,7 +855,7 @@ export const store = {
     this.documentOrigin =
       typeof this.geometry.origin === 'string' ? this.geometry.origin : null
     // 没有自动求解：打开后的事实就是「尚未求解」，不能停在「正在加载模型…」。
-    this.setStatus('尚未求解')
+    this.setStatus(t('struct.auto.4bf67eab2e'))
     this.emit()
 
     // 文档快照（截面/荷载样式）与几何是两条通道：读不到不影响画布，读到后由
@@ -891,7 +891,7 @@ export const store = {
         this.document = null
         this.axesGeometry = null
         this.documentError =
-          typeof snapshot?.error === 'string' ? snapshot.error : `读取结构工作台快照失败：HTTP ${response.status}`
+          typeof snapshot?.error === 'string' ? snapshot.error : t('struct.auto.f4d231a8b5', { p0: response.status })
         // 快照读失败 = 派生 warning 也读不到；清掉旧清单，避免下次保存连接时
         // 拿上一份文档的悬空判定弹提示。
         installDerivedWarnings(undefined)
@@ -913,7 +913,7 @@ export const store = {
           this.document === null
             ? (typeof snapshot?.documentError === 'string' && snapshot.documentError.length > 0
                 ? snapshot.documentError
-                : '结构工作台尚未打开文档')
+                : t('struct.auto.2e00a676ab'))
             : null
         // 派生 warning 是服务端单一口径（`/api/struct/state.warnings`）：
         // 视口保存连接后的提示条从这里取，不再按文档几何重算。
@@ -934,7 +934,7 @@ export const store = {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
       this.document = null
       this.axesGeometry = null
-      this.documentError = `读取结构工作台快照失败：${error instanceof Error ? error.message : String(error)}`
+      this.documentError = t('struct.auto.b40b77f66f', { p0: error instanceof Error ? error.message : String(error) })
       installDerivedWarnings(undefined)
     }
     // 逐轴 visible=false（文档字段）的轴线不能再留在选择里：隐藏对象不可选中
@@ -1016,9 +1016,7 @@ export const store = {
       if (token !== this.referencesToken || workspaceId !== this.workspaceId) return false
       this.references = null
       this.referencesGeometry = null
-      this.referencesError = `读取参照失败：${
-        error instanceof Error ? error.message : String(error)
-      }`
+      this.referencesError = t('struct.auto.d1b12564b8', { p0: error instanceof Error ? error.message : String(error) })
       this.emit()
       return false
     }
@@ -1149,8 +1147,8 @@ export const store = {
       this.reconcileLoadDisplayPattern()
       this.setStatus(
         hadResult
-          ? '模型已修改：结果已失效，按 F5 重新求解'
-          : '模型已修改：尚未求解，按 F5 求解',
+          ? t('struct.auto.15ae04ce12')
+          : t('struct.auto.2c19898c7a'),
       )
       this.emit()
       broadcastVisibilityChanged(this.visibilitySnapshot())
@@ -1262,7 +1260,7 @@ export const store = {
   /**
    * 选中一条连接（点画创建成功后，或树/属性面板反向调用）。
    *
-   * 连接没有可高亮的三维几何，但仍要占据"主选中"：属性面板据此显示刚度，
+   * 连接没有可高亮的三维几何，但仍要占据"主选中"：属性面板据此显示连接属性，
    * 模型树据此高亮行。多选集合随之清空——连接不能与构件/结点混选。
    */
   selectLink(id) {
@@ -1518,7 +1516,7 @@ export const store = {
           )
         } catch (error) {
           throw new Error(
-            `网络请求失败：${error instanceof Error ? error.message : String(error)}`,
+            t('struct.auto.ad015d19a8', { p0: error instanceof Error ? error.message : String(error) }),
           )
         }
         let payload = null
@@ -1537,7 +1535,7 @@ export const store = {
           throw new Error(message)
         }
         if (!Array.isArray(payload.members)) {
-          throw new Error('框架应力响应缺少 members 数组（服务端契约不完整）')
+          throw new Error(t('struct.auto.1ba681d121'))
         }
         this.frameStress = {
           caseName: typeof payload.caseName === 'string' ? payload.caseName : caseName,
@@ -3038,7 +3036,7 @@ export function applySolutionPayload(payload) {
     ? Math.round(payload.elapsedMs)
     : undefined
   // 与功能区「求解」命令的文案一致：状态栏只报耗时。
-  store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
+  store.setStatus(t('struct.auto.9cc75386aa', { p0: elapsed === undefined ? '—' : String(elapsed) }))
   store.emit()
   // 重新求解时用户可能就停在「框架应力」视图：新结果已清掉旧 payload，
   // 这里立刻按（回退后的）当前工况重新取一次，否则画布会一直显示空态。
@@ -3178,7 +3176,7 @@ export function applyResultsCleared(detail) {
   // 附加显示已经改了（荷载开关等），偏好要一起落盘：否则刷新后开关会按旧值
   // 回来，而结果已经不存在了。
   store.persistDisplay()
-  store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
+  store.setStatus(cleared > 0 ? t('struct.auto.2130e97784', { p0: cleared }) : t('struct.auto.9c8fa95921'))
   store.emit()
   return true
 }

@@ -88,6 +88,9 @@ function find(commands, commandId) {
   return command
 }
 
+/** 功能区允许 title/groupLabel 用函数按当前语言求值；测试比较求值后的展示文案。 */
+const labelOf = (value) => (typeof value === 'function' ? value() : value)
+
 test('映射：可见注册表命令都有一条外壳命令，id 带插件命名空间且唯一', () => {
   const { commands } = build()
   const visible = Object.entries(COMMANDS).filter(([, entry]) => entry.hidden !== true)
@@ -116,7 +119,8 @@ test('映射：页签/分组/标题/图标/提示/尺寸与 commands.js 注册�
   for (const tab of buildRibbonTabs()) {
     for (const group of tab.groups) {
       const groupCommands = commands.filter(
-        (command) => command.group === group.id && command.groupLabel === group.label,
+        (command) =>
+          command.group === group.id && labelOf(command.groupLabel) === labelOf(group.label),
       )
       assert.ok(groupCommands.length > 0, `分组 ${tab.id}/${group.id} 没有映射出按钮`)
     }
@@ -124,7 +128,7 @@ test('映射：页签/分组/标题/图标/提示/尺寸与 commands.js 注册�
 
   const line = find(commands, 'tool:line')
   const lineSpec = COMMANDS['tool:line']
-  assert.equal(line.title, lineSpec.label, '按钮文字沿用注册表 label')
+  assert.equal(labelOf(line.title), labelOf(lineSpec.label), '按钮文字沿用注册表 label')
   assert.equal(line.hint, lineSpec.hint, 'hint 原样带过去（tooltip 用得到）')
   assert.match(line.icon, /^<svg /, '图标是 Inline SVG（外壳直接 innerHTML）')
   assert.equal(line.size, 'small', '除文件页外 CAD 按钮为小按钮')

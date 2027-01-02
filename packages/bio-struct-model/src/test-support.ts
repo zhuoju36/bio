@@ -319,15 +319,23 @@ export function updateSupportFromMemberEnd(
   store.setJointSupport(jointIdAtMemberEnd(store, target.member, target.end), mechanics)
 }
 
-/** v6 `DocumentLink`（positions）→ v7 的 `kind: 'link'` 构件。 */
+/**
+ * 测试夹具的坐标形状连接：几何用 positions，属性必须引用 linkPropertyId。
+ * 当前 v10 已删除成员级六刚度，测试也不再构造这种简写输入。
+ */
+export type TestLinkDefinition = Omit<DocumentLink, 'id' | 'stiffness'> & {
+  readonly linkPropertyId: string
+}
+
+/** 坐标形状连接 → v10 的 `kind: 'link'` 构件（属性引用）。 */
 export function addLinkFromPositions(
   store: StructModelStore,
-  definition: Omit<DocumentLink, 'id'>,
+  definition: TestLinkDefinition,
 ): number {
   let createdId = 0
   store.transaction('新建连接', (tx) => {
     const joints = tx.addJoints(definition.positions)
-    const { id: _id, positions: _positions, ...rest } = definition as Omit<DocumentLink, 'id'> & {
+    const { id: _id, positions: _positions, ...rest } = definition as TestLinkDefinition & {
       readonly id?: number
     }
     createdId = tx.addMemberV8({
@@ -339,10 +347,10 @@ export function addLinkFromPositions(
   return createdId
 }
 
-/** v6 `DocumentLink` 批量 → v7（一条事务 = 一步撤销；任一条非法则一条都不写）。 */
+/** 坐标形状连接批量 → v10（一条事务 = 一步撤销；任一条非法则一条都不写）。 */
 export function addLinksFromPositions(
   store: StructModelStore,
-  definitions: readonly Omit<DocumentLink, 'id'>[],
+  definitions: readonly TestLinkDefinition[],
 ): readonly number[] {
   if (!Array.isArray(definitions) || definitions.length === 0) {
     throw new Error(
@@ -356,7 +364,7 @@ export function addLinksFromPositions(
     // 它内部会先全量校验，所以刚度 / joint 个数的问题会一次列全，且不落盘。
     const prepared: MemberV8Definition[] = definitions.map((definition) => {
       const joints = tx.addJoints(definition.positions)
-      const { id: _id, positions: _positions, ...rest } = definition as Omit<DocumentLink, 'id'> & {
+      const { id: _id, positions: _positions, ...rest } = definition as TestLinkDefinition & {
         readonly id?: number
       }
       return {

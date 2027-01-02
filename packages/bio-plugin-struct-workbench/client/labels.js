@@ -12,6 +12,7 @@
 
 import { t } from './i18n.js'
 
+import { isSurfaceSectionAutoName } from './definitions-model.js'
 import { millimetreText } from './units.js'
 import { findMemberSection as findMemberSectionOf, sectionLabelOf } from './section-summary.js'
 
@@ -268,7 +269,7 @@ export function surfaceSectionLabel(section, thickness = surfaceSectionThickness
   const thicknessText = thickness === undefined ? 't=—' : `t=${millimetreText(thickness)} mm`
   const name = textOf(section?.name)
   if (name === undefined) return thicknessText
-  const autoName = thickness !== undefined && name.trim() === `面 ${millimetreText(thickness)}`
+  const autoName = thickness !== undefined && isSurfaceSectionAutoName(name)
   return autoName ? thicknessText : `${name} · ${thicknessText}`
 }
 
@@ -301,7 +302,7 @@ export function sectionLabel(document, member) {
     return t('workbench.unspecified')
   }
   const section = findMemberSectionOf(document, member)
-  if (section === undefined) return `#${sectionId}（不在文档中）`
+  if (section === undefined) return t('workbench.label.not-in-document', { id: sectionId })
   return sectionLabelOf(section, document?.materials)
 }
 
@@ -312,7 +313,7 @@ export function materialLabel(document, materialId) {
   const material = (Array.isArray(document?.materials) ? document.materials : []).find(
     (item) => String(item?.id) === id,
   )
-  if (material === undefined) return `#${id}（不在文档中）`
+  if (material === undefined) return t('workbench.label.not-in-document', { id })
   return textOf(material?.name) ?? `#${String(material?.id ?? id)}`
 }
 
@@ -338,7 +339,7 @@ export function sectionDefinitionLabel(document, sectionId, category) {
     const found = (Array.isArray(list) ? list : []).find((item) => String(item?.id) === wanted)
     if (found !== undefined) return sectionLabelOf(found, document?.materials)
   }
-  return `#${wanted}（不在文档中）`
+  return t('workbench.label.not-in-document', { id: wanted })
 }
 
 /** 一条**定义**（不是构件）的材料短标签；与构件行的材料列同一写法。 */

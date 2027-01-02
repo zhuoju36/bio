@@ -97,7 +97,8 @@ export const PLATFORM_MESSAGES = {
     'settings.nav': '设置导航',
     'settings.group.interface': '界面',
     'settings.group.model': '模型与单位',
-    'settings.group.plugins': '插件',
+    'settings.group.plugins': '插件设置',
+    'settings.group.pluginManagement': '插件管理',
     'settings.group.project': '项目',
     'settings.language': '界面语言',
     'settings.language.description': '切换后立即生效，并随其它界面设置一起记住。',
@@ -182,7 +183,8 @@ export const PLATFORM_MESSAGES = {
     'settings.nav': 'Settings navigation', // needs-review
     'settings.group.interface': 'Interface', // needs-review
     'settings.group.model': 'Model & units', // needs-review
-    'settings.group.plugins': 'Plugins', // needs-review
+    'settings.group.plugins': 'Plugin settings', // needs-review
+    'settings.group.pluginManagement': 'Plugin management', // needs-review
     'settings.group.project': 'Project', // needs-review
     'settings.language': 'Language', // needs-review
     'settings.language.description': 'Applies immediately and is remembered with other interface settings.', // needs-review

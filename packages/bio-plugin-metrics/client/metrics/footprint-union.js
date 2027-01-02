@@ -33,6 +33,7 @@
  *   该猜的东西）。
  */
 
+import { t } from '../i18n.js'
 /** 坐标去重 / 正交判定的绝对容差（mm）：1e-6 mm = 1 nm。 */
 const EPSILON = 1e-6
 
@@ -116,8 +117,8 @@ export function isRectilinear(points, epsilon = EPSILON) {
  * `{ ok:false, reason }`）。
  */
 export function polygonsOverlap(a, b) {
-  const normalizedA = normalizePolygon(a, '多边形 A')
-  const normalizedB = normalizePolygon(b, '多边形 B')
+  const normalizedA = normalizePolygon(a, t('metrics.polygon-a'))
+  const normalizedB = normalizePolygon(b, t('metrics.polygon-b'))
   if (normalizedA.ok !== true || normalizedB.ok !== true) return false
   const polygonA = normalizedA.points
   const polygonB = normalizedB.points
@@ -156,7 +157,7 @@ export function polygonsOverlap(a, b) {
  */
 export function unionFootprints(footprints, options = {}) {
   if (!Array.isArray(footprints)) {
-    return { ok: false, reason: 'footprints 必须是 { id, polygon } 数组' }
+    return { ok: false, reason: t('metrics.footprints-must-be-an-array-of-id-polygon') }
   }
   const settings = options !== null && typeof options === 'object' ? options : {}
 
@@ -164,11 +165,11 @@ export function unionFootprints(footprints, options = {}) {
   for (let index = 0; index < footprints.length; index += 1) {
     const footprint = footprints[index]
     if (footprint === null || typeof footprint !== 'object' || Array.isArray(footprint)) {
-      return { ok: false, reason: `第 ${index + 1} 个基底不是 { id, polygon } 对象` }
+      return { ok: false, reason: t('metrics.footprint-0-is-not-an-id-polygon-object', { 0: index + 1 }) }
     }
     const id =
       typeof footprint.id === 'string' && footprint.id !== '' ? footprint.id : `#${index + 1}`
-    const normalized = normalizePolygon(footprint.polygon, `基底 "${id}"`)
+    const normalized = normalizePolygon(footprint.polygon, t('metrics.footprint-0', { 0: id }))
     if (normalized.ok !== true) return normalized
     polygons.push(normalized.points)
   }
@@ -191,7 +192,7 @@ export function unionFootprints(footprints, options = {}) {
   if (!Number.isInteger(resolution) || resolution < 2) {
     return {
       ok: false,
-      reason: `options.resolution 必须是 ≥ 2 的整数（实际 ${String(resolution)}）`,
+      reason: t('metrics.options-resolution-must-be-an-integer-2-got-0', { 0: String(resolution) }),
     }
   }
   return {
@@ -208,24 +209,24 @@ export function unionFootprints(footprints, options = {}) {
 /** 校验/归一化一个多边形环；返回 `{ ok:true, points }` 或 `{ ok:false, reason }`。 */
 function normalizePolygon(polygon, label) {
   if (!Array.isArray(polygon)) {
-    return { ok: false, reason: `${label}：polygon 必须是 [x, y][] 数组` }
+    return { ok: false, reason: t('metrics.0-polygon-must-be-an-x-y-array', { 0: label }) }
   }
   if (polygon.length < 3) {
     return {
       ok: false,
-      reason: `${label}：polygon 只有 ${polygon.length} 个点，至少需要 3 个`,
+      reason: t('metrics.0-polygon-has-only-1-points-at-least-3-are', { 0: label, 1: polygon.length }),
     }
   }
   const points = []
   for (let index = 0; index < polygon.length; index += 1) {
     const point = polygon[index]
     if (!Array.isArray(point) || point.length < 2) {
-      return { ok: false, reason: `${label}：polygon[${index}] 不是 [x, y]` }
+      return { ok: false, reason: t('metrics.0-polygon-1-is-not-x-y', { 0: label, 1: index }) }
     }
     const x = point[0]
     const y = point[1]
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      return { ok: false, reason: `${label}：polygon[${index}] 含非有限坐标` }
+      return { ok: false, reason: t('metrics.0-polygon-1-contains-non-finite-coordinates', { 0: label, 1: index }) }
     }
     const last = points[points.length - 1]
     if (
@@ -253,11 +254,11 @@ function normalizePolygon(polygon, label) {
   if (points.length < 3) {
     return {
       ok: false,
-      reason: `${label}：去除重复点后只有 ${points.length} 个不同点，至少需要 3 个`,
+      reason: t('metrics.0-after-removing-duplicates-only-1-distinct', { 0: label, 1: points.length }),
     }
   }
   if (polygonArea2d(points) <= ZERO_AREA) {
-    return { ok: false, reason: `${label}：面积为 0（点共线或轮廓退化）` }
+    return { ok: false, reason: t('metrics.0-area-is-0-collinear-points-or-degenerate', { 0: label }) }
   }
   return { ok: true, points }
 }

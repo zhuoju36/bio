@@ -17,6 +17,7 @@
  * 或者"结果图上还挂着一条线"。
  */
 import { distance, isVec3 } from './geometry.js'
+import { t } from './i18n.js'
 import { surfaceDisplayPath } from './surface-display.js'
 
 /**
@@ -31,7 +32,11 @@ export const DISPLAY_MODES = Object.freeze(['wire', 'solid', 'hidden'])
 export const DEFAULT_DISPLAY_MODE = 'wire'
 
 /** 显示模式的界面名（菜单 / 图例共用一份文案）。 */
-export const DISPLAY_MODE_LABELS = Object.freeze({ wire: '点线', solid: '实体', hidden: '隐藏' })
+export const DISPLAY_MODE_LABELS = Object.freeze({
+  get wire() { return t('struct.display.wire') },
+  get solid() { return t('struct.display.solid') },
+  get hidden() { return t('struct.display.hidden') },
+})
 
 /** `value` 是否是合法显示模式。 */
 export function isDisplayMode(value) {

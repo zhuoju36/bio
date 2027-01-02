@@ -23,6 +23,7 @@ import {
   linkPropertySummaryRows,
   linkPropertyTypeLabel,
   linkCurveFromText,
+  newLinkPropertyDraft,
   validateLinkPropertyDraft,
 } from '../link-property-model.js'
 
@@ -115,8 +116,8 @@ test('gap / hook：需要非线性刚度与初始开口；合法值写入 direct
   gap.name = '间隙'
   gap.directions.U1.effectiveStiffness = '0'
   const missing = validateLinkPropertyDraft(gap)
-  assert.ok(missing.errors.some((error) => /缺少 stiffness/.test(error.message)))
-  assert.ok(missing.errors.some((error) => /缺少 opening/.test(error.message)))
+  assert.ok(missing.errors.some((error) => /缺少 非线性刚度/.test(error.message)))
+  assert.ok(missing.errors.some((error) => /缺少 初始开口/.test(error.message)))
   for (const dof of LINK_DOFS) {
     gap.directions[dof].stiffness = '1e5'
     gap.directions[dof].opening = dof.startsWith('U') ? '0.002' : '0.001'
@@ -131,7 +132,7 @@ test('damper / plastic-wen / 多线性 / 摩擦摆：类型必填字段与曲线
   const damper = blankLinkPropertyDraft('damper')
   damper.name = '阻尼器'
   const missingDamper = validateLinkPropertyDraft(damper)
-  assert.ok(missingDamper.errors.some((error) => /缺少 damping/.test(error.message)))
+  assert.ok(missingDamper.errors.some((error) => /缺少 黏滞系数/.test(error.message)))
   for (const dof of LINK_DOFS) {
     damper.directions[dof].damping = '1e4'
     damper.directions[dof].dampingExponent = '0.7'
@@ -144,7 +145,7 @@ test('damper / plastic-wen / 多线性 / 摩擦摆：类型必填字段与曲线
   const wen = blankLinkPropertyDraft('plastic-wen')
   wen.name = 'Wen'
   const missingWen = validateLinkPropertyDraft(wen)
-  assert.ok(missingWen.errors.some((error) => /缺少 yieldStrength/.test(error.message)))
+  assert.ok(missingWen.errors.some((error) => /缺少 屈服强度/.test(error.message)))
   for (const dof of LINK_DOFS) {
     wen.directions[dof].yieldStrength = '5000'
     wen.directions[dof].yieldExponent = '2'
@@ -182,7 +183,7 @@ test('damper / plastic-wen / 多线性 / 摩擦摆：类型必填字段与曲线
   const friction = blankLinkPropertyDraft('friction-isolator')
   friction.name = '摩擦摆'
   const missingFriction = validateLinkPropertyDraft(friction)
-  assert.ok(missingFriction.errors.some((error) => /缺少 radius/.test(error.message)))
+  assert.ok(missingFriction.errors.some((error) => /缺少 摩擦摆半径/.test(error.message)))
   assert.ok(missingFriction.errors.some((error) => /缺少摩擦系数/.test(error.message)))
   for (const dof of LINK_DOFS) {
     friction.directions[dof].radius = '2'
@@ -192,6 +193,30 @@ test('damper / plastic-wen / 多线性 / 摩擦摆：类型必填字段与曲线
   assert.deepEqual(frictionOk.errors, [])
   assert.equal(frictionOk.values.directions.U1.radius, 2)
   assert.equal(frictionOk.values.directions.U1.frictionCoefficientSlow, 0.05)
+})
+
+test('默认刚性连接切到多线性弹性：固结方向不要求曲线，取消固结后才报缺失', () => {
+  const draft = newLinkPropertyDraft()
+  draft.name = '默认刚性切多线性'
+  draft.type = 'multi-linear-elastic'
+
+  // 默认六个方向都固结：与内核校验一致，不应强制填写不起作用的曲线。
+  const fixedResult = validateLinkPropertyDraft(draft)
+  assert.deepEqual(fixedResult.errors, [])
+  assert.equal(fixedResult.values.directions.U1.fixed, true)
+  assert.equal(fixedResult.values.directions.R3.fixed, true)
+
+  // 只放开 U1：它需要曲线；其它仍固结的方向不跟着报错。
+  draft.directions.U1.fixed = false
+  const unfixedResult = validateLinkPropertyDraft(draft)
+  assert.deepEqual(
+    unfixedResult.errors.map((error) => error.field),
+    ['linkProperty.directions.U1.curve'],
+  )
+
+  // 一旦给了曲线，未固结方向即可通过；默认固结的其它方向仍无需补参数。
+  draft.directions.U1.curve = '0, 0\n0.01, 1000'
+  assert.deepEqual(validateLinkPropertyDraft(draft).errors, [])
 })
 
 test('coupled-linear：36 个行主序数 / 对称检查；可选阻尼矩阵', () => {
@@ -272,4 +297,39 @@ test('payload：create / update / delete 形状与 saveLinkProperty 约定一致
     action: 'delete',
     id: 'linkprop-1',
   })
+})
+
+test('校验消息使用本地化字段名与类型名，不暴露内部键', () => {
+  const linear = linearDraft()
+  linear.mass = '-1'
+  linear.rotInertia = ['1', 'abc', '']
+  linear.directions.U1.effectiveStiffness = 'abc'
+  const linearText = validateLinkPropertyDraft(linear).errors
+    .map((error) => error.message)
+    .join('\n')
+  assert.match(linearText, /质量 必须是非负的有限数/u)
+  assert.match(linearText, /转动惯量 必须是 3 个有限数/u)
+  assert.match(linearText, /U1：有效刚度 ke 必填/u)
+  assert.doesNotMatch(
+    linearText,
+    /\b(?:mass|rotInertia|effectiveStiffness|frequencyDependent|stiffness|opening|yieldStrength)\b/u,
+  )
+
+  const gap = blankLinkPropertyDraft('gap')
+  gap.name = '间隙'
+  gap.directions.U1.effectiveStiffness = '0'
+  const gapText = validateLinkPropertyDraft(gap).errors
+    .map((error) => error.message)
+    .join('\n')
+  assert.match(gapText, /缺少 非线性刚度 k/u)
+  assert.match(gapText, /缺少 初始开口/u)
+  assert.doesNotMatch(gapText, /stiffness|opening|gap/u)
+
+  const invalidType = linearDraft()
+  invalidType.type = 'not-a-type'
+  const typeText = validateLinkPropertyDraft(invalidType).errors
+    .map((error) => error.message)
+    .join('\n')
+  assert.match(typeText, /线性 \/ 耦合线性/u)
+  assert.doesNotMatch(typeText, /linear|coupled-linear/u)
 })

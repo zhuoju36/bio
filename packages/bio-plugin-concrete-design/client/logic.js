@@ -5,6 +5,7 @@
  * 也可以在 `node --test client/*.test.js` 里直接测。
  */
 
+import { t } from './i18n.js'
 import { utilizationTone } from '../bio-plugin-struct/result-color.js'
 
 /** 数字格式化；非有限数写 `—`（不把 NaN 当 0 展示）。 */
@@ -31,11 +32,11 @@ export function formatAsv(value) {
 export function statusLabel(status) {
   switch (status) {
     case 'pass':
-      return '通过'
+      return t('concrete.ui.pass')
     case 'fail':
-      return '失败'
+      return t('concrete.ui.fail')
     case 'skipped':
-      return '跳过'
+      return t('concrete.ui.skipped')
     default:
       return '—'
   }
@@ -305,41 +306,41 @@ export function skipSummaryTextOf(summary, options = {}) {
     .slice(0, maxReasons)
     .map((item) => {
       const label =
-        typeof item.label === 'string' && item.label !== '' ? item.label : String(item.category ?? '其他')
-      return `${label} ${item.memberCount} 根`
+        typeof item.label === 'string' && item.label !== '' ? item.label : String(item.category ?? t('concrete.ui.other'))
+      return t('concrete.ui.label-count-members', { label: label, count: item.memberCount })
     })
   // 没有整根/整体无结果的构件时，仍可能有部分组合/判据被跳过（例如柱的
   // 双向受力只在个别组合触发）。这些也要如实报，不能被"通过 N"盖掉。
   if (!hasTotal && reasons.length === 0) return ''
-  if (!hasTotal) return `存在被跳过的组合/判据（按构件计）：${reasons.join('、')}`
+  if (!hasTotal) return t('concrete.ui.skipped-combinations-checks-exist-counted-per-member-reasons', { reasons: reasons.join(t('concrete.ui.enum-separator')) })
   const skipped = nonNegativeCount(summary.skippedMemberCount) ?? 0
   const noResult =
     nonNegativeCount(summary.noResultMemberCount) ?? Math.max(0, total - skipped)
   const breakdown =
     noResult > 0
-      ? `整根跳过 ${skipped} · 有结果但无可用判据 ${noResult}`
-      : `整根跳过 ${skipped}`
+      ? t('concrete.ui.fully-skipped-skipped-has-result-but-no-usable-check-noresult', { skipped: skipped, noResult: noResult })
+      : t('concrete.ui.fully-skipped-skipped', { skipped: skipped })
   return (
-    `未得到结果 ${total} 根（${breakdown}）` +
-    (reasons.length > 0 ? `；主要原因：${reasons.join('、')}` : '')
+    t('concrete.ui.no-result-for-total-members-breakdown', { total: total, breakdown: breakdown }) +
+    (reasons.length > 0 ? t('concrete.ui.main-reasons-reasons', { reasons: reasons.join(t('concrete.ui.enum-separator')) }) : '')
   )
 }
 
 /** 摘要（`result.summary`）→ 单行文本，例如结果对话框头部与完成 toast。 */
 export function summaryTextOfSummary(summary) {
-  if (summary === null || summary === undefined || typeof summary !== 'object') return '尚未运行验算'
+  if (summary === null || summary === undefined || typeof summary !== 'object') return t('concrete.ui.not-checked-yet')
   const skip = skipSummaryTextOf(summary)
   return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
+    t('concrete.ui.members-members-stations-stations-combinations-combinations', { members: summary.memberCount, stations: summary.stationCount, combinations: summary.combinationCount }) +
     (skip === '' ? '' : `${skip} · `) +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
+    t('concrete.ui.pass-pass-fail-fail-skipped-skipped', { pass: summary.passCount, fail: summary.failCount, skipped: summary.skipCount }) +
+    t('concrete.ui.max-d-c-dc', { dc: formatDc(summary.maxDc) })
   )
 }
 
 /** 摘要行文本（`result` → 文本）。 */
 export function summaryText(result) {
-  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
+  if (result === null || typeof result !== 'object' || result.summary === undefined) return t('concrete.ui.not-checked-yet')
   return summaryTextOfSummary(result.summary)
 }
 

@@ -4,7 +4,8 @@
 
 ## 服务端
 
-- `src/quantity.ts`：唯一的工程量派生服务。体积、质量与未统计项复用 `@building-in-one/bio-plugin-struct-material-takeoff`（ADR-0086）的同一份结果；新增按组筛选、逐构件聚合、周长×长度的内外表面积、重量（kN）与组汇总。对畸形文档不抛异常，几何 / 引用问题进入结构化 `skipped`。
+- `src/material-core.ts`：内置的材料体积 / 质量只读派生核心（原 ADR-0086 能力并入，由本插件独立拥有）；按截面 part 统计体积与质量，并把缺截面 / 材料 / 重度 / 非法几何转成结构化 `skipped`。
+- `src/quantity.ts`：唯一的工程量派生服务。聚合材料派生的体积、质量与未统计项，并新增按组筛选、逐构件聚合、周长×长度的内外表面积、重量（kN）与组汇总。对畸形文档不抛异常，几何 / 引用问题进入结构化 `skipped`。
 - `src/csv.ts`：UTF-8 BOM + CRLF + RFC 4180 的按组汇总 / 按构件明细 CSV（数值 12 位有效数字）。
 - `src/http.ts`：`GET /api/struct/quantity-takeoff`（JSON 与 `format=csv`；`view=summary|details|both`；`groupId=<正整数>`）。
 - `src/tools.ts`：AI 工具 `struct.quantity_takeoff`（read）、`struct.quantity_takeoff_detail`（read）、`struct.export_quantity_takeoff`（irreversible，经现有项目文件写入工具 `file.write` 落盘，L2 逐次确认）。

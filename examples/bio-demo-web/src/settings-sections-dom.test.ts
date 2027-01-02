@@ -8,12 +8,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale } from '@building-in-one/bio-i18n'
+
 import '@building-in-one/bio-plugin-ai/client/messages.js'
 
 import {
   createPluginSettingsSections,
   createPythonSandboxSection,
   createUpdatesSection,
+  modelSettings,
 } from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
@@ -547,4 +550,40 @@ test('桌面本体更新分区：检查 → 下载 → 退出并安装，并持�
       globals.__BIO_HOST__ = originalHost
     }
   }
+})
+
+/* ───────────────────────── 模型与单位分区（i18n） ───────────────────────── */
+
+test('模型与单位分区：标题/说明随 locale 动态求值，切回中文恢复', () => {
+  setLocale('en-US')
+  try {
+    assert.equal(modelSettings.title, 'Model & units')
+    assert.equal(
+      modelSettings.description,
+      'Platform conventions (L1s shared base services), not owned by any single discipline plugin.',
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(modelSettings.title, '模型与单位')
+  assert.equal(
+    modelSettings.description,
+    '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+  )
+})
+
+test('设置分区标题/说明是 getter：同一对象切 locale 后立即换成新语言', () => {
+  const updates = createUpdatesSection()
+  const python = createPythonSandboxSection()
+  assert.equal(updates.title, '版本与更新')
+  assert.equal(python.title, 'Python 沙箱')
+  setLocale('en-US')
+  try {
+    assert.equal(updates.title, 'Version & Updates')
+    assert.equal(python.title, 'Python Sandbox')
+    assert.match(updates.description, /desktop or suite updates/u)
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(updates.title, '版本与更新')
 })

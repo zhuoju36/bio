@@ -49,7 +49,12 @@ test('驱动：geoSession / solidSession 的 subscribe 都进 notifyChanged（�
 })
 
 test('降级：没有 api.services 时 notify 一次可读原因，不发布空壳', () => {
-  assert.match(SOURCE, /宿主没有 api\.services（旧宿主）：三维选择服务 bio\.selection\.v1 未发布/)
+  // 文案已进 cad3d catalog；这里只钉住“两段可读原因一起 notify”，不钉中文原文。
+  assert.match(
+    SOURCE,
+    /t\('cad3d\.index\.the-host-has-no-api-services-legacy-host-the-3d'\) \+\s*t\('cad3d\.index\.modeling-selection-still-work-but-the-ai'\)/,
+  )
+  assert.match(SOURCE, /selectionService\.dispose\(\)\n\s*\}\n\s*\n\s*\/\*\*\n\s*\* 中性 Brep/)
   assert.match(SOURCE, /selectionService\.dispose\(\)/)
 })
 

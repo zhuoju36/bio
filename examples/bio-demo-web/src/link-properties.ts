@@ -400,7 +400,7 @@ export function linkPropertyRequest(
       return fail(
         'link-property-in-use',
         `Link 属性「${property.name}」（id ${property.id}）被 ${references.length} 根 Link 构件引用，不能删除。` +
-          '请先把这些构件改到别的属性（或改用 stiffness 简写 / 删除构件），再删除该属性。' +
+          '请先把这些构件改到别的属性（或删除构件），再删除该属性。' +
           `（引用方：${shown}${references.length > 8 ? ` 等 ${references.length} 根` : ''}）`,
         'id',
       )

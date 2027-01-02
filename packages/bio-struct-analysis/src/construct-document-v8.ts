@@ -55,6 +55,7 @@ import type {
   SurfaceCorners,
 } from './document.ts'
 import type { DocumentIssue } from './validate-document.ts'
+import { normalizeLegacyLinkStiffness } from './upgrade-v10.ts'
 
 /**
  * 构造输入里的构件：v8 的构件属性 + v6 风格的坐标几何字段。
@@ -931,8 +932,14 @@ export function documentV8FromCoordinates(
     ...(rigidLinksV7.length === 0 ? {} : { rigidLinks: rigidLinksV7 }),
   } as unknown as ProjectDocumentV8
 
+  // 最小模型 / 测试夹具里的 `links` 仍以坐标 + 六刚度描述（构造输入，不是
+  // 落盘格式）。产出当前 v10 文档前一次性转换成连接属性，保证所有 Link
+  // 都通过 linkPropertyId 引用定义，不再写出成员级 stiffness。
+  const normalized = normalizeLegacyLinkStiffness(
+    documentV8 as unknown as Record<string, unknown>,
+  )
   return {
-    document: documentV8,
+    document: normalized.document as unknown as ProjectDocumentV8,
     issues,
     report: { mergedPointCount, jointCount: builder.joints.length, remappedLinkIds, issues },
   }
@@ -1079,7 +1086,8 @@ export function toV6View(
         })
         continue
       }
-      let stiffness: unknown = member['stiffness']
+      // 当前 v10 只从连接属性取对角有效刚度；成员级 stiffness 已不在契约里。
+      let stiffness: unknown
       const linkPropertyId: unknown = member['linkPropertyId']
       if (linkPropertyId !== undefined) {
         // v6 的 Link 只有 6 个对角刚度：用 Link 属性的 effectiveStiffness 对角分量

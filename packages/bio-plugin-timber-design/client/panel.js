@@ -9,6 +9,7 @@
  * | 结果表 | 逐站×组合：N/Mx/My/Vy/Vz/D-C/判据/条文/状态 |
  * | D/C 统计 | 散点 / 柱状 / 直方图可切换；均值/最大/超限数/分位数 |
  * | 体系/限制 | systemChecks、整根跳过的构件、报告限制 |
+ * | 导出报告 | 按当前显示单位导出 Markdown / CSV / HTML；无可用结果时禁用 |
  *
  * ## 为什么不再打开即加载
  *
@@ -37,6 +38,7 @@
  * 触发；对话框不自动求解、不自动验算。
  */
 
+import { t } from './i18n.js'
 import { timberApi } from './api.js'
 import { switchToCloudView, waitForCloudReady } from './cloud-view.js'
 import { createDataTable } from './data-table.js'
@@ -76,13 +78,23 @@ import {
 /** 结果变化事件：运行验算结束后广播，任何打开着的结果对话框据此刷新。 */
 export const TIMBER_CHANGED_EVENT = 'bio:timber-changed'
 
-/** 对话框页签白名单：Ribbon 命令与页签按钮同源（P333 移除 cloud）。 */
-export const TIMBER_RESULT_TABS = Object.freeze(['governing', 'table', 'stats', 'system'])
+/** 对话框页签白名单：Ribbon 命令与页签按钮同源（P333 移除 cloud，导出并入此对话框）。 */
+export const TIMBER_RESULT_TABS = Object.freeze(['governing', 'table', 'stats', 'system', 'export'])
 
 /** 每页行数（服务端上限 500；查询接口的默认值也是 200）。 */
 const PAGE_SIZE = 200
 
-const STATUS_LABELS = Object.freeze({ pass: '通过', fail: '失败', skipped: '跳过' })
+const STATUS_LABELS = Object.freeze({
+  get pass() {
+    return t('timber.ui.pass')
+  },
+  get fail() {
+    return t('timber.ui.fail')
+  },
+  get skipped() {
+    return t('timber.ui.skipped')
+  },
+})
 
 function chip(text, tone = 'muted') {
   return el('span', { class: `bio-timber-chip ${tone}`, text })
@@ -95,18 +107,18 @@ function toneOf(row) {
 }
 
 function summaryLine(meta) {
-  if (meta === null) return '读取中…'
+  if (meta === null) return t('timber.ui.loading')
   if (meta.resultReady !== true) {
     return meta.resultStale === true
-      ? '上一次验算结果已过期（文档/求解/设计参数变了），请重新点 Ribbon「运行验算」。'
-      : '尚未运行验算：请先在「分析」页完成求解，再点 Ribbon「运行验算」。'
+      ? t('timber.ui.the-previous-check-result-is-stale-document-analysis-or-design')
+      : t('timber.ui.not-checked-yet-solve-the-model-on-the-analysis-tab-first-then-click')
   }
   const summary = meta.summary
-  if (summary === null || typeof summary !== 'object') return `构件 ${meta.memberCount ?? '—'} 根`
+  if (summary === null || typeof summary !== 'object') return t('timber.ui.count-members-2', { count: meta.memberCount ?? '—' })
   return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
+    t('timber.ui.members-members-stations-stations-combinations-combinations', { members: summary.memberCount, stations: summary.stationCount, combinations: summary.combinationCount }) +
+    t('timber.ui.pass-pass-fail-fail-skipped-skipped', { pass: summary.passCount, fail: summary.failCount, skipped: summary.skipCount }) +
+    t('timber.ui.max-d-c-dc', { dc: formatDc(summary.maxDc) })
   )
 }
 
@@ -121,7 +133,7 @@ export async function runTimberDesign(api, options = {}) {
   const progress = withProgress === true ? createRunProgressDialog(api, { memberCount }) : null
   try {
     const response = await timberApi.run(runOptions)
-    const message = `木结构验算完成：${summaryTextOf(response.result)}`
+    const message = t('timber.ui.timber-design-check-finished-summary', { summary: summaryTextOf(response.result) })
     // 先广播：结果对话框/provider 都是这条事件的订阅者。
     window.dispatchEvent(new CustomEvent(TIMBER_CHANGED_EVENT, { detail: { source: 'run' } }))
     if (progress !== null) progress.success(message)
@@ -132,14 +144,14 @@ export async function runTimberDesign(api, options = {}) {
     const switched = switchToCloudView(api, TIMBER_UTILIZATION_PROVIDER_ID)
     if (!switched) {
       api.notify?.(
-        '已完成验算，但当前宿主不支持三维 D/C 云图；可在结果对话框「D/C 统计」查看分布。',
+        t('timber.ui.the-check-finished-but-this-host-does-not-support-the-3d-d-c-cloud'),
         'warn',
       )
     }
     return { ok: true, result: response.result, cloud: switched }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    const message = `木结构验算失败：${detail}`
+    const message = t('timber.ui.timber-design-check-failed-detail', { detail: detail })
     if (progress !== null) progress.fail(message)
     else api.notify?.(message, 'error')
     return { ok: false, message }
@@ -149,11 +161,11 @@ export async function runTimberDesign(api, options = {}) {
 /** `runTimberDesign` 的摘要：不依赖 logic.summaryText 的 result 形状猜测。 */
 function summaryTextOf(result) {
   const summary = result?.summary
-  if (summary === undefined) return '无汇总'
+  if (summary === undefined) return t('timber.ui.no-summary')
   return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
+    t('timber.ui.members-members-stations-stations-combinations-combinations', { members: summary.memberCount, stations: summary.stationCount, combinations: summary.combinationCount }) +
+    t('timber.ui.pass-pass-fail-fail-skipped-skipped', { pass: summary.passCount, fail: summary.failCount, skipped: summary.skipCount }) +
+    t('timber.ui.max-d-c-dc', { dc: formatDc(summary.maxDc) })
   )
 }
 
@@ -179,6 +191,7 @@ export function createTimberResultsView(api) {
   let error = ''
   let disposed = false
   let activeTable = null
+  let exportError = ''
   const root = el('div', { class: 'bio-timber-panel' })
   const head = el('div', { class: 'bio-timber-panel-head' })
   const tabs = el('div', { class: 'bio-tab-bar bio-timber-tabs' })
@@ -219,7 +232,7 @@ export function createTimberResultsView(api) {
     try {
       const response = await timberApi.filters()
       meta = response.query ?? null
-      error = meta?.issues?.length ? `sidecar 校验问题：${meta.issues.join('；')}` : ''
+      error = meta?.issues?.length ? t('timber.ui.sidecar-validation-issues-issues', { issues: meta.issues.join(t('timber.ui.list-separator')) }) : ''
     } catch (failure) {
       meta = null
       error = failure instanceof Error ? failure.message : String(failure)
@@ -270,7 +283,7 @@ export function createTimberResultsView(api) {
   const renderHead = () => {
     head.replaceChildren(
       el('div', {}, [
-        el('div', { style: 'font-weight:600', text: '木结构设计（GB 50005-2017）' }),
+        el('div', { style: 'font-weight:600', text: t('timber.ui.timber-design-gb-50005-2017') }),
         el('div', { class: 'bio-timber-note', text: summaryLine(meta) }),
       ]),
     )
@@ -279,10 +292,11 @@ export function createTimberResultsView(api) {
   const renderTabs = () => {
     tabs.replaceChildren()
     for (const [id, label] of [
-      ['governing', '控制项'],
-      ['table', '结果表'],
-      ['stats', 'D/C 统计'],
-      ['system', '体系/限制'],
+      ['governing', t('timber.ui.governing-items')],
+      ['table', t('timber.ui.result-table')],
+      ['stats', t('timber.ui.d-c-statistics')],
+      ['system', t('timber.ui.system-limits')],
+      ['export', t('timber.ui.export-report')],
     ]) {
       const button = el('button', {
         class: `bio-tab bio-timber-tab${tab === id ? ' is-active' : ''}`,
@@ -298,6 +312,9 @@ export function createTimberResultsView(api) {
             void runQuery(0)
             return
           }
+        } else if (tab === 'export') {
+          render()
+          return
         } else if (queried) {
           void runQuery(0)
           return
@@ -313,34 +330,34 @@ export function createTimberResultsView(api) {
     const facets = meta?.facets ?? { materials: [], sections: [], groups: [], statuses: [], combinations: [] }
     const toolbar = el('div', { class: 'bio-timber-toolbar' })
 
-    const scope = selectField('构件范围', [
-      ['all', '全部构件'],
-      ['selected', `当前选中构件（${selectionMembers().length}）`],
+    const scope = selectField(t('timber.ui.member-scope'), [
+      ['all', t('timber.ui.all-members')],
+      ['selected', t('timber.ui.selected-members-count', { count: selectionMembers().length })],
     ], draft.memberScope, (value) => {
       draft = { ...draft, memberScope: value }
     })
-    const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
+    const material = selectField(t('timber.ui.material'), optionsOf(facets.materials, t('timber.ui.all-materials')), draft.material, (value) => {
       draft = { ...draft, material: value }
     })
-    const section = selectField('截面', optionsOf(facets.sections, '全部截面'), draft.section, (value) => {
+    const section = selectField(t('timber.ui.section'), optionsOf(facets.sections, t('timber.ui.all-sections')), draft.section, (value) => {
       draft = { ...draft, section: value }
     })
-    const group = selectField('编组', optionsOf(facets.groups, '全部编组'), draft.group, (value) => {
+    const group = selectField(t('timber.ui.model-group'), optionsOf(facets.groups, t('timber.ui.all-model-groups')), draft.group, (value) => {
       draft = { ...draft, group: value }
     })
     // 状态三态始终全部列出：候选值只反映"当前结果里出现过的状态"时，
     // 用户就永远无法用状态筛出 0 行（例如想确认有没有失败构件）。
     const status = selectField(
-      '状态',
-      [['', '全部状态'], ['pass', STATUS_LABELS.pass], ['fail', STATUS_LABELS.fail], ['skipped', STATUS_LABELS.skipped]],
+      t('timber.ui.status'),
+      [['', t('timber.ui.all-statuses')], ['pass', STATUS_LABELS.pass], ['fail', STATUS_LABELS.fail], ['skipped', STATUS_LABELS.skipped]],
       draft.status,
       (value) => {
         draft = { ...draft, status: value }
       },
     )
     const combination = selectField(
-      '组合',
-      optionsOf(facets.combinations, '全部组合'),
+      t('timber.ui.combination'),
+      optionsOf(facets.combinations, t('timber.ui.all-combinations')),
       draft.combination,
       (value) => {
         draft = { ...draft, combination: value }
@@ -349,9 +366,9 @@ export function createTimberResultsView(api) {
     const query = el('input', {
       class: 'bio-timber-input',
       type: 'search',
-      placeholder: '搜构件/判据/条文',
+      placeholder: t('timber.ui.search-members-checks-provisions'),
       value: draft.query,
-      'aria-label': '搜索构件、判据、条文',
+      'aria-label': t('timber.ui.search-members-checks-provisions-2'),
     })
     query.addEventListener('input', () => {
       draft = { ...draft, query: query.value }
@@ -361,10 +378,10 @@ export function createTimberResultsView(api) {
       event.preventDefault()
       applyAndQuery()
     })
-    const run = el('button', { class: 'bio-timber-btn primary', type: 'button', text: loading ? '查询中…' : '查询' })
+    const run = el('button', { class: 'bio-timber-btn primary', type: 'button', text: loading ? t('timber.ui.querying') : t('timber.ui.query') })
     if (loading) run.disabled = true
     run.addEventListener('click', () => applyAndQuery())
-    const clear = el('button', { class: 'bio-timber-btn', type: 'button', text: '清除筛选' })
+    const clear = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.clear-filters') })
     clear.addEventListener('click', () => {
       draft = emptyFilters()
       applied = emptyFilters()
@@ -374,19 +391,19 @@ export function createTimberResultsView(api) {
       else render()
     })
     toolbar.append(
-      labeled('构件范围', scope),
-      labeled('材料', material),
-      labeled('截面', section),
-      labeled('编组', group),
-      labeled('状态', status),
-      labeled('组合', combination),
-      labeled('搜索', query),
+      labeled(t('timber.ui.member-scope'), scope),
+      labeled(t('timber.ui.material'), material),
+      labeled(t('timber.ui.section'), section),
+      labeled(t('timber.ui.model-group'), group),
+      labeled(t('timber.ui.status'), status),
+      labeled(t('timber.ui.combination'), combination),
+      labeled(t('timber.ui.search'), query),
       run,
       clear,
     )
     if (draft.memberScope === 'selected' && selectionMembers().length === 0) {
       toolbar.append(
-        el('div', { class: 'bio-timber-note', style: 'flex-basis:100%', text: '当前没有选中构件：查询结果将为空。请先在三维视图中选择构件。' }),
+        el('div', { class: 'bio-timber-note', style: 'flex-basis:100%', text: t('timber.ui.no-member-is-selected-the-query-will-return-nothing-select-members-in') }),
       )
     }
     return toolbar
@@ -404,15 +421,15 @@ export function createTimberResultsView(api) {
     const offset = Number(response.offset) || 0
     const shown = Array.isArray(response.rows) ? response.rows.length : 0
     const pagerNode = el('div', { class: 'bio-timber-pager' }, [
-      el('span', { text: `共 ${total} 行 · 当前 ${shown === 0 ? 0 : offset + 1}–${offset + shown}` }),
+      el('span', { text: t('timber.ui.total-rows-showing-from-to', { total: total, from: shown === 0 ? 0 : offset + 1, to: offset + shown }) }),
     ])
-    const previous = el('button', { class: 'bio-timber-btn', type: 'button', text: '上一页' })
+    const previous = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.previous') })
     previous.disabled = offset <= 0 || loading
     previous.addEventListener('click', () => {
       if (offset <= 0 || loading) return
       void runQuery(Math.max(0, offset - PAGE_SIZE))
     })
-    const next = el('button', { class: 'bio-timber-btn', type: 'button', text: '下一页' })
+    const next = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.next') })
     next.disabled = offset + shown >= total || loading
     next.addEventListener('click', () => {
       if (offset + shown >= total || loading) return
@@ -435,37 +452,37 @@ export function createTimberResultsView(api) {
   const renderPrompt = (message) =>
     el('div', { class: 'bio-timber-empty' }, [
       el('div', { text: message }),
-      el('div', { class: 'bio-timber-note', text: '结果对话框打开时不会加载构件/控制项/结果表；选择筛选项后点「查询」才取数（默认每页 200 行）。' }),
+      el('div', { class: 'bio-timber-note', text: t('timber.ui.opening-the-results-dialog-does-not-load-members-governing-items') }),
     ])
 
   const renderGoverning = () => {
     if (!queried) {
-      body.append(renderPrompt(meta?.resultReady === true ? '设置筛选项后点「查询」查看控制项。' : summaryLine(meta)))
+      body.append(renderPrompt(meta?.resultReady === true ? t('timber.ui.set-filters-and-click-query-to-see-governing-items') : summaryLine(meta)))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
       body.append(
         el('div', { class: 'bio-timber-empty' }, [
           el('div', { text: summaryLine(lastQuery) }),
-          el('div', { class: 'bio-timber-note', text: '没有可查询的验算结果；运行验算后重新查询。' }),
+          el('div', { class: 'bio-timber-note', text: t('timber.ui.no-check-result-to-query-run-the-design-check-and-query-again') }),
         ]),
       )
       return
     }
     const rows = Array.isArray(lastQuery.rows) ? lastQuery.rows : []
     if (rows.length === 0) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '筛选条件下没有控制项。放宽条件或清除筛选后重试。' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.no-governing-items-match-the-filters-broaden-the-filters-or-clear') }))
       return
     }
     const columns = [
-      { key: 'member', label: '构件', value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '14%' },
-      { key: 'section', label: '截面', value: (row) => row.section, sortable: false, width: '12%' },
-      { key: 'material', label: '等级/组别', value: (row) => row.material, sortable: false, width: '8%' },
-      { key: 'group', label: '编组', value: (row) => row.group, sortable: false, width: '10%' },
+      { key: 'member', label: t('timber.ui.member'), value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '14%' },
+      { key: 'section', label: t('timber.ui.section'), value: (row) => row.section, sortable: false, width: '12%' },
+      { key: 'material', label: t('timber.ui.grade-group-3'), value: (row) => row.material, sortable: false, width: '8%' },
+      { key: 'group', label: t('timber.ui.model-group'), value: (row) => row.group, sortable: false, width: '10%' },
       {
         key: 'lambda',
         label: 'λx/λy',
@@ -476,21 +493,21 @@ export function createTimberResultsView(api) {
       },
       {
         key: 'station',
-        label: `控制站(${lengthUnit()})`,
+        label: t('timber.ui.governing-station-unit', { unit: lengthUnit() }),
         value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => Number(lengthValue(row.station)),
         width: '9%',
       },
-      { key: 'combination', label: '组合', value: (row) => row.combination ?? '—', sortable: false, width: '10%' },
+      { key: 'combination', label: t('timber.ui.combination'), value: (row) => row.combination ?? '—', sortable: false, width: '10%' },
       {
         key: 'check',
-        label: '控制判据',
+        label: t('timber.ui.governing-check'),
         value: (row) => row.checkLabel ?? row.checkId ?? '—',
         sortable: false,
         width: '14%',
       },
-      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false, width: '11%' },
+      { key: 'provision', label: t('timber.ui.provision'), value: (row) => row.provision ?? '—', sortable: false, width: '11%' },
       {
         key: 'dc',
         label: 'D/C',
@@ -500,13 +517,13 @@ export function createTimberResultsView(api) {
         cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
         width: '7%',
       },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
+      { key: 'status', label: t('timber.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
     ]
     activeTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (row) => `governing-${row.memberId}`,
-      ariaLabel: '木结构控制项',
+      ariaLabel: t('timber.ui.timber-governing-items'),
       tableId: 'timber.governing',
       virtualize: true,
       rowHeight: 26,
@@ -520,11 +537,11 @@ export function createTimberResultsView(api) {
 
   const renderTable = () => {
     if (!queried) {
-      body.append(renderPrompt(meta?.resultReady === true ? '设置筛选项后点「查询」查看逐站结果表。' : summaryLine(meta)))
+      body.append(renderPrompt(meta?.resultReady === true ? t('timber.ui.set-filters-and-click-query-to-see-the-per-station-result-table') : summaryLine(meta)))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
@@ -533,20 +550,20 @@ export function createTimberResultsView(api) {
     }
     const rows = Array.isArray(lastQuery.rows) ? lastQuery.rows : []
     if (rows.length === 0) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '筛选条件下没有逐站结果。' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.no-per-station-results-match-the-filters') }))
       return
     }
     const columns = [
-      { key: 'member', label: '构件', value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '11%' },
+      { key: 'member', label: t('timber.ui.member'), value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '11%' },
       {
         key: 'station',
-        label: `站(${lengthUnit()})`,
+        label: t('timber.ui.station-unit', { unit: lengthUnit() }),
         value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => Number(lengthValue(row.station)),
         width: '7%',
       },
-      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '10%' },
+      { key: 'combination', label: t('timber.ui.combination'), value: (row) => row.combination, sortable: false, width: '10%' },
       {
         key: 'N',
         label: `N(${forceUnit()})`,
@@ -588,15 +605,15 @@ export function createTimberResultsView(api) {
         cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
         width: '7%',
       },
-      { key: 'check', label: '控制判据', value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '13%' },
-      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false, width: '11%' },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
+      { key: 'check', label: t('timber.ui.governing-check'), value: (row) => row.checkLabel ?? row.checkId ?? '—', sortable: false, width: '13%' },
+      { key: 'provision', label: t('timber.ui.provision'), value: (row) => row.provision ?? '—', sortable: false, width: '11%' },
+      { key: 'status', label: t('timber.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
     ]
     activeTable = createDataTable(api, {
       columns,
       rows,
       rowKey: (row) => `station-${row.memberId}-${row.station}-${row.combination}`,
-      ariaLabel: '木结构设计逐站结果',
+      ariaLabel: t('timber.ui.timber-per-station-design-results'),
       tableId: 'timber.station-results',
       virtualize: true,
       rowHeight: 26,
@@ -610,11 +627,11 @@ export function createTimberResultsView(api) {
 
   const renderStats = () => {
     if (!queried) {
-      body.append(renderPrompt('设置筛选项后点「查询」查看 D/C 统计。'))
+      body.append(renderPrompt(t('timber.ui.set-filters-and-click-query-to-see-d-c-statistics')))
       return
     }
     if (loading && lastQuery === null) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '查询中…' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.querying') }))
       return
     }
     if (lastQuery?.resultReady !== true) {
@@ -623,19 +640,19 @@ export function createTimberResultsView(api) {
     }
     const stats = lastQuery.stats
     if (stats === null || stats === undefined) {
-      body.append(el('div', { class: 'bio-timber-empty', text: '当前查询没有统计数据。' }))
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.the-current-query-returned-no-statistics') }))
       return
     }
     if (stats.checkedCount === 0) {
       body.append(
         el('div', { class: 'bio-timber-empty' }, [
-          el('div', { text: '筛选结果里没有可统计的 D/C（可能全部未参与验算）。' }),
-          el('div', { class: 'bio-timber-note', text: `共 ${stats.count} 根构件，其中 0 根有有限 D/C。` }),
+          el('div', { text: t('timber.ui.no-d-c-values-to-summarize-in-the-filtered-result-members-may-all-be') }),
+          el('div', { class: 'bio-timber-note', text: t('timber.ui.count-members-in-total-0-with-a-finite-d-c', { count: stats.count }) }),
         ]),
       )
       return
     }
-    const segmented = el('div', { class: 'bio-timber-segmented', role: 'group', 'aria-label': 'D/C 统计图类型' })
+    const segmented = el('div', { class: 'bio-timber-segmented', role: 'group', 'aria-label': t('timber.ui.d-c-chart-type') })
     for (const type of ['scatter', 'bar', 'histogram']) {
       const button = el('button', {
         class: chartType === type ? 'is-active' : '',
@@ -667,8 +684,8 @@ export function createTimberResultsView(api) {
         el('div', {
           class: 'bio-timber-note',
           text:
-            `统计口径：每根构件一个包络 D/C（与 D/C 云图一致）；超限按 D/C > 1 计。` +
-            (stats.pointsTruncated === true ? '散点/柱状图只画前 2000 个点，统计数字覆盖全部。' : ''),
+            t('timber.ui.statistics-scope-one-envelope-d-c-per-member-same-as-the-d-c-cloud') +
+            (stats.pointsTruncated === true ? t('timber.ui.scatter-bar-charts-draw-only-the-first-2000-points-statistics-cover') : ''),
         }),
       ]),
     )
@@ -676,14 +693,14 @@ export function createTimberResultsView(api) {
 
   const renderSystem = () => {
     if (systemQuery === null) {
-      const retry = el('button', { class: 'bio-timber-btn', type: 'button', text: '重试' })
+      const retry = el('button', { class: 'bio-timber-btn', type: 'button', text: t('timber.ui.retry') })
       retry.addEventListener('click', () => {
         applied = { ...draft }
         void runQuery(0)
       })
       body.append(
         el('div', { class: 'bio-timber-empty' }, [
-          el('div', { text: loading ? '读取中…' : error !== '' ? '体系/限制信息读取失败，请重试。' : '点「查询」载入体系/限制信息。' }),
+          el('div', { text: loading ? t('timber.ui.loading') : error !== '' ? t('timber.ui.could-not-load-system-limit-information-try-again') : t('timber.ui.click-query-to-load-system-limit-information') }),
           ...(loading ? [] : [retry]),
         ]),
       )
@@ -694,27 +711,27 @@ export function createTimberResultsView(api) {
       body.append(
         el('div', { class: 'bio-timber-empty' }, [
           el('div', { text: summaryLine(result) }),
-          el('div', { class: 'bio-timber-note', text: '没有可用的验算结果，无法列出体系级检查。' }),
+          el('div', { class: 'bio-timber-note', text: t('timber.ui.no-check-result-is-available-so-system-level-checks-cannot-be-listed') }),
         ]),
       )
       return
     }
-    body.append(el('h4', { text: '体系级 / 超范围项' }))
+    body.append(el('h4', { text: t('timber.ui.system-level-out-of-scope-items') }))
     for (const check of result.systemChecks ?? []) {
       body.append(
         el('div', { class: 'bio-timber-note', style: 'margin-bottom:var(--bio-space-2)' }, [
           el('div', {}, [
             chip(statusLabel(check.status), check.status === 'fail' ? 'error' : 'muted'),
-            ` ${check.label}（${check.provision}）`,
+            t('timber.ui.check-label-provision', { label: check.label, provision: check.provision }),
           ]),
           el('div', { text: check.reason ?? '' }),
         ]),
       )
     }
     if ((result.skippedMembers ?? []).length > 0) {
-      body.append(el('h4', { text: '整根跳过的构件' }))
+      body.append(el('h4', { text: t('timber.ui.fully-skipped-members') }))
       const table = el('table', { class: 'bio-timber-table' }, [
-        el('thead', {}, [el('tr', {}, [el('th', { text: '构件' }), el('th', { text: '原因' })])]),
+        el('thead', {}, [el('tr', {}, [el('th', { text: t('timber.ui.member') }), el('th', { text: t('timber.ui.reason') })])]),
       ])
       const tbody = el('tbody', {})
       for (const skipped of result.skippedMembers) {
@@ -723,10 +740,61 @@ export function createTimberResultsView(api) {
       table.append(tbody)
       body.append(table)
     }
-    body.append(el('h4', { text: '依据与限制' }))
+    body.append(el('h4', { text: t('timber.ui.basis-limits') }))
     const notes = el('ul', { class: 'bio-timber-note' })
     for (const note of result.notes ?? []) notes.append(el('li', { text: note }))
     body.append(notes)
+  }
+
+  /**
+   * 「导出报告」页签。
+   *
+   * 导出只读当前已完成的验算结果，不需要先点「查询」；因此该页签不渲染
+   * 六维筛选栏，也不触发构件行查询。结果缺失或过期时沿用原导出对话框的
+   * 说明，并禁用全部格式按钮，避免用户点了才看到错误。
+   */
+  const renderExport = () => {
+    if (meta === null) {
+      body.append(el('div', { class: 'bio-timber-empty', text: t('timber.ui.loading') }))
+      return
+    }
+    const exportDisabled = meta.resultReady !== true
+    const noteText = exportDisabled
+      ? meta.resultStale === true
+        ? t('timber.ui.the-previous-check-result-is-stale-click-run-design-check-again')
+        : t('timber.ui.no-result-is-available-click-run-design-check-first-the-report-is-not')
+      : t('timber.ui.export-the-check-result-the-user-has-already-run-csv-for-excel')
+    const exportErrorNode = el('div', { class: 'bio-timber-error', text: exportError })
+    exportErrorNode.hidden = exportError === ''
+    const actions = el('div', { class: 'bio-timber-toolbar' })
+    for (const [format, label] of [['markdown', 'Markdown'], ['csv', 'CSV'], ['html', 'HTML']]) {
+      const button = el('button', {
+        class: `bio-timber-btn${format === 'markdown' ? ' primary' : ''}`,
+        type: 'button',
+        text: t('timber.ui.export-label', { label }),
+        disabled: exportDisabled,
+      })
+      button.addEventListener('click', async () => {
+        exportError = ''
+        exportErrorNode.textContent = ''
+        exportErrorNode.hidden = true
+        try {
+          // 报告按当前显示单位系统导出（力 + 长度；应力/弯矩派生）。
+          const report = await timberApi.report(format, {
+            force: forceUnit(),
+            length: lengthUnit(),
+          })
+          download(report.filename, report.content, report.mime)
+          api.notify?.(t('timber.ui.exported-filename', { filename: report.filename }), 'info')
+        } catch (failure) {
+          exportError = failure instanceof Error ? failure.message : String(failure)
+          exportErrorNode.textContent = exportError
+          exportErrorNode.hidden = false
+        }
+      })
+      actions.append(button)
+    }
+    body.append(el('p', { class: 'bio-timber-note', text: noteText }), exportErrorNode, actions)
   }
 
   const render = () => {
@@ -745,6 +813,10 @@ export function createTimberResultsView(api) {
       renderSystem()
       return
     }
+    if (tab === 'export') {
+      renderExport()
+      return
+    }
     body.append(renderToolbar())
     if (tab === 'governing') renderGoverning()
     else if (tab === 'table') renderTable()
@@ -754,7 +826,7 @@ export function createTimberResultsView(api) {
   const onChanged = () => {
     // 验算完成/结果过期：重拉元数据；若用户已经查过，按同一筛选自动刷新当前页。
     void loadMeta().then(() => {
-      if (queried && tab !== 'system') void runQuery(0)
+      if (queried && tab !== 'system' && tab !== 'export') void runQuery(0)
       if (tab === 'system' && systemQuery !== null) void runQuery(0)
     })
   }
@@ -784,7 +856,7 @@ export function createTimberResultsView(api) {
         void runQuery(0)
         return true
       }
-      if (tab !== 'system' && queried) void runQuery(0)
+      if (tab !== 'system' && tab !== 'export' && queried) void runQuery(0)
       else render()
       return true
     },
@@ -825,9 +897,9 @@ export async function openMemberDetailDialog(api, memberId) {
   }
   const content = el('div', { class: 'bio-timber-detail' })
   if (detail === null) {
-    content.append(el('div', { class: 'bio-timber-error', text: `构件 #${memberId} 计算过程读取失败：${failure}` }))
-    const dialog = openDialog(api, { title: `构件 #${memberId} 计算过程`, content, size: 'wide' })
-    addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+    content.append(el('div', { class: 'bio-timber-error', text: t('timber.ui.could-not-load-calculation-steps-for-member-memberid-failure', { memberId: memberId, failure: failure }) }))
+    const dialog = openDialog(api, { title: t('timber.ui.member-memberid-calculation-steps', { memberId: memberId }), content, size: 'wide' })
+    addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close(), { primary: true })
     return dialog
   }
   const design = detail.design
@@ -845,40 +917,46 @@ export async function openMemberDetailDialog(api, memberId) {
     if (governing === null) return
     governingHost.append(
       el('div', { class: 'bio-timber-detail-grid' }, [
-        kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
-        kv('控制组合', governing.combination),
-        kv('控制判据', governing.checkLabel),
-        kv('条文', governing.provision),
+        kv(t('timber.ui.governing-station'), t('timber.ui.station-ratio', { station: `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}`, ratio: formatNumber(governing.ratio, 3) })),
+        kv(t('timber.ui.governing-combination'), governing.combination),
+        kv(t('timber.ui.governing-check'), governing.checkLabel),
+        kv(t('timber.ui.provision'), governing.provision),
         kv('D/C', formatDc(governing.dc)),
-        kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
-        kv('需求 demand', displayValue(governing.demand)),
-        kv('能力 capacity', displayValue(governing.capacity)),
+        kv(
+          t('timber.ui.seismic-re'),
+          t('timber.ui.seismic-gammare', {
+            seismic: governing.seismic === true ? t('timber.ui.yes') : t('timber.ui.no'),
+            gammaRE: formatNumber(governing.gammaRE, 2),
+          }),
+        ),
+        kv(t('timber.ui.demand'), displayValue(governing.demand)),
+        kv(t('timber.ui.capacity'), displayValue(governing.capacity)),
       ]),
     )
   }
   const governing = member === null ? null : member.governing
   if (detail.resultReady !== true) {
     content.append(
-      el('div', { class: 'bio-timber-note', text: '还没有可用的验算结果：设计输入/截面材料长度仍可查看，但判据与 D/C 需要先运行验算。' }),
+      el('div', { class: 'bio-timber-note', text: t('timber.ui.no-check-result-is-available-yet-design-input-section-material-and') }),
     )
   } else if (member === null) {
     content.append(
-      el('div', { class: 'bio-timber-note', text: detail.skipped === null ? '该构件没有验算结果。' : `未参与验算：${detail.skipped.reason}` }),
+      el('div', { class: 'bio-timber-note', text: detail.skipped === null ? t('timber.ui.this-member-has-no-check-result') : t('timber.ui.excluded-from-checking-reason', { reason: detail.skipped.reason }) }),
     )
   } else {
-    content.append(el('h4', { text: '控制项' }))
+    content.append(el('h4', { text: t('timber.ui.governing-items') }))
     if (governing === null) {
-      content.append(el('div', { class: 'bio-timber-note', text: '该构件没有可用判据（数据不足），无法给出 D/C 与计算步骤。' }))
+      content.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-member-has-no-usable-checks-insufficient-data-d-c-and') }))
     } else {
       renderGoverningSummary()
       content.append(governingHost)
     }
   }
 
-  content.append(el('h4', { text: '计算过程' }))
-  const detailTabs = el('div', { class: 'bio-timber-segmented bio-timber-detail-tabs', role: 'tablist', 'aria-label': '计算过程视图' })
+  content.append(el('h4', { text: t('timber.ui.calculation-steps') }))
+  const detailTabs = el('div', { class: 'bio-timber-segmented bio-timber-detail-tabs', role: 'tablist', 'aria-label': t('timber.ui.calculation-flow-view') })
   const pane = el('div', { class: 'bio-timber-detail-pane' })
-  const flowSummary = el('div', { class: 'bio-timber-note bio-timber-flow-summary', text: '点击流程图节点查看条件、条文与状态。' })
+  const flowSummary = el('div', { class: 'bio-timber-note bio-timber-flow-summary', text: t('timber.ui.click-a-flowchart-node-to-see-its-condition-provision-and-status') })
   let detailTab = 'flow'
   let activeDetailTable = null
   destroyDetailTable = () => {
@@ -895,18 +973,18 @@ export async function openMemberDetailDialog(api, memberId) {
   /** 设计输入：三层继承快照（默认 / 设计组 / 构件覆盖 / 生效 + 来源）。 */
   const renderDesignInput = () => {
     if (design === null || !Array.isArray(design.fields) || design.fields.length === 0) {
-      pane.append(el('div', { class: 'bio-timber-note', text: '设计参数不可用（sidecar 读取失败）。' }))
+      pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.design-parameters-unavailable-failed-to-read-the-sidecar') }))
       return
     }
     const table = el('table', { class: 'bio-timber-table bio-timber-detail-input-table' }, [
       el('thead', {}, [
         el('tr', {}, [
-          el('th', { text: '字段' }),
-          el('th', { text: '来源' }),
-          el('th', { text: '默认' }),
-          el('th', { text: '设计组' }),
-          el('th', { text: '构件覆盖' }),
-          el('th', { text: '生效' }),
+          el('th', { text: t('timber.ui.field') }),
+          el('th', { text: t('timber.ui.source') }),
+          el('th', { text: t('timber.ui.default') }),
+          el('th', { text: t('timber.ui.design-group') }),
+          el('th', { text: t('timber.ui.member-override') }),
+          el('th', { text: t('timber.ui.effective') }),
         ]),
       ]),
     ])
@@ -927,7 +1005,11 @@ export async function openMemberDetailDialog(api, memberId) {
     pane.append(
       el('div', {
         class: 'bio-timber-note',
-        text: `三层继承（构件覆盖 > 设计组 > 首选项）后的生效参数；构件 #${memberId}${design.groupName === undefined ? '' : ` · 设计组「${design.groupName}」`}。`,
+        text: t('timber.ui.inheritance-snapshot', {
+          memberId,
+          groupSuffix:
+            design.groupName === undefined ? '' : t('timber.ui.snapshot-group-suffix', { group: design.groupName }),
+        }),
       }),
       table,
     )
@@ -938,52 +1020,52 @@ export async function openMemberDetailDialog(api, memberId) {
     if (member !== null) {
       const info = el('div', { class: 'bio-timber-detail-grid' })
       const pairs = [
-        ['截面', `${member.sectionLabel}（b=${formatNumber(member.b * 1000, 0)} mm，h=${formatNumber(member.h * 1000, 0)} mm）`],
-        ['等级 / 组别', `${member.grade} / ${member.gradeGroup}`],
+        [t('timber.ui.section'), t('timber.ui.timber-section-dimensions', { section: member.sectionLabel, b: formatNumber(member.b * 1000, 0), h: formatNumber(member.h * 1000, 0) })],
+        [t('timber.ui.grade-group-2'), `${member.grade} / ${member.gradeGroup}`],
         ['ft0 / fc0', `${formatNumber(member.ft0 * stressFactor(), 2)} / ${formatNumber(member.fc0 * stressFactor(), 2)} ${stressUnit()}`],
         ['fm / fv', `${formatNumber(member.fm * stressFactor(), 2)} / ${formatNumber(member.fv * stressFactor(), 2)} ${stressUnit()}`],
-        ['强度来源', member.strengthBasis],
-        ['调整系数', `强度 ×${formatNumber(member.adjustments.sizeFactor * member.adjustments.serviceStrengthFactor * member.adjustments.lifeStrengthFactor, 3)}，E ×${formatNumber(member.adjustments.serviceModulusFactor * member.adjustments.lifeModulusFactor * member.adjustments.moistureModulusFactor, 3)}`],
-        ['E（分析 / 设计）', `${formatNumber(member.elasticModulus / 1e9, 2)} / ${formatNumber(member.designElasticModulus / 1e9, 2)} GPa`],
+        [t('timber.ui.strength-basis'), member.strengthBasis],
+        [t('timber.ui.adjustment-factor'), t('timber.ui.strength-strength-e-modulus', { strength: formatNumber(member.adjustments.sizeFactor * member.adjustments.serviceStrengthFactor * member.adjustments.lifeStrengthFactor, 3), modulus: formatNumber(member.adjustments.serviceModulusFactor * member.adjustments.lifeModulusFactor * member.adjustments.moistureModulusFactor, 3) })],
+        [t('timber.ui.e-analysis-design'), `${formatNumber(member.elasticModulus / 1e9, 2)} / ${formatNumber(member.designElasticModulus / 1e9, 2)} GPa`],
         ['A', `${formatNumber(member.A * 1e4, 2)} cm²`],
         ['Wx / Wy', `${formatNumber(member.Wx * 1e6, 1)} / ${formatNumber(member.Wy * 1e6, 1)} cm³`],
         ['ix / iy', `${formatNumber(member.ix * 100, 1)} / ${formatNumber(member.iy * 100, 1)} cm`],
-        ['长度', `${formatNumber(lengthValue(member.length), 3)} ${lengthUnit()}`],
+        [t('timber.ui.length'), `${formatNumber(lengthValue(member.length), 3)} ${lengthUnit()}`],
         ['l0x / l0y', `${formatNumber(lengthValue(member.l0x), 3)} / ${formatNumber(lengthValue(member.l0y), 3)} ${lengthUnit()}`],
         ['λx / λy', `${formatNumber(member.lambdaX, 1)} / ${formatNumber(member.lambdaY, 1)}`],
         ['φx / φy', `${formatNumber(member.phiX, 3)} / ${formatNumber(member.phiY, 3)}`],
         ['le / λB / φl', `${formatNumber(lengthValue(member.le), 3)} ${lengthUnit()} / ${formatNumber(member.lambdaB, 1)} / ${formatNumber(member.phiL, 3)}`],
-        ['侧向支承', member.lateralBracing],
+        [t('timber.ui.lateral-support'), member.lateralBracing],
       ]
       for (const [label, value] of pairs) {
         info.append(el('div', { class: 'bio-timber-detail-kv' }, [el('span', { text: label }), el('span', { text: String(value) })]))
       }
       pane.append(info)
       if (member.warnings.length > 0) {
-        pane.append(el('div', { class: 'bio-timber-note', text: `提示：${member.warnings.join('；')}` }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.notes-warnings', { warnings: member.warnings.join(t('timber.ui.list-separator')) }) }))
       }
       return
     }
     const summary = detail.memberSummary ?? null
     if (summary === null) {
-      pane.append(el('div', { class: 'bio-timber-note', text: '该构件不在当前文档里，无法给出截面/材料/长度。' }))
+      pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-member-is-not-in-the-current-document-its-section-material') }))
       return
     }
     // 没有验算结果时只展示**输入侧**字段；A/W/λ 等结果量必须等验算，不能编。
     pane.append(
       el('div', {
         class: 'bio-timber-note',
-        text: '该构件尚未产生验算结果：以下为文档输入侧的截面/材料/长度；A/W/λ 等验算量需先运行验算。',
+        text: t('timber.ui.this-member-has-no-check-result-yet-below-are-the-document-s-section-2'),
       }),
       el('div', { class: 'bio-timber-detail-grid' }, [
-        kv('构件', `#${summary.id} ${summary.name}`),
-        kv('类型', summary.kind),
-        kv('文档截面', summary.sectionName ?? '—'),
-        kv('材料', summary.materialName ?? '—'),
-        kv('长度', `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
-        kv('设计截面', design?.designSection === null || design?.designSection === undefined ? '—' : JSON.stringify(design.designSection)),
-        kv('设计组', design?.groupName ?? '—'),
-        kv('计算长度 Lx / Ly', `${formatNumber(lengthValue(design?.Lx), 3)} / ${formatNumber(lengthValue(design?.Ly), 3)} ${lengthUnit()}`),
+        kv(t('timber.ui.member'), `#${summary.id} ${summary.name}`),
+        kv(t('timber.ui.type'), summary.kind),
+        kv(t('timber.ui.document-section'), summary.sectionName ?? '—'),
+        kv(t('timber.ui.material'), summary.materialName ?? '—'),
+        kv(t('timber.ui.length'), `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
+        kv(t('timber.ui.design-section'), design?.designSection === null || design?.designSection === undefined ? '—' : JSON.stringify(design.designSection)),
+        kv(t('timber.ui.design-group'), design?.groupName ?? '—'),
+        kv(t('timber.ui.effective-lengths-lx-ly'), `${formatNumber(lengthValue(design?.Lx), 3)} / ${formatNumber(lengthValue(design?.Ly), 3)} ${lengthUnit()}`),
       ]),
     )
   }
@@ -1016,38 +1098,38 @@ export async function openMemberDetailDialog(api, memberId) {
 
     const renderForceTable = () => {
       if (member === null) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '该构件没有验算结果，无法给出用于验算的站/组合内力（不伪造内力）。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-member-has-no-check-result-so-station-combination-internal') }))
         return
       }
       const rows = forceRows()
       if (rows.length === 0) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '验算结果里没有该构件的站/组合内力数据（不伪造内力）。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.the-check-result-has-no-station-combination-internal-force-data-for') }))
         return
       }
       pane.append(
         el('div', {
           class: 'bio-timber-note',
           text:
-            '下表为该构件各站×组合用于验算的内力（SI 换算到当前单位）；' +
-            '高亮行是控制组合/控制站。D/C 列只作定位，判据见「判据明细」。',
+            t('timber.ui.internal-forces-used-for-design-checks-at-each-station-combination') +
+            t('timber.ui.highlighted-rows-are-the-governing-combination-station-the-d-c-column'),
         }),
       )
       const columns = [
-        { key: 'station', label: `站(${lengthUnit()})`, value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '8%', cellClassName: forceCellClass },
-        { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '13%', cellClassName: forceCellClass },
+        { key: 'station', label: t('timber.ui.station-unit', { unit: lengthUnit() }), value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '8%', cellClassName: forceCellClass },
+        { key: 'combination', label: t('timber.ui.combination'), value: (row) => row.combination, sortable: false, width: '13%', cellClassName: forceCellClass },
         { key: 'N', label: `N(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.N), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
         { key: 'Mx', label: `Mx(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.Mx), 3), numeric: true, width: '11%', cellClassName: forceCellClass },
         { key: 'My', label: `My(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.My), 3), numeric: true, width: '11%', cellClassName: forceCellClass },
         { key: 'Vy', label: `Vy(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vy), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
         { key: 'Vz', label: `Vz(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vz), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
         { key: 'T', label: `T(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.T), 3), numeric: true, width: '9%', cellClassName: forceCellClass },
-        { key: 'role', label: '控制行', value: (row) => (isGoverningForce(row) ? '★ 控制' : ''), sortable: false, width: '8%', cellClassName: forceCellClass },
+        { key: 'role', label: t('timber.ui.governing-row'), value: (row) => (isGoverningForce(row) ? t('timber.ui.governing') : ''), sortable: false, width: '8%', cellClassName: forceCellClass },
       ]
       activeDetailTable = createDataTable(api, {
         columns,
         rows,
         rowKey: (row, index) => `force-${index}`,
-        ariaLabel: `构件 ${memberId} 验算采用的内力`,
+        ariaLabel: t('timber.ui.internal-forces-used-for-member-memberid', { memberId: memberId }),
         tableId: 'timber.member-detail-forces',
         virtualize: true,
         rowHeight: 24,
@@ -1057,7 +1139,7 @@ export async function openMemberDetailDialog(api, memberId) {
       activeDetailTable.element.classList.add('bio-timber-fill-table')
       pane.append(activeDetailTable.element)
       if (rows.length > 800) {
-        pageNote = el('div', { class: 'bio-timber-note', text: '内力记录较多：只展示前 800 行（单构件通常远小于此）。' })
+        pageNote = el('div', { class: 'bio-timber-note', text: t('timber.ui.many-internal-force-records-showing-only-the-first-800-rows-a-single') })
         pane.append(pageNote)
       }
     }
@@ -1087,12 +1169,12 @@ export async function openMemberDetailDialog(api, memberId) {
 
     const renderChecksTable = () => {
       if (member === null) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '该构件没有验算结果，无法列出判据明细（不伪造判据）。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-member-has-no-check-result-so-check-details-cannot-be-listed-no') }))
         return
       }
       const rows = flattenCheckRows(member)
       if (rows.length === 0) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '验算结果里没有该构件的站/组合/判据数据。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.the-check-result-has-no-station-combination-check-data-for-this-member') }))
         return
       }
       // 全部行单位一致时把单位写进表头（例如 `需求 (MPa)`）；混合单位时表头
@@ -1100,25 +1182,25 @@ export async function openMemberDetailDialog(api, memberId) {
       const unitTexts = [...new Set(rows.map((row) => checkUnitText(row.unit)))]
       const knownUnits = unitTexts.filter((text) => text !== '—')
       const headerUnit = unitTexts.length === 1 && knownUnits.length === 1 ? knownUnits[0] : ''
-      const demandLabel = headerUnit === '' ? '需求（单位见行）' : `需求 (${headerUnit})`
-      const capacityLabel = headerUnit === '' ? '能力（单位见行）' : `能力 (${headerUnit})`
+      const demandLabel = headerUnit === '' ? t('timber.ui.demand-unit-in-row') : t('timber.ui.demand-unit', { unit: headerUnit })
+      const capacityLabel = headerUnit === '' ? t('timber.ui.capacity-unit-in-row') : t('timber.ui.capacity-unit', { unit: headerUnit })
       const columns = [
-        { key: 'station', label: `站(${lengthUnit()})`, value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '6%' },
-        { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '8%' },
-        { key: 'check', label: '判据', value: (row) => row.label, sortable: false, width: '16%' },
-        { key: 'provision', label: '条文', value: (row) => row.provision, sortable: false, width: '12%' },
+        { key: 'station', label: t('timber.ui.station-unit', { unit: lengthUnit() }), value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '6%' },
+        { key: 'combination', label: t('timber.ui.combination'), value: (row) => row.combination, sortable: false, width: '8%' },
+        { key: 'check', label: t('timber.ui.check'), value: (row) => row.label, sortable: false, width: '16%' },
+        { key: 'provision', label: t('timber.ui.provision'), value: (row) => row.provision, sortable: false, width: '12%' },
         { key: 'demand', label: demandLabel, value: (row) => checkValueText(row.demand, row.unit), numeric: true, width: '9%' },
         { key: 'capacity', label: capacityLabel, value: (row) => checkValueText(row.capacity, row.unit), numeric: true, width: '9%' },
-        { key: 'unit', label: '单位', value: (row) => checkUnitText(row.unit), sortable: false, width: '6%' },
+        { key: 'unit', label: t('timber.ui.unit'), value: (row) => checkUnitText(row.unit), sortable: false, width: '6%' },
         { key: 'dc', label: 'D/C', value: (row) => formatDc(row.dc), numeric: true, width: '6%' },
-        { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
-        { key: 'inputs', label: '输入快照', value: (row) => compactJson(row.inputs), sortable: false, width: '22%' },
+        { key: 'status', label: t('timber.ui.status'), value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
+        { key: 'inputs', label: t('timber.ui.input-snapshot'), value: (row) => compactJson(row.inputs), sortable: false, width: '22%' },
       ]
       activeDetailTable = createDataTable(api, {
         columns,
         rows,
         rowKey: (_row, index) => `check-${index}`,
-        ariaLabel: `构件 ${memberId} 各判据计算过程`,
+        ariaLabel: t('timber.ui.calculation-steps-for-each-check-of-member-memberid', { memberId: memberId }),
         tableId: 'timber.member-detail',
         virtualize: true,
         rowHeight: 24,
@@ -1130,20 +1212,20 @@ export async function openMemberDetailDialog(api, memberId) {
         el('div', {
           class: 'bio-timber-note',
           text:
-            '需求/能力按「单位」列换算：应力随当前单位系统；无量纲比值/未知单位显示「—」。' +
-            'D/C 只作比较，不代替规范条文。',
+            t('timber.ui.demand-capacity-are-converted-per-the-unit-column-stresses-follow-the') +
+            t('timber.ui.d-c-is-for-comparison-only-and-does-not-replace-code-provisions'),
         }),
         activeDetailTable.element,
       )
       if (rows.length > 800) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '判据记录较多：只展示前 800 行（单构件通常远小于此）。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.many-check-records-showing-only-the-first-800-rows-a-single-member') }))
       }
     }
 
     const renderFlow = () => {
       const flow = detail.flow
       if (flow === null || flow === undefined || !Array.isArray(flow.nodes) || flow.nodes.length === 0) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '没有可用的验算流程图数据（结果里缺少判据/路径）；不伪造流程。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.no-flowchart-data-is-available-the-result-lacks-checks-paths-no-flow') }))
         return
       }
       const flowBox = el('div', { class: 'bio-design-flow' })
@@ -1151,8 +1233,8 @@ export async function openMemberDetailDialog(api, memberId) {
         el('div', {
           class: 'bio-timber-note',
           text:
-            `完整验算流程：高亮 = 该构件控制组合/控制站实际路径，灰显 = 未走/跳过/不适用分支。` +
-            ` 实际路径 ${flow.path?.length ?? 0} 个节点，全部 ${flow.nodes.length} 个节点。`,
+            t('timber.ui.full-design-check-flow-highlighted-actual-path-of-this-member-s') +
+            t('timber.ui.actual-path-taken-nodes-out-of-total-total', { taken: flow.path?.length ?? 0, total: flow.nodes.length }),
         }),
         flowBox,
         flowSummary,
@@ -1162,17 +1244,17 @@ export async function openMemberDetailDialog(api, memberId) {
         onNodeClick: (node) => showFlowNode(node),
       })
       if (flowHandle === null) {
-        pane.append(el('div', { class: 'bio-timber-note', text: '当前宿主无法绘制 SVG 流程图。' }))
+        pane.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-host-cannot-draw-the-svg-flowchart') }))
       }
     }
 
     const showFlowNode = (node) => {
-      const status = node.status === 'pass' ? '通过' : node.status === 'fail' ? '失败' : node.status === 'skipped' ? '跳过' : node.status === 'not-run' ? '未走' : node.status === 'not-applicable' ? '不适用' : '—'
-      const lines = [`${node.label}（${status}）`]
-      if (typeof node.condition === 'string' && node.condition !== '') lines.push(`条件：${node.condition}`)
-      if (typeof node.provision === 'string' && node.provision !== '') lines.push(`条文：${node.provision}`)
-      if (typeof node.dc === 'number') lines.push(`D/C：${formatDc(node.dc)}`)
-      if (typeof node.reason === 'string' && node.reason !== '') lines.push(`原因：${node.reason}`)
+      const status = node.status === 'pass' ? t('timber.ui.pass') : node.status === 'fail' ? t('timber.ui.fail') : node.status === 'skipped' ? t('timber.ui.skipped') : node.status === 'not-run' ? t('timber.ui.not-taken') : node.status === 'not-applicable' ? t('timber.ui.n-a') : '—'
+      const lines = [t('timber.ui.node-label-status', { label: node.label, status })]
+      if (typeof node.condition === 'string' && node.condition !== '') lines.push(t('timber.ui.condition-condition', { condition: node.condition }))
+      if (typeof node.provision === 'string' && node.provision !== '') lines.push(t('timber.ui.provision-provision', { provision: node.provision }))
+      if (typeof node.dc === 'number') lines.push(t('timber.ui.dc-colon', { dc: formatDc(node.dc) }))
+      if (typeof node.reason === 'string' && node.reason !== '') lines.push(t('timber.ui.reason-reason', { reason: node.reason }))
       if (typeof node.summary === 'string' && node.summary !== '') lines.push(node.summary)
       flowSummary.textContent = lines.join(' · ')
     }
@@ -1188,11 +1270,11 @@ export async function openMemberDetailDialog(api, memberId) {
       detailTabs.replaceChildren()
       pane.classList.toggle('is-table', detailTab === 'forces' || detailTab === 'checks')
       for (const [id, label] of [
-        ['input', '设计输入'],
-        ['section', '截面/材料/长度'],
-        ['flow', '验算流程图'],
-        ['forces', '验算内力'],
-        ['checks', '判据明细'],
+        ['input', t('timber.ui.design-input')],
+        ['section', t('timber.ui.section-material-length')],
+        ['flow', t('timber.ui.design-check-flowchart')],
+        ['forces', t('timber.ui.design-internal-forces')],
+        ['checks', t('timber.ui.check-details')],
       ]) {
         const button = el('button', {
           class: detailTab === id ? 'is-active' : '',
@@ -1217,12 +1299,12 @@ export async function openMemberDetailDialog(api, memberId) {
     renderDetailTab()
     offDetailUnits = subscribeUnitSystem(() => renderDetailTab())
     if (member !== null && (member.stations ?? []).length === 0) {
-      content.append(el('div', { class: 'bio-timber-note', text: '该构件有控制项但没有站级明细（结果不完整）。' }))
+      content.append(el('div', { class: 'bio-timber-note', text: t('timber.ui.this-member-has-governing-items-but-no-station-level-details') }))
     }
   // 计算过程是「宽表 + 长内容」：宽度用 wide(720)，表格在 body 内横向滚动；
   // 高度不写死，内容长时由 body 滚动（规范 §4.4 的 auto 高度口径）。
   const dialog = openDialog(api, {
-    title: `构件 #${memberId} 计算过程`,
+    title: t('timber.ui.member-memberid-calculation-steps', { memberId: memberId }),
     content,
     size: 'wide',
     onClose: () => {
@@ -1232,7 +1314,7 @@ export async function openMemberDetailDialog(api, memberId) {
       destroyDetailTable()
     },
   })
-  addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+  addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close(), { primary: true })
   return dialog
 }
 
@@ -1284,6 +1366,19 @@ function flattenCheckRows(member) {
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
 
+/** 把服务端生成的报告作为文件下载。 */
+function download(filename, content, mime) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 function emptyFilters() {
   return { memberScope: 'all', material: '', section: '', group: '', status: '', combination: '', query: '' }
 }
@@ -1320,9 +1415,9 @@ function kv(label, value) {
 }
 
 function sourceLabel(source) {
-  if (source === 'override') return '构件覆盖'
-  if (source === 'group') return '设计组'
-  return '首选项'
+  if (source === 'override') return t('timber.ui.member-override')
+  if (source === 'group') return t('timber.ui.design-group')
+  return t('timber.ui.preferences')
 }
 
 function displayValue(value) {
@@ -1342,7 +1437,7 @@ function compactJson(value) {
   const text = entries
     .slice(0, 6)
     .map(([key, entry]) => `${key}=${typeof entry === 'number' ? formatNumber(entry, 4) : String(entry)}`)
-    .join('，')
+    .join(t('timber.ui.comma-separator'))
   return entries.length > 6 ? `${text}…` : text
 }
 
@@ -1408,7 +1503,7 @@ function chartElement(stats, chartType) {
       const binValue = bin.to === null ? (bin.from ?? 0) + 0.2 : (bin.from + bin.to) / 2
       const rect = add('rect', { class: `bio-timber-chart-bin is-${dcTone(binValue)}`, x: bin.x, y: bin.y, width: bin.width, height: bin.height })
       const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
-      title.textContent = `${bin.from}–${bin.to === null ? '∞' : bin.to}：${bin.count} 根`
+      title.textContent = t('timber.ui.from-to-count-members', { from: bin.from, to: bin.to === null ? '∞' : bin.to, count: bin.count })
       rect.append(title)
       if (bin.count > 0) {
         add('text', { x: bin.x + bin.width / 2 - 6, y: Math.max(padding + 10, bin.y - 3) }, String(bin.count))
@@ -1425,12 +1520,12 @@ function chartElement(stats, chartType) {
  * P333：**不再**在右上角放「刷新」「运行验算」；数据入口是筛选栏的「查询」。
  *
  * @param {object} api 客户端 facade
- * @param {{tab?: 'governing'|'table'|'stats'|'system'}} [options]
+ * @param {{tab?: 'governing'|'table'|'stats'|'system'|'export'}} [options]
  */
 export function openTimberResultsDialog(api, options = {}) {
   const view = createTimberResultsView(api)
   const dialog = openDialog(api, {
-    title: '木结构设计结果',
+    title: t('timber.ui.timber-design-results'),
     content: view.root,
     size: 'xwide',
     // 宽度只取规范档位 xwide(900)，不再写死 1280 宽度：11 列结果表在
@@ -1444,6 +1539,6 @@ export function openTimberResultsDialog(api, options = {}) {
     onClose: () => view.dispose(),
   })
   if (options.tab !== undefined) view.setTab(options.tab)
-  addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
+  addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close(), { primary: true })
   return dialog
 }

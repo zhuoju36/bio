@@ -74,6 +74,7 @@
  * 角色标记**只增删自己的键**，其它键原样保留，返回新对象（不可变）。
  */
 
+import { t } from './i18n.js'
 /** 当前 `SiteContext` 主版本；不匹配一律按非法处理。 */
 export const SITE_CONTEXT_VERSION = 1
 
@@ -129,10 +130,10 @@ export function normalizeSiteContext(value) {
   /** @type {string[]} */
   const errors = []
   if (!isRecord(value)) {
-    return { ok: false, errors: ['siteContext 必须是对象'] }
+    return { ok: false, errors: [t('site.sitecontext-must-be-an-object')] }
   }
   if (value.version !== SITE_CONTEXT_VERSION) {
-    errors.push(`version 必须是 ${SITE_CONTEXT_VERSION}`)
+    errors.push(t('site.version-must-be-0', { 0: SITE_CONTEXT_VERSION }))
   }
 
   const location = normalizeLocation(value.location, errors)
@@ -155,27 +156,27 @@ export function normalizeSiteContext(value) {
 /** @param {unknown} value @param {string[]} errors */
 function normalizeLocation(value, errors) {
   if (!isRecord(value)) {
-    errors.push('location 必须是对象')
+    errors.push(t('site.location-must-be-an-object'))
     return undefined
   }
   const lat = value.lat
   const lng = value.lng
   const trueNorthDeg = value.trueNorthDeg
-  if (!isFiniteNumber(lat)) errors.push('location.lat 必须是有限数')
-  else if (lat < -90 || lat > 90) errors.push('location.lat 必须在 [-90, 90] 内')
-  if (!isFiniteNumber(lng)) errors.push('location.lng 必须是有限数')
-  else if (lng < -180 || lng > 180) errors.push('location.lng 必须在 [-180, 180] 内')
+  if (!isFiniteNumber(lat)) errors.push(t('site.location-lat-must-be-a-finite-number'))
+  else if (lat < -90 || lat > 90) errors.push(t('site.location-lat-must-be-within-90-90'))
+  if (!isFiniteNumber(lng)) errors.push(t('site.location-lng-must-be-a-finite-number'))
+  else if (lng < -180 || lng > 180) errors.push(t('site.location-lng-must-be-within-180-180'))
   if (!isFiniteNumber(trueNorthDeg)) {
-    errors.push('location.trueNorthDeg 必须是有限数')
+    errors.push(t('site.location-truenorthdeg-must-be-a-finite-number'))
   } else if (trueNorthDeg < -360 || trueNorthDeg > 360) {
-    errors.push('location.trueNorthDeg 必须在 [-360, 360] 内')
+    errors.push(t('site.location-truenorthdeg-must-be-within-360-360'))
   }
 
   /** @type {Record<string, unknown>} */
   const normalized = {}
   if (value.cityName !== undefined) {
     if (typeof value.cityName !== 'string' || value.cityName.trim() === '') {
-      errors.push('location.cityName 必须是非空字符串')
+      errors.push(t('site.location-cityname-must-be-a-non-empty-string'))
     } else {
       normalized.cityName = value.cityName
     }
@@ -184,7 +185,7 @@ function normalizeLocation(value, errors) {
   normalized.lng = lng
   if (value.altitude !== undefined) {
     if (!isFiniteNumber(value.altitude)) {
-      errors.push('location.altitude 必须是有限数')
+      errors.push(t('site.location-altitude-must-be-a-finite-number'))
     } else {
       normalized.altitude = value.altitude
     }
@@ -199,11 +200,11 @@ function normalizeLocation(value, errors) {
 function positiveNumber(value, field, errors) {
   if (value === undefined) return undefined
   if (!isFiniteNumber(value)) {
-    errors.push(`${field} 必须是有限数`)
+    errors.push(t('site.0-must-be-a-finite-number', { 0: field }))
     return undefined
   }
   if (!(value > 0)) {
-    errors.push(`${field} 必须大于 0`)
+    errors.push(t('site.0-must-be-greater-than-0', { 0: field }))
     return undefined
   }
   return value
@@ -213,13 +214,13 @@ function positiveNumber(value, field, errors) {
 function normalizeSiteBoundary(value, errors) {
   if (value === undefined) return undefined
   if (!isRecord(value)) {
-    errors.push('siteBoundary 必须是对象')
+    errors.push(t('site.siteboundary-must-be-an-object'))
     return undefined
   }
   /** @type {Record<string, unknown>} */
   const normalized = {}
   if (typeof value.objectId !== 'string' || value.objectId.trim() === '') {
-    errors.push('siteBoundary.objectId 必须是非空字符串')
+    errors.push(t('site.siteboundary-objectid-must-be-a-non-empty-string'))
   } else {
     normalized.objectId = value.objectId
   }
@@ -236,11 +237,11 @@ function normalizeSiteBoundary(value, errors) {
 /** 校验 `number[][]`：至少 3 个 `[x, y]`，全部有限。 */
 function normalizePolygon2d(value, field, errors) {
   if (!Array.isArray(value)) {
-    errors.push(`${field} 必须是点数组`)
+    errors.push(t('site.0-must-be-an-array-of-points', { 0: field }))
     return undefined
   }
   if (value.length < 3) {
-    errors.push(`${field} 至少需要 3 个点`)
+    errors.push(t('site.0-needs-at-least-3-points', { 0: field }))
     return undefined
   }
   /** @type {number[][]} */
@@ -248,12 +249,12 @@ function normalizePolygon2d(value, field, errors) {
   for (let index = 0; index < value.length; index += 1) {
     const point = value[index]
     if (!Array.isArray(point) || point.length !== 2) {
-      errors.push(`${field}[${index}] 必须是 [x, y]`)
+      errors.push(t('site.0-1-must-be-x-y', { 0: field, 1: index }))
       return undefined
     }
     const [x, y] = point
     if (!isFiniteNumber(x) || !isFiniteNumber(y)) {
-      errors.push(`${field}[${index}] 坐标必须是有限数`)
+      errors.push(t('site.0-1-coordinates-must-be-finite-numbers', { 0: field, 1: index }))
       return undefined
     }
     points.push([x, y])
@@ -265,7 +266,7 @@ function normalizePolygon2d(value, field, errors) {
 function normalizeConstraints(value, errors) {
   if (value === undefined) return undefined
   if (!isRecord(value)) {
-    errors.push('constraints 必须是对象')
+    errors.push(t('site.constraints-must-be-an-object'))
     return undefined
   }
   /** @type {Record<string, unknown>} */
@@ -287,7 +288,7 @@ function normalizeConstraints(value, errors) {
 /** @param {unknown} value @param {string[]} errors */
 function normalizeSetbackRules(value, errors) {
   if (!isRecord(value)) {
-    errors.push('constraints.setbackRules 必须是对象')
+    errors.push(t('site.constraints-setbackrules-must-be-an-object'))
     return undefined
   }
   /** @type {Record<string, unknown>} */
@@ -300,7 +301,7 @@ function normalizeSetbackRules(value, errors) {
   if (fallback !== undefined) normalized.default = fallback
   if (value.bySide !== undefined) {
     if (!isRecord(value.bySide)) {
-      errors.push('constraints.setbackRules.bySide 必须是对象')
+      errors.push(t('site.constraints-setbackrules-byside-must-be-an'))
     } else {
       /** @type {Record<string, number>} */
       const bySide = {}
@@ -323,7 +324,7 @@ function normalizeSetbackRules(value, errors) {
 function normalizeOccluders(value, errors) {
   if (value === undefined) return undefined
   if (!Array.isArray(value)) {
-    errors.push('contextOccluders 必须是对象 id 数组')
+    errors.push(t('site.contextoccluders-must-be-an-array-of-object-ids'))
     return undefined
   }
   /** @type {string[]} */
@@ -331,7 +332,7 @@ function normalizeOccluders(value, errors) {
   for (let index = 0; index < value.length; index += 1) {
     const id = value[index]
     if (typeof id !== 'string' || id.trim() === '') {
-      errors.push(`contextOccluders[${index}] 必须是非空字符串`)
+      errors.push(t('site.contextoccluders-0-must-be-a-non-empty-string', { 0: index }))
       return undefined
     }
     ids.push(id)
@@ -367,17 +368,17 @@ export function isTerrainKind(value) {
 export function normalizeTerrain(value, errors = []) {
   if (value === undefined) return undefined
   if (!isRecord(value)) {
-    errors.push('terrain 必须是对象')
+    errors.push(t('site.terrain-must-be-an-object'))
     return undefined
   }
   const kind = value.kind
   if (!isTerrainKind(kind)) {
-    errors.push(`terrain.kind 必须是 ${TERRAIN_KINDS.join(' / ')}（收到 ${String(kind)}）`)
+    errors.push(t('site.terrain-kind-must-be-one-of-0-got-1', { 0: TERRAIN_KINDS.join(' / '), 1: String(kind) }))
     return undefined
   }
   if (kind === 'elevation') {
     if (!isFiniteNumber(value.elevation)) {
-      errors.push('terrain.elevation 必须是有限数（mm）')
+      errors.push(t('site.terrain-elevation-must-be-a-finite-number-mm'))
       return undefined
     }
     return { kind: 'elevation', elevation: value.elevation }
@@ -401,32 +402,32 @@ function normalizeHeightmapTerrain(value, errors) {
     !isFiniteNumber(origin[0]) ||
     !isFiniteNumber(origin[1])
   ) {
-    errors.push('terrain.origin 必须是 [x, y]（有限数，mm）')
+    errors.push(t('site.terrain-origin-must-be-x-y-finite-numbers-mm'))
     return undefined
   }
   if (!isFiniteNumber(value.spacing) || !(value.spacing > 0)) {
-    errors.push('terrain.spacing 必须是有限正数（mm）')
+    errors.push(t('site.terrain-spacing-must-be-a-finite-positive'))
     return undefined
   }
   const rowsOk = Number.isInteger(value.rows) && value.rows >= 2
   const colsOk = Number.isInteger(value.cols) && value.cols >= 2
   if (!rowsOk) {
-    errors.push('terrain.rows 必须是 ≥ 2 的整数')
+    errors.push(t('site.terrain-rows-must-be-an-integer-2'))
     return undefined
   }
   if (!colsOk) {
-    errors.push('terrain.cols 必须是 ≥ 2 的整数')
+    errors.push(t('site.terrain-cols-must-be-an-integer-2'))
     return undefined
   }
   const heights = value.heights
   if (!Array.isArray(heights)) {
-    errors.push('terrain.heights 必须是数字数组（行优先）')
+    errors.push(t('site.terrain-heights-must-be-an-array-of-numbers-row'))
     return undefined
   }
   const expected = value.rows * value.cols
   if (heights.length !== expected) {
     errors.push(
-      `terrain.heights 长度必须是 rows × cols = ${expected}（收到 ${heights.length}）`,
+      t('site.terrain-heights-length-must-be-rows-cols-0-got-1', { 0: expected, 1: heights.length }),
     )
     return undefined
   }
@@ -435,7 +436,7 @@ function normalizeHeightmapTerrain(value, errors) {
   for (let index = 0; index < heights.length; index += 1) {
     const height = heights[index]
     if (!isFiniteNumber(height)) {
-      errors.push(`terrain.heights[${index}] 必须是有限数`)
+      errors.push(t('site.terrain-heights-0-must-be-a-finite-number', { 0: index }))
       return undefined
     }
     normalizedHeights.push(height)
@@ -524,7 +525,7 @@ const terrainTextCache = new WeakMap()
  * @returns {string}
  */
 export function describeTerrain(terrain) {
-  if (!isRecord(terrain)) return '未设置'
+  if (!isRecord(terrain)) return t('site.not-set')
   const cached = terrainTextCache.get(terrain)
   if (cached !== undefined) return cached
   const text = describeTerrainUncached(terrain)
@@ -536,8 +537,8 @@ export function describeTerrain(terrain) {
 function describeTerrainUncached(terrain) {
   if (terrain.kind === 'elevation') {
     return isFiniteNumber(terrain.elevation)
-      ? `基准高程 ${terrain.elevation.toFixed(1)} mm（${(terrain.elevation / 1000).toFixed(2)} m）`
-      : '基准高程（数值无效）'
+      ? t('site.base-elevation-0-mm-1-m', { 0: terrain.elevation.toFixed(1), 1: (terrain.elevation / 1000).toFixed(2) })
+      : t('site.base-elevation-invalid-number')
   }
   if (terrain.kind === 'heightmap') {
     // 不用 Math.min(...heights)：高程网格可以有几十万个节点，展开传参会爆栈。
@@ -552,13 +553,13 @@ function describeTerrainUncached(terrain) {
         if (height > max) max = height
       }
     }
-    if (count === 0) return '高程网格（无有效高程）'
+    if (count === 0) return t('site.elevation-grid-no-valid-elevations')
     return (
-      `高程网格 ${terrain.rows}×${terrain.cols}，间距 ${terrain.spacing} mm，` +
-      `高程 ${min.toFixed(1)}–${max.toFixed(1)} mm`
+      t('site.elevation-grid-0-1-spacing-2-mm', { 0: terrain.rows, 1: terrain.cols, 2: terrain.spacing }) +
+      t('site.elevations-0-1-mm', { 0: min.toFixed(1), 1: max.toFixed(1) })
     )
   }
-  return '未设置'
+  return t('site.not-set')
 }
 
 /**
@@ -569,7 +570,7 @@ function describeTerrainUncached(terrain) {
 export function serializeSiteContext(context) {
   const normalized = normalizeSiteContext(context)
   if (!normalized.ok) {
-    throw new TypeError(`siteContext 不合法：${normalized.errors.join('；')}`)
+    throw new TypeError(t('site.invalid-sitecontext-0', { 0: normalized.errors.join('；') }))
   }
   return JSON.stringify(normalized.value)
 }
@@ -583,18 +584,18 @@ export function serializeSiteContext(context) {
  */
 export function parseSiteContext(text) {
   if (typeof text !== 'string') {
-    return { ok: false, reason: 'siteContext 必须是 JSON 字符串' }
+    return { ok: false, reason: t('site.sitecontext-must-be-a-json-string') }
   }
   let parsed
   try {
     parsed = JSON.parse(text)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, reason: `siteContext JSON 解析失败：${message}` }
+    return { ok: false, reason: t('site.sitecontext-json-parse-failed-0', { 0: message }) }
   }
   const normalized = normalizeSiteContext(parsed)
   if (!normalized.ok) {
-    return { ok: false, reason: `siteContext 结构不合法：${normalized.errors.join('；')}` }
+    return { ok: false, reason: t('site.invalid-sitecontext-structure-0', { 0: normalized.errors.join('；') }) }
   }
   return { ok: true, value: normalized.value }
 }
@@ -603,7 +604,7 @@ export function parseSiteContext(text) {
 function assertUserStrings(userStrings) {
   if (userStrings === undefined) return {}
   if (!isRecord(userStrings)) {
-    throw new TypeError('userStrings 必须是扁平字符串表 {key: string}')
+    throw new TypeError(t('site.userstrings-must-be-a-flat-string-table-key'))
   }
   return userStrings
 }
@@ -617,7 +618,7 @@ function assertUserStrings(userStrings) {
  */
 export function markRole(userStrings, role) {
   if (!isSiteRole(role)) {
-    throw new TypeError(`未知的场地角色：${String(role)}；可用：${SITE_ROLES.join(' / ')}`)
+    throw new TypeError(t('site.unknown-site-role-0-available-1', { 0: String(role), 1: SITE_ROLES.join(' / ') }))
   }
   const existing = assertUserStrings(userStrings)
   return { ...existing, [SITE_STRING_KEYS.role]: role }
@@ -823,39 +824,39 @@ function closedPolygonOfObject(def) {
   switch (def.kind) {
     case 'polyline': {
       if (def.closed !== true) {
-        return { ok: false, reason: '折线未闭合（closed 必须为 true）' }
+        return { ok: false, reason: t('site.polyline-is-not-closed-closed-must-be-true') }
       }
       if (!Array.isArray(def.vertices)) {
-        return { ok: false, reason: '折线缺少 vertices' }
+        return { ok: false, reason: t('site.polyline-has-no-vertices') }
       }
       const points = []
       for (const vertex of def.vertices) {
         const point = xyOf(vertex)
         if (point === undefined) {
-          return { ok: false, reason: '折线顶点不是有限坐标' }
+          return { ok: false, reason: t('site.polyline-vertices-are-not-finite-coordinates') }
         }
         points.push(point)
       }
       const ring = cleanRing(points)
       if (ring.length < 3) {
-        return { ok: false, reason: `闭合折线至少需要 3 个不同顶点（实际 ${ring.length}）` }
+        return { ok: false, reason: t('site.a-closed-polyline-needs-at-least-3-distinct', { 0: ring.length }) }
       }
       return { ok: true, points: ring }
     }
     case 'polycurve': {
       if (def.closed !== true) {
-        return { ok: false, reason: '复合曲线未闭合（closed 必须为 true）' }
+        return { ok: false, reason: t('site.compound-curve-is-not-closed-closed-must-be-true') }
       }
       const raw = polycurvePoints(def)
       if (raw === undefined) {
         return {
           ok: false,
-          reason: '闭合复合曲线暂只支持直线/折线分段；请把红线做成闭合折线',
+          reason: t('site.closed-compound-curves-currently-support-only'),
         }
       }
       const ring = cleanRing(raw)
       if (ring.length < 3) {
-        return { ok: false, reason: `闭合复合曲线至少需要 3 个不同顶点（实际 ${ring.length}）` }
+        return { ok: false, reason: t('site.a-closed-compound-curve-needs-at-least-3', { 0: ring.length }) }
       }
       return { ok: true, points: ring }
     }
@@ -865,20 +866,20 @@ function closedPolygonOfObject(def) {
       if (points === undefined) {
         return {
           ok: false,
-          reason: `${def.kind === 'arc' ? '圆弧' : '椭圆'}不是整圈（未闭合），或几何字段不完整`,
+          reason: t('site.0-is-not-a-full-loop-not-closed-or-its-geometry', { 0: def.kind === 'arc' ? t('site.circular-arc') : t('site.ellipse') }),
         }
       }
       return { ok: true, points }
     }
     case 'line':
-      return { ok: false, reason: '直线不构成闭合环' }
+      return { ok: false, reason: t('site.a-line-does-not-form-a-closed-loop') }
     case 'nurbs-curve':
-      return { ok: false, reason: 'M0 暂不支持从自由 NURBS 曲线取红线；请用闭合折线' }
+      return { ok: false, reason: t('site.m0-does-not-yet-support-taking-a-site-boundary') }
     case 'trimmed-curve':
     case 'offset-curve':
-      return { ok: false, reason: `${def.kind} 是链式历史包装，不能单独围出有面积的环` }
+      return { ok: false, reason: t('site.0-is-a-chained-history-wrapper-and-cannot', { 0: def.kind }) }
     default:
-      return { ok: false, reason: `对象类型 ${String(def.kind)} 不是闭合曲线` }
+      return { ok: false, reason: t('site.object-type-0-is-not-a-closed-curve', { 0: String(def.kind) }) }
   }
 }
 
@@ -892,16 +893,16 @@ function closedPolygonOfObject(def) {
  */
 export function boundaryPolygonFromDocument(document, objectId) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
-    return { ok: false, reason: 'document 必须是含 objects 的 ArchDocument' }
+    return { ok: false, reason: t('site.document-must-be-an-archdocument-containing') }
   }
   if (typeof objectId !== 'string' || objectId.trim() === '') {
-    return { ok: false, reason: 'objectId 必须是非空字符串' }
+    return { ok: false, reason: t('site.objectid-must-be-a-non-empty-string') }
   }
   const object = document.objects.find(
     (candidate) => isRecord(candidate) && candidate.id === objectId,
   )
   if (object === undefined || !isRecord(object)) {
-    return { ok: false, reason: `找不到对象 ${objectId}` }
+    return { ok: false, reason: t('site.object-0-was-not-found', { 0: objectId }) }
   }
   const polygon = closedPolygonOfObject(object)
   if (!polygon.ok) return polygon
@@ -919,15 +920,15 @@ export function boundaryPolygonFromDocument(document, objectId) {
  */
 export function siteContextFromDocument(document) {
   if (!isRecord(document)) {
-    return { ok: false, reason: 'document 必须是 ArchDocument' }
+    return { ok: false, reason: t('site.document-must-be-an-archdocument') }
   }
   const userStrings = document.userStrings
   if (!isRecord(userStrings)) {
-    return { ok: false, reason: '文档没有 bio.site.context.v1（缺少 userStrings）' }
+    return { ok: false, reason: t('site.the-document-has-no-bio-site-context-v1-missing') }
   }
   const text = userStrings[SITE_STRING_KEYS.context]
   if (typeof text !== 'string') {
-    return { ok: false, reason: `文档没有 ${SITE_STRING_KEYS.context}` }
+    return { ok: false, reason: t('site.the-document-has-no-0', { 0: SITE_STRING_KEYS.context }) }
   }
   const parsed = parseSiteContext(text)
   if (!parsed.ok) return parsed

@@ -28,6 +28,7 @@
  */
 
 /** B-rep 内核端点（与 `examples/bio-demo-web/src/geo-brep-api.ts` 的路由一致）。 */
+import { t } from './i18n.js'
 export const GEO_BREP_ENDPOINTS = Object.freeze({
   apply: '/api/solid/brep',
   tessellate: '/api/solid/brep/tessellate',
@@ -83,15 +84,15 @@ export const BREP_RESULT_KINDS = Object.freeze([...BREP_KINDS, ...BREP_SURFACE_K
 
 /** 面板/通知用的中文名；命令标题不从这里取（命令表要稳定）。 */
 export const BREP_KIND_LABELS = Object.freeze({
-  fillet: '圆角',
-  chamfer: '倒角',
-  shell: '抽壳/壳曲面',
-  offset: '偏移体/偏移曲面',
-  thicken: '加厚',
-  section: '截面',
-  sew: '缝合曲面',
-  trim: '修剪曲面',
-  flip: '翻转方向',
+  get fillet() { return t('cad3d.session.fillet') },
+  get chamfer() { return t('cad3d.session.chamfer') },
+  get shell() { return t('cad3d.session.shell-shell-surface') },
+  get offset() { return t('cad3d.session.offset-body-offset-surface') },
+  get thicken() { return t('cad3d.session.thicken') },
+  get section() { return t('cad3d.dialog.section') },
+  get sew() { return t('cad3d.session.sew-surfaces') },
+  get trim() { return t('cad3d.dialog.trim-surface') },
+  get flip() { return t('cad3d.session.flip-direction') },
 })
 
 /** 修剪保留侧（与内核 `GeoTrimKeepSide` 一致）。 */
@@ -102,17 +103,17 @@ export const BREP_TRIM_CURVE_KEEPS = Object.freeze(['inside', 'outside'])
 
 /** 按闭合曲线修剪的保留侧中文名（对话框/通知共用一份）。 */
 export const BREP_TRIM_CURVE_KEEP_LABELS = Object.freeze({
-  inside: '保留边界内部',
-  outside: '保留边界外部',
+  get inside() { return t('cad3d.session.keep-boundary-inside') },
+  get outside() { return t('cad3d.session.keep-boundary-outside') },
 })
 
 /** 显示模式：只看结果 / 源+结果 / 只看源。 */
 export const BREP_DISPLAY_MODES = Object.freeze(['result', 'both', 'source'])
 
 export const BREP_DISPLAY_LABELS = Object.freeze({
-  result: '结果',
-  both: '源+结果',
-  source: '源',
+  get result() { return t('cad3d.panel.result') },
+  get both() { return t('cad3d.session.source-result') },
+  get source() { return t('cad3d.session.source') },
 })
 
 function isRecord(value) {
@@ -135,20 +136,20 @@ function fail(message, code = 'brep-request-failed', extra = {}) {
  */
 function normalizeFaceIndexList(value) {
   if (!Array.isArray(value) || value.length === 0) {
-    return fail('面号列表必须是非空数组。', 'brep-invalid-parameter', { field: 'faceIds' })
+    return fail(t('cad3d.session.the-face-number-list-must-be-a-non-empty-array'), 'brep-invalid-parameter', { field: 'faceIds' })
   }
   const seen = new Set()
   const faceIds = []
   for (const item of value) {
     if (!Number.isInteger(item) || item < 0) {
       return fail(
-        `面号必须是非负整数（当前 ${String(item)}）。`,
+        t('cad3d.session.face-numbers-must-be-non-negative-integers', { p0: String(item) }),
         'brep-invalid-parameter',
         { field: 'faceIds' },
       )
     }
     if (seen.has(item)) {
-      return fail(`面号不能重复（${item} 出现了两次）。`, 'brep-invalid-parameter', {
+      return fail(t('cad3d.session.face-numbers-cannot-repeat-p0-appears-twice', { p0: item }), 'brep-invalid-parameter', {
         field: 'faceIds',
       })
     }
@@ -179,7 +180,7 @@ function isBrepSnapshot(value) {
 function normalizeSnapshotResponse(payload) {
   if (!isRecord(payload) || !isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
     return fail(
-      '快照响应缺少 brep{codec, dataBase64}/topology，无法写入多重曲面。',
+      t('cad3d.session.the-snapshot-response-is-missing-brep-codec'),
       'brep-invalid-response',
     )
   }
@@ -228,13 +229,13 @@ export function normalizeFaceIds(faceIds) {
     return { ok: true, faceIds: null }
   }
   if (!Array.isArray(faceIds)) {
-    return fail('抽壳的 faceIds 必须是面号数组。', 'brep-invalid-parameter', { field: 'faceIds' })
+    return fail(t('cad3d.session.shell-faceids-must-be-an-array-of-face-numbers'), 'brep-invalid-parameter', { field: 'faceIds' })
   }
   const unique = []
   for (const value of faceIds) {
     if (!Number.isInteger(value) || value < 0) {
       return fail(
-        `抽壳的 faceIds 必须是非负整数（收到 ${String(value)}）。`,
+        t('cad3d.session.shell-faceids-must-be-non-negative-integers', { p0: String(value) }),
         'brep-invalid-parameter',
         { field: 'faceIds' },
       )
@@ -254,12 +255,12 @@ export function normalizeFaceIds(faceIds) {
  */
 export function validateBrepOp(op) {
   if (!isRecord(op)) {
-    return fail('B-rep 操作必须是对象（GeoBrepOp）。', 'brep-invalid-parameter', { field: 'body' })
+    return fail(t('cad3d.session.a-b-rep-operation-must-be-an-object-geobrepop'), 'brep-invalid-parameter', { field: 'body' })
   }
   const kind = op.kind
   if (!BREP_KINDS.includes(kind)) {
     return fail(
-      `未知的 B-rep 操作「${String(kind)}」；只支持 ${BREP_KINDS.join(' / ')}。`,
+      t('cad3d.session.unknown-b-rep-operation-p0-only-p1-are-supported', { p0: String(kind), p1: BREP_KINDS.join(' / ') }),
       'brep-invalid-parameter',
       { field: 'kind' },
     )
@@ -269,11 +270,11 @@ export function validateBrepOp(op) {
     (typeof bodyId !== 'string' && typeof bodyId !== 'number') ||
     String(bodyId) === ''
   ) {
-    return fail('B-rep 操作缺少 bodyId。', 'brep-invalid-parameter', { field: 'bodyId' })
+    return fail(t('cad3d.session.the-b-rep-operation-is-missing-bodyid'), 'brep-invalid-parameter', { field: 'bodyId' })
   }
   const positive = (value, field, label) => {
     if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) {
-      return fail(`${label}必须是大于 0 的有限数。`, 'brep-invalid-parameter', { field })
+      return fail(t('cad3d.session.p0-must-be-a-finite-number-greater-than-0', { p0: label }), 'brep-invalid-parameter', { field })
     }
     return null
   }
@@ -284,15 +285,15 @@ export function validateBrepOp(op) {
   }
   const normalized = { kind, bodyId }
   if (kind === 'fillet') {
-    const problem = positiveField('radius', '圆角半径')
+    const problem = positiveField('radius', t('cad3d.session.fillet-radius'))
     if (problem !== null) return problem
     normalized.radius = op.radius
   } else if (kind === 'chamfer') {
-    const problem = positiveField('distance', '倒角距离')
+    const problem = positiveField('distance', t('cad3d.session.chamfer-distance'))
     if (problem !== null) return problem
     normalized.distance = op.distance
   } else if (kind === 'shell') {
-    const problem = positiveField('thickness', '抽壳壁厚')
+    const problem = positiveField('thickness', t('cad3d.session.shell-thickness'))
     if (problem !== null) return problem
     normalized.thickness = op.thickness
     const faceIds = normalizeFaceIds(op.faceIds)
@@ -301,11 +302,11 @@ export function validateBrepOp(op) {
     if (faceIds.faceIds !== null) normalized.faceIds = faceIds.faceIds
   } else if (kind === 'offset') {
     if (typeof op.distance !== 'number' || !Number.isFinite(op.distance) || op.distance === 0) {
-      return fail('偏移距离必须是非零有限数。', 'brep-invalid-parameter', { field: 'distance' })
+      return fail(t('cad3d.session.offset-distance-must-be-a-non-zero-finite-number'), 'brep-invalid-parameter', { field: 'distance' })
     }
     normalized.distance = op.distance
   } else if (kind === 'thicken') {
-    const problem = positiveField('thickness', '加厚厚度')
+    const problem = positiveField('thickness', t('cad3d.session.thicken-thickness'))
     if (problem !== null) return problem
     normalized.thickness = op.thickness
   } else {
@@ -314,10 +315,10 @@ export function validateBrepOp(op) {
       (typeof otherBodyId !== 'string' && typeof otherBodyId !== 'number') ||
       String(otherBodyId) === ''
     ) {
-      return fail('截面操作缺少 otherBodyId。', 'brep-invalid-parameter', { field: 'otherBodyId' })
+      return fail(t('cad3d.session.the-section-operation-is-missing-otherbodyid'), 'brep-invalid-parameter', { field: 'otherBodyId' })
     }
     if (String(otherBodyId) === String(bodyId)) {
-      return fail('截面的两个实体不能是同一个。', 'brep-invalid-parameter', { field: 'otherBodyId' })
+      return fail(t('cad3d.session.the-two-solids-of-a-section-cannot-be-the-same'), 'brep-invalid-parameter', { field: 'otherBodyId' })
     }
     normalized.otherBodyId = otherBodyId
   }
@@ -333,18 +334,18 @@ export function validateBrepOp(op) {
  */
 export function validateSewSurfaceIds(value) {
   if (!Array.isArray(value)) {
-    return fail('缝合需要 surfaceIds 数组。', 'brep-invalid-parameter', { field: 'surfaceIds' })
+    return fail(t('cad3d.session.sewing-requires-a-surfaceids-array'), 'brep-invalid-parameter', { field: 'surfaceIds' })
   }
   const surfaceIds = []
   for (const current of value) {
     if (typeof current !== 'string' || current.trim() === '') {
-      return fail('surfaceIds 必须是非空字符串（surface-N）。', 'brep-invalid-parameter', {
+      return fail(t('cad3d.session.surfaceids-must-be-non-empty-strings-surface-n'), 'brep-invalid-parameter', {
         field: 'surfaceIds',
       })
     }
     if (surfaceIds.includes(current)) {
       return fail(
-        `surfaceIds 不能重复（${current} 出现了两次）。`,
+        t('cad3d.session.surfaceids-cannot-repeat-p0-appears-twice', { p0: current }),
         'brep-invalid-parameter',
         { field: 'surfaceIds' },
       )
@@ -353,7 +354,7 @@ export function validateSewSurfaceIds(value) {
   }
   if (surfaceIds.length < 2) {
     return fail(
-      `缝合至少需要 2 个曲面（当前 ${surfaceIds.length} 个）；单张面直接复用源曲面。`,
+      t('cad3d.session.sewing-requires-at-least-2-surfaces-currently', { p0: surfaceIds.length }),
       'brep-invalid-parameter',
       { field: 'surfaceIds' },
     )
@@ -364,16 +365,16 @@ export function validateSewSurfaceIds(value) {
 /** 校验修剪平面：origin/normal 各 3 个有限数，keepSide 是契约枚举。 */
 export function validateTrimPlane(value) {
   if (!isRecord(value)) {
-    return fail('修剪平面必须是对象（origin/normal/keepSide）。', 'brep-invalid-parameter', {
+    return fail(t('cad3d.session.the-trim-plane-must-be-an-object-origin-normal'), 'brep-invalid-parameter', {
       field: 'plane',
     })
   }
   const vector = (raw, field, label) => {
     if (!Array.isArray(raw) || raw.length !== 3) {
-      return fail(`${label} 必须是 [x,y,z] 三个有限数。`, 'brep-invalid-parameter', { field })
+      return fail(t('cad3d.session.p0-must-be-three-finite-numbers-x-y-z', { p0: label }), 'brep-invalid-parameter', { field })
     }
     if (!raw.every((item) => typeof item === 'number' && Number.isFinite(item))) {
-      return fail(`${label} 必须是三个有限数。`, 'brep-invalid-parameter', { field })
+      return fail(t('cad3d.session.p0-must-be-three-finite-numbers', { p0: label }), 'brep-invalid-parameter', { field })
     }
     return { ok: true, value: [raw[0], raw[1], raw[2]] }
   }
@@ -383,7 +384,7 @@ export function validateTrimPlane(value) {
   if (!normal.ok) return normal
   if (!BREP_KEEP_SIDES.includes(value.keepSide)) {
     return fail(
-      `keepSide 必须是 ${BREP_KEEP_SIDES.join(' / ')}（当前 ${String(value.keepSide)}）。`,
+      t('cad3d.session.keepside-must-be-p0-currently-p1', { p0: BREP_KEEP_SIDES.join(' / '), p1: String(value.keepSide) }),
       'brep-invalid-parameter',
       { field: 'plane.keepSide' },
     )
@@ -404,7 +405,7 @@ export function validateTrimPlane(value) {
  */
 export function validateTrimCutters(value) {
   if (!Array.isArray(value) || value.length === 0) {
-    return fail('按曲线修剪至少需要 1 条闭合边界。', 'brep-invalid-parameter', {
+    return fail(t('cad3d.session.trim-by-curve-requires-at-least-1-closed'), 'brep-invalid-parameter', {
       field: 'cutters',
     })
   }
@@ -414,7 +415,7 @@ export function validateTrimCutters(value) {
     const points = isRecord(cutter) ? cutter.points : undefined
     if (!Array.isArray(points) || points.length < 3) {
       return fail(
-        `cutters[${index}].points 至少需要 3 个点。`,
+        t('cad3d.session.cutters-p0-points-requires-at-least-3-points', { p0: index }),
         'brep-invalid-parameter',
         { field: `cutters[${index}].points` },
       )
@@ -428,7 +429,7 @@ export function validateTrimCutters(value) {
         !point.every((item) => typeof item === 'number' && Number.isFinite(item))
       ) {
         return fail(
-          `cutters[${index}].points[${pointIndex}] 必须是 [x,y,z] 三个有限数。`,
+          t('cad3d.session.cutters-p0-points-p1-must-be-three-finite', { p0: index, p1: pointIndex }),
           'brep-invalid-parameter',
           { field: `cutters[${index}].points[${pointIndex}]` },
         )
@@ -444,7 +445,7 @@ export function validateTrimCutters(value) {
 export function validateTrimCurveKeep(value) {
   if (!BREP_TRIM_CURVE_KEEPS.includes(value)) {
     return fail(
-      `keep 必须是 ${BREP_TRIM_CURVE_KEEPS.join(' / ')}（当前 ${String(value)}）。`,
+      t('cad3d.session.keep-must-be-p0-currently-p1', { p0: BREP_TRIM_CURVE_KEEPS.join(' / '), p1: String(value) }),
       'brep-invalid-parameter',
       { field: 'keep' },
     )
@@ -458,18 +459,18 @@ export function validateTrimCurveKeep(value) {
  */
 export function validateChainSteps(value) {
   if (!Array.isArray(value) || value.length === 0) {
-    return fail('重建链 steps 必须是非空数组。', 'brep-invalid-parameter', { field: 'steps' })
+    return fail(t('cad3d.session.the-rebuild-chain-steps-must-be-a-non-empty'), 'brep-invalid-parameter', { field: 'steps' })
   }
   for (let index = 0; index < value.length; index += 1) {
     const step = value[index]
     if (!isRecord(step)) {
-      return fail(`steps[${index}] 必须是对象。`, 'brep-invalid-parameter', {
+      return fail(t('cad3d.session.steps-p0-must-be-an-object', { p0: index }), 'brep-invalid-parameter', {
         field: `steps[${index}]`,
       })
     }
     if (step.type === 'surface') {
       if (!isRecord(step.spec)) {
-        return fail(`steps[${index}].spec 必须是曲面 spec 对象。`, 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.steps-p0-spec-must-be-a-surface-spec-object', { p0: index }), 'brep-invalid-parameter', {
           field: `steps[${index}].spec`,
         })
       }
@@ -489,7 +490,7 @@ export function validateChainSteps(value) {
         step.sourceCount < 2
       ) {
         return fail(
-          `steps[${index}].sourceCount 必须是 ≥2 的整数。`,
+          t('cad3d.session.steps-p0-sourcecount-must-be-an-integer-2', { p0: index }),
           'brep-invalid-parameter',
           { field: `steps[${index}].sourceCount` },
         )
@@ -499,7 +500,7 @@ export function validateChainSteps(value) {
     if (step.type === 'offset') {
       if (typeof step.distance !== 'number' || !Number.isFinite(step.distance) || step.distance === 0) {
         return fail(
-          `steps[${index}].distance 必须是非零有限数。`,
+          t('cad3d.session.steps-p0-distance-must-be-a-non-zero-finite', { p0: index }),
           'brep-invalid-parameter',
           { field: `steps[${index}].distance` },
         )
@@ -509,7 +510,7 @@ export function validateChainSteps(value) {
     if (step.type === 'shell') {
       if (typeof step.thickness !== 'number' || !Number.isFinite(step.thickness) || step.thickness <= 0) {
         return fail(
-          `steps[${index}].thickness 必须是大于 0 的有限数。`,
+          t('cad3d.session.steps-p0-thickness-must-be-a-finite-number', { p0: index }),
           'brep-invalid-parameter',
           { field: `steps[${index}].thickness` },
         )
@@ -518,7 +519,7 @@ export function validateChainSteps(value) {
     }
     if (step.type === 'flip') continue
     return fail(
-      `steps[${index}].type 必须是 surface / trim / sew / offset / shell / flip。`,
+      t('cad3d.session.steps-p0-type-must-be-surface-trim-sew-offset', { p0: index }),
       'brep-invalid-parameter',
       { field: `steps[${index}].type` },
     )
@@ -533,7 +534,7 @@ export function validateChainSteps(value) {
     lastType !== 'flip'
   ) {
     return fail(
-      '重建链必须以 trim/sew/offset/shell/flip 结尾；只有基础曲面的对象请直接建曲面。',
+      t('cad3d.session.the-rebuild-chain-must-end-with-trim-sew-offset'),
       'brep-invalid-parameter',
       { field: 'steps' },
     )
@@ -554,10 +555,10 @@ function failureFromResponse(status, body) {
   if (message === '') {
     message =
       status >= 500
-        ? `B-rep 内核暂时不可用（HTTP ${status}）。`
+        ? t('cad3d.session.the-b-rep-kernel-is-temporarily-unavailable', { p0: status })
         : status > 0
-          ? `B-rep 内核请求失败（HTTP ${status}）。`
-          : 'B-rep 内核请求失败。'
+          ? t('cad3d.session.b-rep-kernel-request-failed-http-p0', { p0: status })
+          : t('cad3d.session.b-rep-kernel-request-failed')
   }
   const result = { ok: false, code, message, status }
   if (typeof error.field === 'string' && error.field !== '') result.field = error.field
@@ -605,21 +606,21 @@ export function flattenBrepEdges(edges) {
  */
 export function normalizeBrepTessellation(payload) {
   if (!isRecord(payload)) {
-    return fail('B-rep 网格响应不是对象。', 'brep-invalid-response')
+    return fail(t('cad3d.session.the-b-rep-mesh-response-is-not-an-object'), 'brep-invalid-response')
   }
   if (payload.ok !== true) {
     return failureFromResponse(200, payload)
   }
   const mesh = payload.mesh
-  if (!isRecord(mesh)) return fail('B-rep 网格响应缺少 mesh。', 'brep-invalid-response')
+  if (!isRecord(mesh)) return fail(t('cad3d.session.the-b-rep-mesh-response-is-missing-mesh'), 'brep-invalid-response')
   if (!Array.isArray(mesh.positions)) {
-    return fail('mesh.positions 不是数组。', 'brep-invalid-response')
+    return fail(t('cad3d.session.mesh-positions-is-not-an-array'), 'brep-invalid-response')
   }
   if (
     mesh.positions.length % 3 !== 0 ||
     !mesh.positions.every((value) => typeof value === 'number' && Number.isFinite(value))
   ) {
-    return fail('mesh.positions 不是有限数字三元组。', 'brep-invalid-response')
+    return fail(t('cad3d.session.mesh-positions-is-not-triplets-of-finite-numbers'), 'brep-invalid-response')
   }
   const vertexCount = mesh.positions.length / 3
 
@@ -633,14 +634,14 @@ export function normalizeBrepTessellation(payload) {
   let indices = null
   if (mesh.indices !== undefined && mesh.indices !== null) {
     if (!Array.isArray(mesh.indices) || mesh.indices.length % 3 !== 0) {
-      return fail('mesh.indices 必须是三元组索引数组。', 'brep-invalid-response')
+      return fail(t('cad3d.session.mesh-indices-must-be-an-array-of-triangle'), 'brep-invalid-response')
     }
     if (
       mesh.indices.some(
         (value) => !Number.isInteger(value) || value < 0 || value >= vertexCount,
       )
     ) {
-      return fail('mesh.indices 超出顶点范围。', 'brep-invalid-response')
+      return fail(t('cad3d.session.mesh-indices-is-outside-the-vertex-range'), 'brep-invalid-response')
     }
     indices = Uint32Array.from(mesh.indices)
   }
@@ -661,14 +662,14 @@ export function normalizeBrepTessellation(payload) {
           (faceCount !== null && value >= faceCount),
       )
     ) {
-      return fail('mesh.faceOfTriangle 与三角形数/面数不一致。', 'brep-invalid-response')
+      return fail(t('cad3d.session.mesh-faceoftriangle-does-not-match-the-triangle'), 'brep-invalid-response')
     }
     faceOfTriangle = Uint32Array.from(mesh.faceOfTriangle)
   }
 
   const edges = flattenBrepEdges(mesh.edges)
   if (triangleCount === 0 && edges.edgeCount === 0) {
-    return fail('B-rep 结果既没有三角形也没有边线。', 'brep-invalid-response')
+    return fail(t('cad3d.session.the-b-rep-result-has-neither-triangles-nor-edges'), 'brep-invalid-response')
   }
 
   const seamCount =
@@ -849,7 +850,7 @@ export function createGeoBrepSession(options = {}) {
           body: JSON.stringify(payload),
         })
       } catch (error) {
-        return fail(`B-rep 内核请求失败：${messageOf(error)}`, 'brep-network-error')
+        return fail(t('cad3d.session.b-rep-kernel-request-failed-p0', { p0: messageOf(error) }), 'brep-network-error')
       }
       let body = null
       try {
@@ -882,7 +883,7 @@ export function createGeoBrepSession(options = {}) {
   /** 无法识别的内核结果（缺字段/未知 kind）统一文案，避免四处漂移。 */
   function invalidResult() {
     const message =
-      'B-rep 内核返回的结果无法识别（缺 brepId/kind/area/faceCount/valid）。'
+      t('cad3d.session.the-b-rep-kernel-result-is-unrecognized-missing')
     setLastError(message)
     emit()
     return fail(message, 'brep-invalid-response')
@@ -931,7 +932,7 @@ export function createGeoBrepSession(options = {}) {
 
   function apply(op) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       const validated = validateBrepOp(op)
       if (!validated.ok) {
         setLastError(validated.message)
@@ -970,7 +971,7 @@ export function createGeoBrepSession(options = {}) {
    */
   function adopt(result, sources = {}) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       const normalized = normalizeBrepResult(result)
       if (normalized === null) return invalidResult()
       const record = registerResult(normalized, sources)
@@ -991,14 +992,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function sew(surfaceIds, tolerance) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       const ids = validateSewSurfaceIds(surfaceIds)
       if (!ids.ok) return rejectLocal(ids)
       const payload = { surfaceIds: ids.surfaceIds }
       if (tolerance !== undefined) {
         if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0) {
           return rejectLocal(
-            fail('缝合容差必须是大于 0 的有限数（米）。', 'brep-invalid-parameter', {
+            fail(t('cad3d.session.sew-tolerance-must-be-a-finite-number-greater'), 'brep-invalid-parameter', {
               field: 'tolerance',
             }),
           )
@@ -1013,7 +1014,7 @@ export function createGeoBrepSession(options = {}) {
       if (result.kind !== 'sew') {
         return rejectLocal(
           fail(
-            `缝合接口返回了 ${result.kind} 结果（期望 sew），已忽略。`,
+            t('cad3d.session.the-sew-endpoint-returned-a-p0-result-expected', { p0: result.kind }),
             'brep-invalid-response',
           ),
         )
@@ -1031,10 +1032,10 @@ export function createGeoBrepSession(options = {}) {
    */
   function trim(surfaceId, plane) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (typeof surfaceId !== 'string' || surfaceId === '') {
         return rejectLocal(
-          fail('修剪需要非空的 surfaceId（surface-N）。', 'brep-invalid-parameter', {
+          fail(t('cad3d.session.trimming-requires-a-non-empty-surfaceid-surface'), 'brep-invalid-parameter', {
             field: 'surfaceId',
           }),
         )
@@ -1051,7 +1052,7 @@ export function createGeoBrepSession(options = {}) {
       if (result.kind !== 'trim') {
         return rejectLocal(
           fail(
-            `修剪接口返回了 ${result.kind} 结果（期望 trim），已忽略。`,
+            t('cad3d.session.the-trim-endpoint-returned-a-p0-result-expected', { p0: result.kind }),
             'brep-invalid-response',
           ),
         )
@@ -1070,10 +1071,10 @@ export function createGeoBrepSession(options = {}) {
    */
   function trimByCurves(surfaceId, cutters, keep) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (typeof surfaceId !== 'string' || surfaceId === '') {
         return rejectLocal(
-          fail('按曲线修剪需要非空的 surfaceId（surface-N）。', 'brep-invalid-parameter', {
+          fail(t('cad3d.session.trim-by-curve-requires-a-non-empty-surfaceid'), 'brep-invalid-parameter', {
             field: 'surfaceId',
           }),
         )
@@ -1094,7 +1095,7 @@ export function createGeoBrepSession(options = {}) {
       if (result.kind !== 'trim') {
         return rejectLocal(
           fail(
-            `按曲线修剪接口返回了 ${result.kind} 结果（期望 trim），已忽略。`,
+            t('cad3d.session.the-trim-by-curve-endpoint-returned-a-p0-result', { p0: result.kind }),
             'brep-invalid-response',
           ),
         )
@@ -1111,7 +1112,7 @@ export function createGeoBrepSession(options = {}) {
    */
   function buildChain(steps) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       const normalized = validateChainSteps(steps)
       if (!normalized.ok) return rejectLocal(normalized)
       const response = await requestJson(GEO_BREP_ENDPOINTS.chain, {
@@ -1134,7 +1135,7 @@ export function createGeoBrepSession(options = {}) {
    */
   function previewChain(steps) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       const normalized = validateChainSteps(steps)
       if (!normalized.ok) return rejectLocal(normalized)
       const response = await requestJson(GEO_BREP_ENDPOINTS.chain, {
@@ -1161,9 +1162,9 @@ export function createGeoBrepSession(options = {}) {
    */
   function recaptureSnapshot(brep) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('重建需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.rebuilding-requires-the-polysurface-s-brep'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
@@ -1174,7 +1175,7 @@ export function createGeoBrepSession(options = {}) {
       if (!restored.ok) return rejectLocal(restored)
       const brepId = restored.payload?.result?.brepId
       if (typeof brepId !== 'string' || brepId === '') {
-        return fail('还原响应缺少 brepId，无法捕获重建快照。', 'brep-invalid-response')
+        return fail(t('cad3d.session.the-restore-response-is-missing-brepid-the'), 'brep-invalid-response')
       }
       try {
         const response = await requestJson(GEO_BREP_ENDPOINTS.snapshot, { brepId })
@@ -1195,9 +1196,9 @@ export function createGeoBrepSession(options = {}) {
    */
   function snapshot(body) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isRecord(body)) {
-        return fail('快照需要 {brepId} 或 {surfaceId}。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.a-snapshot-requires-brepid-or-surfaceid'), 'brep-invalid-parameter', {
           field: 'body',
         })
       }
@@ -1206,7 +1207,7 @@ export function createGeoBrepSession(options = {}) {
       const payload = response.payload
       if (!isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
         return fail(
-          '快照响应缺少 brep{codec, dataBase64}/topology，无法持久化多重曲面。',
+          t('cad3d.session.the-snapshot-response-is-missing-brep-codec-2'),
           'brep-invalid-response',
         )
       }
@@ -1223,7 +1224,7 @@ export function createGeoBrepSession(options = {}) {
    */
   function refreshNativeStatus() {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       ui.nativeLoading = true
       ui.nativeError = null
       emit()
@@ -1242,7 +1243,7 @@ export function createGeoBrepSession(options = {}) {
           brepUntrim: false,
           brepBlend: false,
           surfaceBlend: false,
-          reason: `原生 B-rep 状态请求失败：${messageOf(error)}`,
+          reason: t('cad3d.session.native-b-rep-status-request-failed-p0', { p0: messageOf(error) }),
         }
         ui.nativeError = ui.nativeStatus.reason
         emit()
@@ -1259,7 +1260,7 @@ export function createGeoBrepSession(options = {}) {
         const reason =
           isRecord(body) && isRecord(body.error) && typeof body.error.message === 'string'
             ? body.error.message
-            : `原生 B-rep 状态请求失败（HTTP ${String(response.status)}）。`
+            : t('cad3d.session.native-b-rep-status-request-failed-http-p0', { p0: String(response.status) })
         ui.nativeStatus = {
           available: false,
           brepFillet: false,
@@ -1306,14 +1307,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function filletEdges(brep, request) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('边圆角需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-fillet-requires-the-polysurface-s-brep'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
       if (!isRecord(request)) {
-        return fail('边圆角需要 {edgeIndices|edgeSelectors, radius}。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-fillet-requires-edgeindices-edgeselectors'), 'brep-invalid-parameter', {
           field: 'request',
         })
       }
@@ -1322,7 +1323,7 @@ export function createGeoBrepSession(options = {}) {
         Array.isArray(request.edgeSelectors) && request.edgeSelectors.length > 0
       if (hasEdges === hasSelectors) {
         return fail(
-          '边圆角需要 edgeIndices 或 edgeSelectors（非空），二者恰好给一个。',
+          t('cad3d.session.edge-fillet-requires-edgeindices-or'),
           'brep-invalid-parameter',
           { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
         )
@@ -1332,7 +1333,7 @@ export function createGeoBrepSession(options = {}) {
         !Number.isFinite(request.radius) ||
         request.radius <= 0
       ) {
-        return fail('圆角半径必须是正有限数（米）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.fillet-radius-must-be-a-positive-finite-number'), 'brep-invalid-parameter', {
           field: 'radius',
         })
       }
@@ -1367,14 +1368,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function blendEdges(brep, request) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('边混接需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-blend-requires-the-polysurface-s-brep'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
       if (!isRecord(request)) {
-        return fail('边混接需要 {edgeSelectors, continuity, radius|radiusLaw}。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-blend-requires-edgeselectors-continuity'), 'brep-invalid-parameter', {
           field: 'request',
         })
       }
@@ -1383,25 +1384,25 @@ export function createGeoBrepSession(options = {}) {
         Array.isArray(request.edgeSelectors) && request.edgeSelectors.length > 0
       if (hasEdges === hasSelectors) {
         return fail(
-          '边混接需要 edgeIndices 或 edgeSelectors（非空），二者恰好给一个。',
+          t('cad3d.session.edge-blend-requires-edgeindices-or'),
           'brep-invalid-parameter',
           { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
         )
       }
       if (request.continuity !== 'G1' && request.continuity !== 'G2') {
-        return fail('边混接连续性只支持 G1 / G2。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-blend-continuity-supports-only-g1-g2'), 'brep-invalid-parameter', {
           field: 'continuity',
         })
       }
       const hasRadius = typeof request.radius === 'number'
       const hasLaw = isRecord(request.radiusLaw)
       if (hasRadius === hasLaw) {
-        return fail('边混接的 radius 与 radiusLaw 必须恰好给一个。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.edge-blend-must-provide-exactly-one-of-radius'), 'brep-invalid-parameter', {
           field: 'radius',
         })
       }
       if (hasRadius && !(request.radius > 0)) {
-        return fail('边混接半径必须是正数（米）。', 'brep-invalid-parameter', { field: 'radius' })
+        return fail(t('cad3d.session.edge-blend-radius-must-be-positive-meters'), 'brep-invalid-parameter', { field: 'radius' })
       }
       const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.blendEdges, {
         codec: brep.codec,
@@ -1437,14 +1438,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function blendSurfaces(brep, request) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('面混接需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-blend-requires-the-polysurface-s-brep'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
       if (!isRecord(request)) {
-        return fail('面混接需要 {edgeSelectors, continuity, output}。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-blend-requires-edgeselectors-continuity'), 'brep-invalid-parameter', {
           field: 'request',
         })
       }
@@ -1453,19 +1454,19 @@ export function createGeoBrepSession(options = {}) {
         Array.isArray(request.edgeSelectors) && request.edgeSelectors.length === 2
       if (hasEdges === hasSelectors) {
         return fail(
-          '面混接需要恰好 2 条边：edgeIndices 或 edgeSelectors（各 2 个）二选一。',
+          t('cad3d.session.face-blend-requires-exactly-2-edges-either'),
           'brep-invalid-parameter',
           { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
         )
       }
       if (request.continuity !== 'G0' && request.continuity !== 'G1') {
-        return fail('面混接连续性只支持 G0 / G1（G2 明确不支持）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-blend-continuity-supports-only-g0-g1-g2'), 'brep-invalid-parameter', {
           field: 'continuity',
         })
       }
       const output = request.output ?? 'shell'
       if (output !== 'face' && output !== 'shell') {
-        return fail('面混接输出只支持 face / shell。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-blend-output-supports-only-face-shell'), 'brep-invalid-parameter', {
           field: 'output',
         })
       }
@@ -1501,21 +1502,21 @@ export function createGeoBrepSession(options = {}) {
    */
   function untrimFace(brep, faceId, request = {}) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
         return fail(
-          '面级反修剪需要多重曲面的 brep（{codec, dataBase64}）。',
+          t('cad3d.session.face-level-untrim-requires-the-polysurface-s'),
           'brep-invalid-parameter',
           { field: 'brep' },
         )
       }
       if (!Number.isInteger(faceId) || faceId < 0) {
-        return fail('面级反修剪需要非负整数 faceId（0 基面号）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-level-untrim-requires-a-non-negative'), 'brep-invalid-parameter', {
           field: 'faceId',
         })
       }
       if (request !== undefined && request !== null && !isRecord(request)) {
-        return fail('面级反修剪的选项必须是对象。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.face-level-untrim-options-must-be-an-object'), 'brep-invalid-parameter', {
           field: 'request',
         })
       }
@@ -1544,14 +1545,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function extractFace(brep, faceIndex) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('提取面需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.extracting-a-face-requires-the-polysurface-s'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
       if (!Number.isInteger(faceIndex) || faceIndex < 0) {
-        return fail('提取面需要非负整数 faceIndex。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.extracting-a-face-requires-a-non-negative'), 'brep-invalid-parameter', {
           field: 'faceIndex',
         })
       }
@@ -1564,7 +1565,7 @@ export function createGeoBrepSession(options = {}) {
       const payload = response.payload
       if (!isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
         return fail(
-          '提取面响应缺少 brep{codec, dataBase64}/topology，无法写入多重曲面。',
+          t('cad3d.session.the-face-extraction-response-is-missing-brep'),
           'brep-invalid-response',
         )
       }
@@ -1580,9 +1581,9 @@ export function createGeoBrepSession(options = {}) {
    */
   function extractFaces(brep, faceIndices) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('提取面组需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.extracting-a-face-group-requires-the'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
@@ -1606,14 +1607,14 @@ export function createGeoBrepSession(options = {}) {
    */
   function splitFaces(brep, faceGroups) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (!isBrepSnapshot(brep)) {
-        return fail('分割多重曲面需要它的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+        return fail(t('cad3d.session.splitting-a-polysurface-requires-its-brep-codec'), 'brep-invalid-parameter', {
           field: 'brep',
         })
       }
       if (!Array.isArray(faceGroups) || faceGroups.length === 0) {
-        return fail('分割至少需要 1 组面。', 'brep-invalid-parameter', { field: 'faceGroups' })
+        return fail(t('cad3d.session.splitting-requires-at-least-1-face-group'), 'brep-invalid-parameter', { field: 'faceGroups' })
       }
       const groups = []
       for (let index = 0; index < faceGroups.length; index += 1) {
@@ -1629,12 +1630,12 @@ export function createGeoBrepSession(options = {}) {
       if (!response.ok) return rejectLocal(response)
       const partsValue = response.payload.parts
       if (!Array.isArray(partsValue)) {
-        return fail('分割响应缺少 parts 数组。', 'brep-invalid-response')
+        return fail(t('cad3d.session.the-split-response-is-missing-the-parts-array'), 'brep-invalid-response')
       }
       const parts = []
       for (const part of partsValue) {
         if (!isRecord(part) || !Array.isArray(part.faceIds)) {
-          return fail('分割响应的 part 缺少 faceIds。', 'brep-invalid-response')
+          return fail(t('cad3d.session.a-part-in-the-split-response-is-missing-faceids'), 'brep-invalid-response')
         }
         const normalized = normalizeSnapshotResponse(part.snapshot)
         if (normalized.ok !== true) return normalized
@@ -1652,9 +1653,9 @@ export function createGeoBrepSession(options = {}) {
    */
   function tessellate(brepId, request = {}) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (typeof brepId !== 'string' || brepId === '') {
-        return fail('网格化需要非空的 brepId。', 'brep-invalid-parameter', { field: 'brepId' })
+        return fail(t('cad3d.session.tessellation-requires-a-non-empty-brepid'), 'brep-invalid-parameter', { field: 'brepId' })
       }
       const record = records.get(brepId)
       if (record !== undefined && record.mesh !== null && request.force !== true) {
@@ -1707,9 +1708,9 @@ export function createGeoBrepSession(options = {}) {
 
   function dispose(brepId) {
     return queue(async () => {
-      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (released) return fail(t('cad3d.session.the-b-rep-session-has-been-released'), 'brep-released')
       if (typeof brepId !== 'string' || brepId === '') {
-        return fail('释放需要非空的 brepId。', 'brep-invalid-parameter', { field: 'brepId' })
+        return fail(t('cad3d.session.releasing-requires-a-non-empty-brepid'), 'brep-invalid-parameter', { field: 'brepId' })
       }
       const response = await requestJson(GEO_BREP_ENDPOINTS.dispose, { brepId })
       if (!response.ok) {
@@ -1765,7 +1766,7 @@ export function createGeoBrepSession(options = {}) {
     }
     const key = String(brepId)
     if (!records.has(key)) {
-      return fail(`未找到 B-rep 结果 ${key}。`, 'brep-not-found')
+      return fail(t('cad3d.session.b-rep-result-p0-not-found', { p0: key }), 'brep-not-found')
     }
     ui.selectedBrepId = key
     emit()
@@ -1775,7 +1776,7 @@ export function createGeoBrepSession(options = {}) {
   function setDisplayMode(mode) {
     if (!BREP_DISPLAY_MODES.includes(mode)) {
       return fail(
-        `未知的显示模式「${String(mode)}」；只支持 ${BREP_DISPLAY_MODES.join(' / ')}。`,
+        t('cad3d.session.unknown-display-mode-p0-only-p1-are-supported', { p0: String(mode), p1: BREP_DISPLAY_MODES.join(' / ') }),
         'brep-invalid-parameter',
       )
     }

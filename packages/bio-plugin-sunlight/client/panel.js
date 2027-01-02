@@ -153,7 +153,11 @@ export function createSunlightSettingsPanel(options) {
       for (const city of CITY_PRESETS) {
         const option = doc.createElement('option')
         option.value = city.id
-        option.textContent = `${city.name}（${city.latitude.toFixed(2)}, ${city.longitude.toFixed(2)}）`
+        option.textContent = t('sunlight.city.option', {
+          name: t(`sunlight.city.${city.id}`),
+          latitude: city.latitude.toFixed(2),
+          longitude: city.longitude.toFixed(2),
+        })
         citySelect.append(option)
       }
       const customOption = doc.createElement('option')
@@ -216,7 +220,7 @@ export function createSunlightSettingsPanel(options) {
       for (const preset of SOLAR_DAY_PRESETS) {
         const option = doc.createElement('option')
         option.value = preset.id
-        option.textContent = preset.name
+        option.textContent = t(`sunlight.day.${preset.id}`)
         dateSelect.append(option)
       }
       const customDateOption = doc.createElement('option')

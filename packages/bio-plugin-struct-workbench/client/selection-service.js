@@ -21,6 +21,8 @@
  */
 
 /** 服务 id：`PluginServices` 要求 `<plugin>.<name>.v<major>`。 */
+import { t } from './i18n.js'
+
 export const BIO_SELECTION_SERVICE_ID = 'bio.selection.v1'
 
 /** 领域标识。 */
@@ -31,7 +33,7 @@ const ID_LIMIT = 500
 const ITEM_LIMIT = 50
 
 /** 无选择时的固定文案（契约原文）。 */
-const EMPTY_SUMMARY = '未选中任何对象'
+const EMPTY_SUMMARY_KEY = 'workbench.selection.empty'
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -51,7 +53,7 @@ function emptyBody() {
     ids: [],
     items: [],
     faces: [],
-    summary: EMPTY_SUMMARY,
+    summary: t(EMPTY_SUMMARY_KEY),
   }
 }
 
@@ -105,8 +107,12 @@ function buildBody(state) {
     ids.push(id)
     if (items.length < ITEM_LIMIT) items.push({ id, kind, label })
   }
-  for (const id of members) add(`member:${id}`, 'member', `构件#${id}`)
-  for (const id of nodes) add(`node:${id}`, 'node', `节点#${id}`)
+  for (const id of members) {
+    add(`member:${id}`, 'member', t('workbench.selection.member-item', { id }))
+  }
+  for (const id of nodes) {
+    add(`node:${id}`, 'node', t('workbench.selection.node-item', { id }))
+  }
 
   if (ids.length === 0) return { ...emptyBody(), count: 0 }
 
@@ -115,9 +121,15 @@ function buildBody(state) {
   const shownMembers = Math.min(members.length, ID_LIMIT)
   const shownNodes = Math.min(nodes.length, Math.max(0, ID_LIMIT - shownMembers))
   const parts = []
-  if (shownMembers > 0) parts.push(`${shownMembers} 个构件`)
-  if (shownNodes > 0) parts.push(`${shownNodes} 个节点`)
-  const summary = `已选中 ${parts.join('、')}`
+  if (shownMembers > 0) {
+    parts.push(t('workbench.selection.members-count', { count: shownMembers }))
+  }
+  if (shownNodes > 0) {
+    parts.push(t('workbench.selection.nodes-count', { count: shownNodes }))
+  }
+  const summary = t('workbench.selection.summary', {
+    parts: parts.join(t('workbench.list-separator')),
+  })
 
   return {
     domain: SELECTION_DOMAIN,

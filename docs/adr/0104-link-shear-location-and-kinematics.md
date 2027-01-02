@@ -46,7 +46,7 @@ export interface LinkDirectionalProps {
 
 - `bio-struct-solver-femrs` 将 `shearDistance: [directions.U2?.shearDistance ?? 0, directions.U3?.shearDistance ?? 0]` 统一传给 `fem-rs` 的 `addLink` / `addLinkEx` / `addNonlinearLink`；
 - **不引入**任何“启用旧点弹簧近似”的选项或兼容开关；
-- 对于使用旧 `stiffness` 简写的非零长 Link 构件，同样自动走 `fem-rs` 的精确 $B^T K_6 B$ 运动学（默认 `dj2 = dj3 = 0`）。
+- 非零长 Link 构件（当前 v10 通过 `linkPropertyId` 引用 `linkProperties`，不存在成员级 `stiffness` 简写）同样自动走 `fem-rs` 的精确 $B^T K_6 B$ 运动学（默认 `dj2 = dj3 = 0`）；历史内联数据只经 ADR-0099 的迁移入口转为属性后参与分析。
 
 ### 3. S2K 完整往返（`s2k-link.ts` & `s2k-export.ts`）
 

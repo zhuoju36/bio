@@ -9,6 +9,7 @@
 import { ToolRegistryImpl, argsJsonSchema, runTool } from '@building-in-one/bio-core'
 
 import { cadClientTools } from './tool-table.js'
+import { t } from './i18n.js'
 
 /**
  * 建立工具桥。
@@ -54,8 +55,8 @@ export function createToolBridge(api, options = {}) {
         const available = registry
           .list()
           .map((candidate) => candidate.name)
-          .join('、')
-        return Promise.resolve({ ok: false, error: `工具不存在：${name}。可用：${available}` })
+          .join(t('cad.list.separator'))
+        return Promise.resolve({ ok: false, error: t("cad.toolbridge.tool-does-not-exist-p0-available-p1", { p0: String(name), p1: String(available) }) })
       }
       return runTool(tool, args, {
         callId: `client-${++sequence}`,

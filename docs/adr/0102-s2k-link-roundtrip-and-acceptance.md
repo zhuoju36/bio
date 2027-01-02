@@ -1,6 +1,6 @@
 # ADR-0102：S2K Link 逐表映射、未知字段处理与 round-trip 验收
 
-- **状态**：已接受（实施中）
+- **状态**：已接受（实施中；2027-01-02 修订：导出不再为只有旧 `stiffness` 的连接合成 `linear` 属性）
 - **日期**：2026-12-31
 - **影响**：
   - `examples/bio-demo-web/src/s2k-import.ts`：读取 Link 全套表、属性定义、指派、局部轴、频变属性、1 节点 Link；不等翼缘 `t2b/tfb` 与 SD Section 单 I 保真；
@@ -66,7 +66,7 @@
 - 1 节点 Link：`LinkJoints=SingleJoint`（导入兼容 `OneJoint`）+ 单 `Joint` → `joints:[joint]`, `linkGround:true`。线性 1 节点 Link 可由节点弹簧 / 虚拟固定节点实现；非线性 1 节点 Link 必须由内核支持（ADR-0100 D6）。
 - Link 局部轴：`LINK LOCAL AXES ASSIGNMENTS 1 - TYPICAL` 的 `Angle`（度）→ `beta`（弧度）；`AdvanceAxes=Yes` 时读 2 - ADVANCED 的轴参考向量并写 `linkAxes`。高级轴列名（如参考向量 / 平面参考向量）**以真实 SAP 导行为准**；无法唯一确定轴时保留 `beta` 并显式 warning，不猜方向。
 - 频变属性：`LINK FREQUENCY DEPENDENT PROPERTIES 01 - GENERAL` 建属性；`02 - DETAILS` 的 `Frequency`、`DOF`、`TransK/RotK`、`TransC/RotC` 及各耦合项按 36 元素矩阵组装为 `frequencyDependent.stiffness/damping`；频率必须严格升序，否则 `s2k-link-frequency-invalid`。
-- 导入后的 Link 属性一律写 `linkProperties`，构件写 `linkPropertyId`；不再写构件的 `stiffness` 简写。属性库 id / name 唯一。
+- 导入后的 Link 属性一律写 `linkProperties`，构件写非空且存在于属性库的 `linkPropertyId`；不再写构件级 `stiffness`。当前 v10 校验也会拒绝成员级 `stiffness`（`member-link-stiffness-not-applicable`），导入不提供任何内联刚度分支。属性库 id / name 唯一。
 
 > **`LinkJoints` 口径（已与 lead 确认）**：SAP 旧版数据库手册把 `LinkJoints` 写成 `SingleJoint` / `TwoJoint`，部分新版资料使用 `OneJoint`。导入同时识别 `OneJoint` 与 `SingleJoint`（大小写 / 版本容错）；导出先写 `SingleJoint`（1-joint）/ `TwoJoint`（2-joint），以目标 SAP 版本的真实导出为准。未知取值不得当作 `TwoJoint` 处理。
 
@@ -74,7 +74,7 @@
 
 导出以导入器实际读取的键为契约（沿用 ADR-0055 D1）：
 
-- 每个有 `linkPropertyId` 的 Link 导出 `LINK PROPERTY DEFINITIONS 01 - GENERAL` + 对应类型分表；旧 `stiffness` 简写按 `type:'linear'` 导出。
+- 每个可导出的 Link 都必须有 `linkPropertyId`，按引用属性导出 `LINK PROPERTY DEFINITIONS 01 - GENERAL` + 对应类型分表。**不再有**“只有旧 `stiffness`、没有 `linkPropertyId` 的连接合成一条 `linear` 属性并导出”的 fallback，也不内联导出成员级刚度；`linkPropertyId` 缺失或引用的属性不可导出时，按现有错误 / 跳过语义处理（`link-property-missing` / `link-property-not-exported` 等），不猜造属性。
 - `LINK PROPERTY ASSIGNMENTS` 写 `Link`、`LinkType`、`LinkJoints`、`LinkProp`、`LinkFDProp`、`PropMod`；`LinkProp` 用属性 `name`。
 - `CONNECTIVITY - LINK` 写 `Link`、`JointI/JointJ`（1 节点用 `Joint`）、`Length`、`CentroidX/Y/Z`、`GUID`；长度 / 形心按当前 joint 坐标计算。
 - 1 节点 Link 写 `LinkJoints=SingleJoint`；两节点写 `LinkJoints=TwoJoint`；导出先按此写出，以目标 SAP 版本真实导出为准；1 节点配单 `Joint`，两节点零长 Link 写两个**不同 joint id、相同坐标**的 `JointI/JointJ` + `Length=0`。
@@ -201,7 +201,7 @@
 
 **5. 旧模型回归**
 
-- v9 纯线性 Link 模型（含 `stiffness`）经 v9→v10 迁移后，Link 属性与求解结果与 v9 逐位一致（baseline hash）；`addLink` / `solveTransient` 对既有模型结果逐位不变。
+- v9 纯线性 Link 模型（含旧 `stiffness`）经 v9→v10 迁移转换为 `linkProperties` + `linkPropertyId` 后，Link 属性与求解结果与 v9 逐位一致（baseline hash）；`addLink` / `solveTransient` 对既有模型结果逐位不变。这里的旧 `stiffness` 只是迁移输入，不是当前 v10 的兼容字段。
 - v9 既有环状 I 截面（等翼缘）在 v10 中 `A/Iv/Iw/J`、形心、纤维、taper 与 v9 逐位一致。
 - S2K 旧文件（无 Link 表、无 `t2b/tfb`）导入结果与 v9 既有回归一致；新增 warning 类型不得改变文档数值。
 - 旧结果缓存不因 v10 文档版本升级而自动失效；但文档 `inputHash` 因新增字段 / 迁移而变化时应按既有机制过期，不伪造旧结果。

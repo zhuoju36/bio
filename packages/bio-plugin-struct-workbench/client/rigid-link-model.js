@@ -187,7 +187,7 @@ export function requestRigidLinkEdit(view, link, targetWindow = defaultWindow())
     return false
   }
   if (view?.api === null || typeof view?.api?.openDialog !== 'function') {
-    view?.api?.notify?.('刚性连接编辑器不可用：当前宿主没有对话框能力。', 'error')
+    view?.api?.notify?.(t('workbench.auto.645697c3a9'), 'error')
     return false
   }
   const handle = openRigidLinkDialog(view.api, {
@@ -221,13 +221,13 @@ export async function requestRigidLinkDelete(view, link, targetWindow = defaultW
     view?.api,
     resolveConfirm(view),
     t('workbench.rigid-link.delete-confirm', { id: String(id) }),
-    { title: '删除刚性连接', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+    { title: t('workbench.auto.db1991f5a7'), detail: t('workbench.auto.4ea3ed8d66'), confirmLabel: t('workbench.auto.8b640daf84'), tone: 'danger' },
   )
   if (!accepted) return false
   const source = sourceOf(view)
   if (source === undefined || typeof source.saveRigidLink !== 'function') {
     view?.api?.notify?.(
-      '删除刚性连接需要宿主提供写入口（缺 source.saveRigidLink）；请确认宿主已升级。',
+      t('workbench.auto.b2198a2cff'),
       'error',
     )
     return false
@@ -240,10 +240,10 @@ export async function requestRigidLinkDelete(view, link, targetWindow = defaultW
         view?.refresh?.()
         return
       }
-      const message = result?.issues?.[0]?.message ?? result?.error?.message ?? '删除失败：服务端没有给出原因。'
+      const message = result?.issues?.[0]?.message ?? result?.error?.message ?? t('workbench.auto.0f5723204e')
       view?.api?.notify?.(message, 'error')
     } catch (error) {
-      view?.api?.notify?.(`删除刚性连接失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+      view?.api?.notify?.(t('workbench.auto.8cac165fa6', { p0: error instanceof Error ? error.message : String(error) }), 'error')
     }
   })()
   return true

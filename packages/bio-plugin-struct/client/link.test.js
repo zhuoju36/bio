@@ -2,9 +2,9 @@
  * 连接（Link）纯函数的契约测试。
  *
  * 锁的是**决策点**（不是渲染外观）：
- *  - 刚度校验：全 0 / 负值 / 非有限 / 个数错 → 各自的问题与字段；
- *  - 请求体形状：create 省略空名称、update 用 `name:null` 清除；
- *  - 编辑预填与摘要：只列非零分量、平动/转动单位不同；
+ *  - v10 连接属性选择：无属性 / 未选择 / 引用缺失 / 可用属性；
+ *  - 请求体形状：create 省略空名称、update 用 `name:null` 清除，
+ *    但二者都必须且只能携带 `linkPropertyId`，不带六刚度简写；
  *  - 同节点自连接：按结点容差量化后判断（允许，但界面要提示）；
  *  - 悬空端点：**只过滤服务端派生 warning**（`installDerivedWarnings`），
  *    不再按文档几何重算；文档几何"看起来悬空"不构成告警。
@@ -14,13 +14,11 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
-  LINK_AXES,
   createLinkPayload,
   danglingEndpointWarnings,
   endpointLine,
   endpointTargetText,
   formatLinkPoint,
-  formatStiffnessNumber,
   installDerivedWarnings,
   isSelfConnection,
   linkAxesFromInputs,
@@ -28,14 +26,17 @@ import {
   linkBetaFromInput,
   linkBetaInputText,
   linkNodeKey,
+  linkPropertySelectModel,
+  linkPropertySelection,
   linkSpringPolyline,
-  stiffnessFromInputs,
-  stiffnessFromLink,
-  stiffnessSummary,
   updateLinkPayload,
 } from './link.js'
 
-const validStiffness = [0, 0, 1e6, 0, 0, 0]
+const validPropertyId = 'lp-1'
+const documentProperties = [
+  { id: 'lp-1', name: '端部弹簧', type: 'linear' },
+  { id: 'lp-2', name: '隔震垫', type: 'linear' },
+]
 
 /** 一根悬臂梁 (0,0,4)–(6,0,4)；Link 端点可按坐标与它合并。 */
 function sampleDocument(overrides = {}) {
@@ -56,73 +57,64 @@ function sampleDocument(overrides = {}) {
   }
 }
 
-test('LINK_AXES：顺序与单位固定（UL 平动 N/m，转动 N·m/rad）', () => {
+test('linkPropertySelectModel：占位项禁用、不自动选第一条、缺失引用显式列出', () => {
+  const empty = linkPropertySelectModel([], '')
   assert.deepEqual(
-    LINK_AXES.map((spec) => `${spec.key}:${spec.axis}:${spec.unit}`),
-    [
-      'k1:UX:N/m',
-      'k2:UY:N/m',
-      'k3:UZ:N/m',
-      'k4:RX:N·m/rad',
-      'k5:RY:N·m/rad',
-      'k6:RZ:N·m/rad',
-    ],
+    empty.options.map((option) => [option.value, option.label, option.disabled === true]),
+    [['', '请选择连接属性', true]],
   )
-})
+  assert.equal(empty.value, '', '没有已选值时必须停在占位项，不能自动选第一条')
 
-test('stiffnessFromInputs：全 0 拒绝（等于没建），错误一次列出', () => {
-  const result = stiffnessFromInputs(['0', '0', '0', '0', '0', '0'])
-  assert.equal(result.ok, false)
-  assert.equal(result.issues.length, 1)
-  assert.equal(result.issues[0].field, 'stiffness')
-  assert.match(result.issues[0].message, /6 个刚度全是 0/)
-})
-
-test('stiffnessFromInputs：负值与非有限各自点名轴；其余分量不受牵连', () => {
-  const result = stiffnessFromInputs(['0', '-5', '1e6', 'NaN', 'Infinity', ''])
-  assert.equal(result.ok, false)
+  const options = linkPropertySelectModel(documentProperties, '')
   assert.deepEqual(
-    result.issues.map((issue) => issue.field),
-    ['stiffness[1]', 'stiffness[3]', 'stiffness[4]'],
+    options.options.map((option) => option.value),
+    ['', 'lp-1', 'lp-2'],
   )
-  assert.match(result.issues[0].message, /刚度 UY 不能为负/)
-  assert.match(result.issues[1].message, /刚度 RX = NaN 不是有限数/)
-  assert.match(result.issues[2].message, /刚度 RY = Infinity 不是有限数/)
+  assert.equal(options.value, '')
+
+  const missing = linkPropertySelectModel(documentProperties, 'gone')
+  assert.equal(missing.value, 'gone')
+  assert.match(missing.options.at(-1).label, /已缺失（#gone）/)
 })
 
-test('stiffnessFromInputs：字符串/数字混用、空串按 0、常规值通过', () => {
-  const result = stiffnessFromInputs(['0', 0, '1e6', ' 2.5 ', 0, 0])
-  assert.equal(result.ok, true)
-  assert.deepEqual(result.stiffness, [0, 0, 1e6, 2.5, 0, 0])
-})
+test('linkPropertySelection：无属性 / 未选择 / 引用缺失都阻止提交并给可读原因', () => {
+  const noProperties = linkPropertySelection([], '')
+  assert.equal(noProperties.ok, false)
+  assert.match(noProperties.issues[0].message, /还没有连接属性，请先创建/)
 
-test('stiffnessFromInputs：个数不是 6 → 明确报"必须 6 个"，不猜缺的分量', () => {
-  for (const bad of [undefined, null, [], [0, 0, 1e6], 'nope']) {
-    const result = stiffnessFromInputs(bad)
-    assert.equal(result.ok, false)
-    assert.match(result.issues[0].message, /恰好是 6 个数/)
-  }
+  const unselected = linkPropertySelection(documentProperties, '')
+  assert.equal(unselected.ok, false)
+  assert.match(unselected.issues[0].message, /请选择连接属性/)
+
+  const missing = linkPropertySelection(documentProperties, 'gone')
+  assert.equal(missing.ok, false)
+  assert.match(missing.issues[0].message, /已缺失（#gone）/)
+
+  assert.deepEqual(linkPropertySelection(documentProperties, ' lp-2 '), {
+    ok: true,
+    linkPropertyId: 'lp-2',
+  })
 })
 
 test('createLinkPayload：空名称省略；名称 trim；两端按 joint id 提交', () => {
   const body = createLinkPayload({
     name: '  端部弹簧  ',
     jointIds: [12, 13],
-    stiffness: validStiffness,
+    linkPropertyId: validPropertyId,
   })
   assert.deepEqual(body, {
     action: 'create',
     link: {
       name: '端部弹簧',
       joints: [12, 13],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkPropertyId: 'lp-1',
     },
   })
 
   const anonymous = createLinkPayload({
     name: '   ',
     jointIds: [21, 22],
-    stiffness: validStiffness,
+    linkPropertyId: validPropertyId,
   })
   assert.equal(Object.hasOwn(anonymous.link, 'name'), false, '空名称必须省略，不能发空串')
 })
@@ -132,25 +124,31 @@ test('createLinkPayload：端点 id 畸形直接抛可读错误（不发半截�
     () =>
       createLinkPayload({
         jointIds: [12, Number.NaN],
-        stiffness: validStiffness,
+        linkPropertyId: validPropertyId,
       }),
     /端点坐标缺失或非法/,
   )
   assert.throws(
-    () => createLinkPayload({ jointIds: [12], stiffness: validStiffness }),
+    () => createLinkPayload({ jointIds: [12], linkPropertyId: validPropertyId }),
     /端点坐标缺失或非法/,
   )
 })
 
 test('updateLinkPayload：空名称用 null 清除（服务端不接受空串）；id 必须正整数', () => {
-  assert.deepEqual(updateLinkPayload(12, { name: '', stiffness: validStiffness }), {
+  assert.deepEqual(updateLinkPayload(12, { name: '', linkPropertyId: validPropertyId }), {
     action: 'update',
     id: 12,
-    patch: { name: null, stiffness: [0, 0, 1e6, 0, 0, 0] },
+    patch: { name: null, linkPropertyId: 'lp-1' },
   })
-  assert.deepEqual(updateLinkPayload(12, { name: ' x ', stiffness: validStiffness }).patch.name, 'x')
+  assert.deepEqual(
+    updateLinkPayload(12, { name: ' x ', linkPropertyId: validPropertyId }).patch.name,
+    'x',
+  )
   for (const bad of [0, -1, 1.5, '12', undefined]) {
-    assert.throws(() => updateLinkPayload(bad, { name: '', stiffness: validStiffness }), /正整数/)
+    assert.throws(
+      () => updateLinkPayload(bad, { name: '', linkPropertyId: validPropertyId }),
+      /正整数/,
+    )
   }
 })
 
@@ -183,11 +181,10 @@ test('v10 显式局部轴：全空省略；非零 / 不平行校验；初值往�
   assert.deepEqual(linkAxesFromLink({}), { x: ['', '', ''], y: ['', '', ''] })
 })
 
-test('v10 createLinkPayload：引用 Link 属性时不写 stiffness；落地 Link 只收 1 个 joint', () => {
+test('v10 createLinkPayload：必须引用连接属性；请求体只带 linkPropertyId，不带六刚度', () => {
   const propertyLink = createLinkPayload({
     name: '隔震',
     jointIds: [12, 13],
-    stiffness: validStiffness,
     linkPropertyId: 'lp-1',
     beta: Math.PI / 2,
     linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
@@ -204,10 +201,26 @@ test('v10 createLinkPayload：引用 Link 属性时不写 stiffness；落地 Lin
   })
   assert.equal('stiffness' in propertyLink.link, false)
 
+  // 旧调用方即使还传 stiffness，也不能再把它写进请求体。
+  const legacyAttempt = createLinkPayload({
+    name: '隔震',
+    jointIds: [12, 13],
+    linkPropertyId: 'lp-1',
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
+  assert.equal('stiffness' in legacyAttempt.link, false)
+
+  for (const bad of [undefined, '', '   ', null, 7]) {
+    assert.throws(
+      () => createLinkPayload({ jointIds: [12, 13], linkPropertyId: bad }),
+      /请选择连接属性|不能用 null 清除引用/,
+    )
+  }
+
   const groundLink = createLinkPayload({
     name: '落地',
     jointIds: [12],
-    stiffness: validStiffness,
+    linkPropertyId: 'lp-1',
     linkGround: true,
   })
   assert.deepEqual(groundLink.link.joints, [12])
@@ -216,17 +229,17 @@ test('v10 createLinkPayload：引用 Link 属性时不写 stiffness；落地 Lin
     () =>
       createLinkPayload({
         jointIds: [12, 13],
-        stiffness: validStiffness,
+        linkPropertyId: 'lp-1',
         linkGround: true,
       }),
     /只能有 1 个 joint/,
   )
 })
 
-test('v10 updateLinkPayload：可改 β / linkAxes / linkGround / joints / linkPropertyId', () => {
+test('v10 updateLinkPayload：可改 β / linkAxes / linkGround / joints / linkPropertyId；属性必填且不可用 null 清除', () => {
   const body = updateLinkPayload(12, {
     name: '改名',
-    stiffness: validStiffness,
+    linkPropertyId: 'lp-1',
     joints: [21],
     beta: Math.PI / 4,
     linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
@@ -236,76 +249,40 @@ test('v10 updateLinkPayload：可改 β / linkAxes / linkGround / joints / linkP
   assert.deepEqual(body.patch, {
     name: '改名',
     joints: [21],
-    stiffness: validStiffness.map((value) => value),
+    linkPropertyId: 'lp-1',
     beta: Math.PI / 4,
     linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
     linkGround: true,
   })
-  // 引用属性：不写 stiffness；清除引用用 null，同时回写六刚度。
+  assert.equal('stiffness' in body.patch, false)
+  // 旧调用方即使还传 stiffness，也不能再写进 patch。
   const byProperty = updateLinkPayload(12, {
     name: '改名',
     linkPropertyId: 'lp-1',
-    stiffness: validStiffness,
+    stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   assert.equal(byProperty.patch.linkPropertyId, 'lp-1')
   assert.equal('stiffness' in byProperty.patch, false)
-  const cleared = updateLinkPayload(12, {
-    name: '改名',
-    linkPropertyId: null,
-    stiffness: validStiffness,
-  })
-  assert.equal(cleared.patch.linkPropertyId, null)
-  assert.deepEqual(cleared.patch.stiffness, validStiffness.map((value) => value))
-  // 切到属性引用时显式清除旧 stiffness 简写；清除落地标志用 null。
+  // 不能用 null 清除引用；缺失 / 空值同样拒绝。
+  for (const bad of [null, undefined, '', '   ']) {
+    assert.throws(
+      () => updateLinkPayload(12, { name: '改名', linkPropertyId: bad }),
+      /请选择连接属性|不能用 null 清除引用/,
+    )
+  }
+  // 清除落地标志用 null，但仍必须带连接属性引用。
   const trimmed = updateLinkPayload(12, {
     name: '改名',
     linkPropertyId: 'lp-1',
-    stiffness: null,
     joints: [21, 22],
     linkGround: null,
   })
   assert.equal(trimmed.patch.linkPropertyId, 'lp-1')
-  assert.equal(trimmed.patch.stiffness, null)
   assert.equal(trimmed.patch.linkGround, null)
   assert.deepEqual(trimmed.patch.joints, [21, 22])
 })
 
-test('stiffnessFromLink：编辑模式预填 6 个字符串；非有限值给空串', () => {
-  assert.deepEqual(stiffnessFromLink({ stiffness: [0, 0, 1e6, 0, 0, 0] }), [
-    '0',
-    '0',
-    '1000000',
-    '0',
-    '0',
-    '0',
-  ])
-  assert.deepEqual(stiffnessFromLink({ stiffness: [0, Number.NaN, 2] }), [
-    '0',
-    '',
-    '2',
-    '',
-    '',
-    '',
-  ])
-  assert.deepEqual(stiffnessFromLink({}), ['', '', '', '', '', ''])
-})
-
-test('stiffnessSummary：只列非零项，平动/转动单位区分', () => {
-  assert.equal(stiffnessSummary([0, 0, 1e6, 0, 0, 0]), 'k3=1e6 N/m')
-  assert.equal(
-    stiffnessSummary([0, 0, 1e6, 0, 0, 2.5e5]),
-    'k3=1e6 N/m · k6=2.5e5 N·m/rad',
-  )
-  assert.equal(stiffnessSummary([0, 0, 0, 0, 0, 0]), '不连接')
-  assert.equal(stiffnessSummary(undefined), '不连接')
-})
-
-test('formatStiffnessNumber / formatLinkPoint：与任务示例同形', () => {
-  assert.equal(formatStiffnessNumber(1e6), '1e6')
-  assert.equal(formatStiffnessNumber(2e6), '2e6')
-  assert.equal(formatStiffnessNumber(1000), '1000')
-  assert.equal(formatStiffnessNumber(2.5), '2.5')
-  assert.equal(formatStiffnessNumber(Number.NaN), '—')
+test('formatLinkPoint：与任务示例同形', () => {
   assert.equal(formatLinkPoint([6, 0, 4]), '(6.000, 0.000, 4.000)')
   assert.equal(formatLinkPoint([0, Number.NaN, 0]), '—')
 })
@@ -363,7 +340,6 @@ test('悬空端点：只过滤服务端派生 warning，不看文档几何', () 
       [6, 0, 4],
       [0, 0, 4],
     ],
-    stiffness: validStiffness,
   }
   try {
     installDerivedWarnings([warning])
@@ -390,7 +366,6 @@ test('悬空端点：只过滤服务端派生 warning，不看文档几何', () 
       [6, 0, 4],
       [6, 0, 3.999],
     ],
-    stiffness: validStiffness,
   }
   installDerivedWarnings([])
   assert.deepEqual(danglingEndpointWarnings(sampleDocument(), geometricallyDangling), [])

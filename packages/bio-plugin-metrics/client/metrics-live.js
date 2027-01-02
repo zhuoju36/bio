@@ -66,6 +66,7 @@
  * 纯 JS：不碰 DOM、不 import three、不发请求；格式与口径全部来自 M0 引擎。
  */
 
+import { t } from './i18n.js'
 import { computeMetrics } from './metrics/index.js'
 import {
   buildingsFromSceneMesh,
@@ -250,8 +251,8 @@ export function createMetricsLive(options = {}) {
         ok: false,
         status: METRICS_STATUS_NO_VIEWPORT,
         reason:
-          '三维视口未就绪（宿主没有 api.viewport 或没有 sceneMesh）：' +
-          '不把 0 值当指标显示。',
+          t('metrics.3d-viewport-not-ready-host-has-no-api-viewport') +
+          t('metrics.zero-values-are-not-shown-as-metrics'),
       }
     }
     let snapshot
@@ -261,14 +262,14 @@ export function createMetricsLive(options = {}) {
       return {
         ok: false,
         status: METRICS_STATUS_ERROR,
-        reason: `读取视口网格失败：${error instanceof Error ? error.message : String(error)}`,
+        reason: t('metrics.failed-to-read-the-viewport-mesh-0', { 0: error instanceof Error ? error.message : String(error) }),
       }
     }
     if (snapshot === null || snapshot === undefined) {
       return {
         ok: false,
         status: METRICS_STATUS_NO_MESH,
-        reason: '视口还没有网格快照（sceneMesh() 返回 null）：不把 0 值当指标显示。',
+        reason: t('metrics.the-viewport-has-no-mesh-snapshot-yet-scenemesh'),
       }
     }
     return { ok: true, snapshot }
@@ -349,9 +350,9 @@ export function createMetricsLive(options = {}) {
       // no-mesh 并显式说明。空场景 / 全退化是两种不同的原因。
       const reason =
         parsed.meshCount === 0
-          ? '视口没有网格（sceneMesh().meshes 为空）：不把 0 值当指标显示。'
-          : `网格里没有可用建筑（${parsed.skippedCount}/${parsed.meshCount} 个 body 退化被跳过）：` +
-            '不把 0 值当指标显示。'
+          ? t('metrics.the-viewport-has-no-mesh-scenemesh-meshes-is')
+          : t('metrics.no-usable-buildings-in-the-mesh-0-1-degenerate', { 0: parsed.skippedCount, 1: parsed.meshCount }) +
+            t('metrics.zero-values-are-not-shown-as-metrics')
       return apply({
         status: METRICS_STATUS_NO_MESH,
         result: null,
@@ -528,7 +529,7 @@ export function createMetricsLive(options = {}) {
       } catch (error) {
         sceneOff = null
         notify(
-          `订阅视口网格变更失败：${error instanceof Error ? error.message : String(error)}`,
+          t('metrics.failed-to-subscribe-to-viewport-mesh-changes-0', { 0: error instanceof Error ? error.message : String(error) }),
           'warn',
         )
       }
@@ -545,9 +546,7 @@ export function createMetricsLive(options = {}) {
       } catch (error) {
         siteOff = null
         notify(
-          `订阅 ${METRICS_SITE_SERVICE_ID} 失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('metrics.failed-to-subscribe-to-0-1', { 0: METRICS_SITE_SERVICE_ID, 1: error instanceof Error ? error.message : String(error) }),
           'warn',
         )
       }
@@ -559,9 +558,7 @@ export function createMetricsLive(options = {}) {
       } catch (error) {
         massOff = null
         notify(
-          `订阅 ${METRICS_MASS_SERVICE_ID} 失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          t('metrics.failed-to-subscribe-to-0-1', { 0: METRICS_MASS_SERVICE_ID, 1: error instanceof Error ? error.message : String(error) }),
           'warn',
         )
       }
@@ -652,7 +649,7 @@ export function createMetricsLive(options = {}) {
     },
     subscribe(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('metrics live subscribe(listener) 需要函数')
+        throw new TypeError(t('metrics.metrics-live-subscribe-listener-needs-a-function'))
       }
       listeners.add(listener)
       return () => {

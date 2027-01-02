@@ -106,7 +106,7 @@ export function createReferenceRibbonCommands(options = {}) {
       group: 'references',
       groupLabel: () => t('struct.group.references'),
       order: REFERENCE_RIBBON_ORDER.manage,
-      size: 'large',
+      size: 'small',
       icon: ICON_MANAGE,
       hint: t('struct.references.hint.manage'),
       enabled: workspaceAvailable,

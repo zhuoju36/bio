@@ -167,7 +167,6 @@
 `joints`、`interiorJoints?`（只对 frame 有意义，按 i→j 严格递增）、
 `surface?`（只对 surface，当前含 `behavior?`）、`sectionId?`、
 `linkPropertyId?`（v10，只对 link，引用 `linkProperties`）、
-`stiffness?`（旧线性简写，只对 link；无 `linkPropertyId` 时允许，迁移后不再写）、
 `prestrain?`（只对 cable）、`groupIds?`、`taper?`、`taperSegments?`、`segments?`、
 `beta?`（v10 对 link 生效；弧度，绕局部 1 轴）、`linkAxes?`（只对 link，`{x,y}` 非零且不平行）、
 `linkGround?`（只对 link，1 节点落地）、`offsets?`、`releases?`、`plasticHinge?`。
@@ -175,11 +174,12 @@
 约束要点：
 
 - `frame`/`surface`/`solid`/`cable` 必须引用相容的截面族；`link` 不使用截面，改用
-  `linkPropertyId`（或兼容的 `stiffness` 简写）。
+  非空且存在于 `linkProperties` 的 `linkPropertyId`。
 - Link 的 `joints` 长度只能是 2，或 1（仅当 `linkGround === true`）；1 节点但 `linkGround` 不为 true
   是校验错误。2 节点 Link 给 `linkGround` 也是校验错误。
-- `linkPropertyId` 与 `stiffness` 并存时，以 `linkPropertyId` 为准、`stiffness` 被忽略并给 warning；
-  `linkPropertyId` 悬空为硬错误，不能回退到 `stiffness`。
+- Link 缺少 `linkPropertyId` 报 `member-link-property-required`，构件上出现成员级 `stiffness`
+  报 `member-link-stiffness-not-applicable`（均为 error）。当前 v10 不再有内联六刚度兼容输入；
+  `linkPropertyId` 悬空仍是硬错误，不能回退到 `stiffness`。
 - 构件没有 `materialId`；材料经截面 parts 或 solid/cable 截面的 `materialId` 间接引用。
 - 两端释放导致机构、变截面参数非法、端部偏移/塑性铰参数越界等，由校验器在派生之前报告。
 
@@ -329,6 +329,10 @@ type LinkPropertyType =
 [ADR-0100](adr/0100-link-properties-local-axes-and-s2k-contract.md) /
 [ADR-0102](adr/0102-s2k-link-roundtrip-and-acceptance.md)。
 
+S2K 导入始终写 `linkPropertyId`；导出只为可导出的 `linkPropertyId` 写属性定义，不再为
+只有旧 `stiffness` 的连接合成 `linear` 属性，也不内联导出；`linkPropertyId` 缺失 /
+不可导出按现有错误 / 跳过语义处理。
+
 ### 2.6 v9 → v10 迁移（唯一白名单）
 
 迁移是 `bio-struct-analysis` 的**纯函数**、集中一处、所有打开入口共用（[ADR-0099](adr/0099-document-v10-and-migration.md)）：
@@ -349,9 +353,14 @@ type LinkPropertyType =
 - v9 中缺失 / 非正 / 畸形的 I 尺寸不在迁移阶段修复，由 v10 校验器报错；
 - 只在内存中迁移，保存时才写 v10；保存路径首次写 v10 前保留只读备份 `project.v9.bak.json`
   （已存在不覆盖）；
-- v10 仍接受 `link.stiffness` 作为线性简写（仅当没有 `linkPropertyId`）；两字段并存时
-  `linkPropertyId` 生效、`stiffness` 忽略并给 warning；规范写盘只用 `linkPropertyId` +
-  `linkProperties`。
+- 当前 v10 **不接受**成员级 `link.stiffness`：每个 Link 都必须有非空且存在于
+  `linkProperties` 的 `linkPropertyId`（缺失报 `member-link-property-required`；出现
+  `stiffness` 报 `member-link-stiffness-not-applicable`）。不再有“手写 / 测试可用六刚度简写”
+  或“并存时忽略 `stiffness` 并给 warning”的规则。
+- 历史数据迁移仍保留：v9→v10 迁移会把旧连接的六刚度转换为 `linear` 属性定义；迁移入口
+  加载早期 v10 内联连接时也做同样转换（能转换的生成 `linear` 属性、写 `linkPropertyId`、
+  删除 `stiffness`；已有 `linkPropertyId` 时只删除遗留 `stiffness`）。这属于历史数据迁移，
+  不是当前 v10 输入兼容；v6 只读投影为了输出旧格式仍可能写 `stiffness`，那只是历史视图。
 
 ### 2.7 校验和版本演进
 

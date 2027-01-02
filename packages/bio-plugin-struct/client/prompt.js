@@ -87,9 +87,9 @@ const STEP_STYLE =
  */
 function normalizeMessage(value, state) {
   if (typeof value === 'string' && value.trim() !== '') return value
-  if (state === 'command') return '命令进行中'
-  if (state === 'busy') return '正在处理…'
-  if (state === 'error') return '操作失败'
+  if (state === 'command') return t('struct.auto.bb89cc2d96')
+  if (state === 'busy') return t('struct.auto.88ee048c99')
+  if (state === 'error') return t('struct.auto.e14f17d198')
   return ''
 }
 
@@ -138,7 +138,7 @@ function normalizeOptions(options) {
       typeof option.reason === 'string' && option.reason.trim() !== ''
         ? option.reason.trim()
         : onSelect === null
-          ? '没有绑定操作'
+          ? t('struct.auto.72768ff615')
           : ''
     result.push({ label, onSelect, disabled, reason })
   }
@@ -177,7 +177,7 @@ export function createPromptBar(host) {
   }
   const doc = host.ownerDocument
   if (doc === null || typeof doc !== 'object' || typeof doc.createElement !== 'function') {
-    throw new Error('createPromptBar 的容器必须属于一个 Document')
+    throw new Error(t('struct.auto.b012ff536d'))
   }
 
   let destroyed = false
@@ -359,9 +359,9 @@ export function createPromptBar(host) {
       currentCancel = cancel
       host.append(makeButton(t('struct.prompt.cancel'), cancel, { danger: true }))
     } else if (spec.state === 'busy' && spec.cancel !== null) {
-      host.append(makeButton('取消', spec.cancel, { danger: true }))
+      host.append(makeButton(t('struct.auto.d1374e017e'), spec.cancel, { danger: true }))
     } else if (spec.state === 'error' && spec.cancel !== null) {
-      host.append(makeButton('取消', spec.cancel, { danger: true }))
+      host.append(makeButton(t('struct.auto.d1374e017e'), spec.cancel, { danger: true }))
     }
 
     return api

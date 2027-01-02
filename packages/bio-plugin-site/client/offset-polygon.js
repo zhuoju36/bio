@@ -59,6 +59,7 @@
  *   避免 `bySide: { eastn: 100 }` 这种拼写错误变成"没生效但没人发现"。
  */
 
+import { t } from './i18n.js'
 /** 输入环去重用的绝对容差（mm；只用来合并"同一个点写了两遍"）。 */
 const INPUT_EPSILON = 1e-9
 
@@ -91,10 +92,10 @@ const SIDE_ALIASES = Object.freeze({
 
 /** 方向键 → 中文标签。 */
 export const SIDE_LABELS = Object.freeze({
-  east: '东',
-  south: '南',
-  west: '西',
-  north: '北',
+  east: t('site.east'),
+  south: t('site.south'),
+  west: t('site.west'),
+  north: t('site.north'),
 })
 
 /** 闭包失败结果。 */
@@ -376,8 +377,8 @@ function sideFromKey(key) {
 
 /** 校验一条退距值；非法时返回可读 reason（键的原文带上，便于改配置）。 */
 function distanceEntry(key, value, field) {
-  if (!isFiniteNumber(value)) return { ok: false, reason: `${field}['${key}'] 必须是有限数（mm）` }
-  if (!(value > 0)) return { ok: false, reason: `${field}['${key}'] 必须大于 0（mm）；退距不接受 0 或负数` }
+  if (!isFiniteNumber(value)) return { ok: false, reason: t('site.0-1-must-be-a-finite-number-mm', { 0: field, 1: key }) }
+  if (!(value > 0)) return { ok: false, reason: t('site.0-1-must-be-greater-than-0-mm-setbacks-do-not', { 0: field, 1: key }) }
   return { ok: true, value }
 }
 
@@ -386,21 +387,21 @@ function normalizeBySide(value) {
   const bySide = new Map()
   const bySideEdge = new Map()
   if (value === undefined) return { ok: true, bySide, bySideEdge }
-  if (!isRecord(value)) return fail('退距规则 bySide 必须是对象 {方向或 edge-N: 距离}')
+  if (!isRecord(value)) return fail(t('site.setback-rule-byside-must-be-an-object-direction'))
   for (const key of Object.keys(value)) {
     const entry = distanceEntry(key, value[key], 'bySide')
     if (!entry.ok) return entry
     const edgeIndex = edgeIndexFromKey(key)
     if (edgeIndex !== undefined) {
-      if (bySideEdge.has(edgeIndex)) return fail(`bySide 里第 ${edgeIndex} 条边的退距给了两次`)
+      if (bySideEdge.has(edgeIndex)) return fail(t('site.the-setback-for-edge-0-is-given-twice-in-byside', { 0: edgeIndex }))
       bySideEdge.set(edgeIndex, entry.value)
       continue
     }
     const side = sideFromKey(key)
     if (side === undefined) {
-      return fail(`不认识的退距方向 bySide['${key}']：只接受 east/south/west/north（东/南/西/北）或 edge-N`)
+      return fail(t('site.unknown-setback-direction-byside-0-use-east', { 0: key }))
     }
-    if (bySide.has(side)) return fail(`bySide 里方向 ${side} 的退距给了两次`)
+    if (bySide.has(side)) return fail(t('site.the-setback-for-direction-0-is-given-twice-in', { 0: side }))
     bySide.set(side, entry.value)
   }
   return { ok: true, bySide, bySideEdge }
@@ -410,13 +411,13 @@ function normalizeBySide(value) {
 function normalizeByEdge(value) {
   const byEdge = new Map()
   if (value === undefined) return { ok: true, byEdge }
-  if (!isRecord(value)) return fail('退距规则 byEdge 必须是对象 {边序号: 距离}')
+  if (!isRecord(value)) return fail(t('site.setback-rule-byedge-must-be-an-object-edge'))
   for (const key of Object.keys(value)) {
     const entry = distanceEntry(key, value[key], 'byEdge')
     if (!entry.ok) return entry
     const edgeIndex = edgeIndexFromKey(key)
-    if (edgeIndex === undefined) return fail(`byEdge 的键 '${key}' 不是边序号；请写 1、2… 或 edge-1`)
-    if (byEdge.has(edgeIndex)) return fail(`byEdge 里第 ${edgeIndex} 条边的退距给了两次`)
+    if (edgeIndex === undefined) return fail(t('site.byedge-key-0-is-not-an-edge-index-use-1-2-or', { 0: key }))
+    if (byEdge.has(edgeIndex)) return fail(t('site.the-setback-for-edge-0-is-given-twice-in-byedge', { 0: edgeIndex }))
     byEdge.set(edgeIndex, entry.value)
   }
   return { ok: true, byEdge }
@@ -425,13 +426,13 @@ function normalizeByEdge(value) {
 /** 解析每条边的退距与 miterLimit。 */
 function resolveDistances(points, rules) {
   if (rules !== undefined && rules !== null && !isRecord(rules)) {
-    return fail('退距规则必须是对象 {default?, bySide?, byEdge?, miterLimit?}')
+    return fail(t('site.the-setback-rule-must-be-an-object-default'))
   }
   const record = isRecord(rules) ? rules : {}
   const allowed = new Set(['default', 'bySide', 'byEdge', 'miterLimit'])
   for (const key of Object.keys(record)) {
     if (!allowed.has(key)) {
-      return fail(`不认识的退距字段 ${key}：只接受 default / bySide / byEdge / miterLimit`)
+      return fail(t('site.unknown-setback-field-0-use-default-byside', { 0: key }))
     }
   }
 
@@ -443,7 +444,7 @@ function resolveDistances(points, rules) {
   }
   const miterLimit = record.miterLimit === undefined ? DEFAULT_MITER_LIMIT : record.miterLimit
   if (!isFiniteNumber(miterLimit) || !(miterLimit > 0)) {
-    return fail('miterLimit 必须是有限正数')
+    return fail(t('site.miterlimit-must-be-a-finite-positive-number'))
   }
 
   const sideRules = normalizeBySide(record.bySide)
@@ -457,7 +458,7 @@ function resolveDistances(points, rules) {
     sideRules.bySideEdge.size === 0 &&
     edgeRules.byEdge.size === 0
   ) {
-    return fail('缺少退距规则：请给默认退距 default，或按方向（east/south/west/north）或按边序号给退距')
+    return fail(t('site.missing-setback-rule-provide-a-default-a'))
   }
 
   const orientation = polygonOrientation(points)
@@ -472,7 +473,7 @@ function resolveDistances(points, rules) {
     if (distance === undefined) distance = defaultDistance
     if (distance === undefined) {
       return fail(
-        `第 ${edgeIndex} 条边（${SIDE_LABELS[side] ?? side}侧）没有退距：请给 default 或该边的退距`,
+        t('site.edge-0-1-side-has-no-setback-provide-default-or', { 0: edgeIndex, 1: SIDE_LABELS[side] ?? side }),
       )
     }
     distances.push(distance)
@@ -525,18 +526,18 @@ function turnDegrees(previousDir, currentDir) {
  * } | {ok:false, reason:string}}
  */
 export function offsetPolygon2d(points, rules = {}) {
-  if (!Array.isArray(points)) return fail('points 必须是闭合折线点数组 [x, y]')
+  if (!Array.isArray(points)) return fail(t('site.points-must-be-an-array-of-closed-polyline'))
   for (let index = 0; index < points.length; index += 1) {
-    if (!isPoint(points[index])) return fail(`points[${index}] 必须是有限坐标 [x, y]`)
+    if (!isPoint(points[index])) return fail(t('site.points-0-must-be-finite-coordinates-x-y', { 0: index }))
   }
   const cleaned = cleanRing(points)
   if (cleaned.length < 3) {
-    return fail(`退距至少需要 3 个不重合顶点（实际 ${cleaned.length} 个）`)
+    return fail(t('site.a-setback-needs-at-least-3-distinct-vertices', { 0: cleaned.length }))
   }
 
   const inputArea = signedArea2d(cleaned)
   if (!(Math.abs(inputArea) > 0)) {
-    return fail('多边形面积为零（退化：点共线或全部重合），无法生成退界线')
+    return fail(t('site.the-polygon-has-zero-area-degenerate-collinear'))
   }
   const orientation = inputArea > 0 ? 1 : -1
 
@@ -545,7 +546,7 @@ export function offsetPolygon2d(points, rules = {}) {
   // 叉积容差按多边形尺度缩放：1e-12 × 对角线²（mm 口径下 100 m 用地 ≈ 1e-2 mm²）。
   const tolerance = 1e-12 * Math.max(1, extent * extent)
   if (!isSimplePolygon2d(cleaned, tolerance)) {
-    return fail('多边形自交（或两个不相邻顶点重合），无法生成退界线；请先修红线')
+    return fail(t('site.the-polygon-self-intersects-or-two-non-adjacent'))
   }
 
   const resolved = resolveDistances(cleaned, rules)
@@ -559,7 +560,7 @@ export function offsetPolygon2d(points, rules = {}) {
     const dx = end[0] - start[0]
     const dy = end[1] - start[1]
     const length = Math.hypot(dx, dy)
-    if (!(length > 0)) return fail(`第 ${index + 1} 条边长度为零（相邻顶点重合）`)
+    if (!(length > 0)) return fail(t('site.edge-0-has-zero-length-adjacent-vertices', { 0: index + 1 }))
     const dir = [dx / length, dy / length]
     // 内法向：CCW 内部在左侧，CW 内部在右侧。
     const normal = orientation === 1 ? [-dir[1], dir[0]] : [dir[1], -dir[0]]
@@ -594,7 +595,7 @@ export function offsetPolygon2d(points, rules = {}) {
           kind: 'parallel-join',
           edge: index + 1,
           side: current.side,
-          message: `第 ${index + 1} 条边与上一条边共线且退距不同：用两点台阶连接（不做 miter）`,
+          message: t('site.edge-0-is-collinear-with-the-previous-edge-and', { 0: index + 1 }),
         })
       }
       continue
@@ -619,9 +620,9 @@ export function offsetPolygon2d(points, rules = {}) {
         limit,
         clippedDistance: limit,
         message:
-          `第 ${index + 1} 条边处的内角约 ${interiorAngleDeg.toFixed(1)}°，` +
-          `miter 长度 ${miterLength.toFixed(1)} mm 超过上限 ${limit.toFixed(1)} mm，` +
-          `已沿角平分线截断到 ${limit.toFixed(1)} mm（该角附近少退了一点）`,
+          t('site.the-interior-angle-at-edge-0-is-about-1', { 0: index + 1, 1: interiorAngleDeg.toFixed(1) }) +
+          t('site.the-miter-length-0-mm-exceeds-the-limit-1-mm', { 0: miterLength.toFixed(1), 1: limit.toFixed(1) }) +
+          t('site.truncated-to-0-mm-along-the-angle-bisector', { 0: limit.toFixed(1) }),
       })
       continue
     }
@@ -630,22 +631,22 @@ export function offsetPolygon2d(points, rules = {}) {
 
   const output = dedupeRing(ring)
   if (output.length < 3) {
-    return fail('退距后多边形退化（有效顶点不足 3 个）：退距量过大或红线过窄')
+    return fail(t('site.the-polygon-degenerated-after-the-setback-fewer'))
   }
 
   const outputArea = signedArea2d(output.map((entry) => entry.point))
   if (!(Math.abs(outputArea) > 0)) {
-    return fail('退距后多边形面积为零：退距量过大，红线被完全吃掉')
+    return fail(t('site.the-polygon-area-is-zero-after-the-setback'))
   }
   if ((outputArea > 0 ? 1 : -1) !== orientation) {
-    return fail('退距后多边形方向翻转：退距量过大（或退距后自交）')
+    return fail(t('site.the-polygon-reversed-orientation-after-the'))
   }
   const outputPoints = output.map((entry) => entry.point)
   if (!(Math.abs(outputArea) < Math.abs(inputArea))) {
-    return fail('退距后面积没有减小：退距方向或规则异常，已拒绝生成')
+    return fail(t('site.the-area-did-not-decrease-after-the-setback'))
   }
   if (!isSimplePolygon2d(outputPoints, tolerance)) {
-    return fail('退距后多边形自交：退距量在该处过大（尖角/窄边），请减小退距或先修红线')
+    return fail(t('site.the-polygon-self-intersects-after-the-setback'))
   }
 
   // 越界/反转检测：未截断的顶点必须仍在红线内部、且离边界不小于最小退距。
@@ -656,14 +657,14 @@ export function offsetPolygon2d(points, rules = {}) {
     const [x, y] = entry.point
     if (!pointInPolygon2d(x, y, cleaned, distanceTolerance)) {
       return fail(
-        '退距后多边形越出红线内部（尖角截断点落在红线外）：退距量过大或红线过窄，已拒绝生成',
+        t('site.the-polygon-extends-outside-the-boundary-after'),
       )
     }
     if (entry.clipped) continue
     if (distanceToPolygonBoundary(x, y, cleaned) < minDistance - distanceTolerance) {
       return fail(
-        '退距量超过红线内切尺寸：偏移线在内部交叉，退距后多边形已不是合法的内缩线；' +
-          '请减小退距或先修红线',
+        t('site.the-setback-exceeds-the-boundary-s-inscribed') +
+          t('site.reduce-the-setback-or-fix-the-boundary-first'),
       )
     }
   }

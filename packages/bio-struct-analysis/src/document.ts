@@ -5782,7 +5782,8 @@ export interface MemberTaperV8 {
  * 与 v6 {@link DocumentMember} 的差别：
  *  - `points` / `corners` / `vertices` 删除，改为 `joints`（顺序沿用原字段顺序）；
  *  - frame 增加 `interiorJoints`（T 形 / 中段交点，见 §3.1）；
- *  - `kind` 增加 `link`，用 `stiffness` 表达两结点之间的 6 个对角刚度；
+ *  - `kind` 增加 `link`；v10 起 link 通过 `linkPropertyId` 引用 `linkProperties`
+ *    中的六向刚度 / 本构定义（旧文件的成员级 `stiffness` 只由迁移转换）；
  *  - `kind` 增加 `cable`（P4-A），两结点、只受拉、只能非线性静力求解；
  *  - **`materialId` 删除**：材料由截面 parts 承载（ADR-0059 §3）；
  *  - `sectionId` 改为字符串 id，并同时覆盖 frame / surface / cable 等各族截面。
@@ -5836,19 +5837,11 @@ export interface DocumentMemberV8 {
    */
   readonly sectionId?: string
   /**
-   * Link 的两结点之间 6 个对角刚度（**全局坐标**，N/m / N·m/rad）；
-   * 只有 `kind: 'link'` 允许出现，语义与 {@link DocumentLink.stiffness} 相同。
-   *
-   * **v10 兼容简写**：仅为没有 `linkPropertyId` 的 Link 保留（手写 / 测试输入）。
-   * 规范写盘使用 `linkPropertyId` + `linkProperties`；若两者同时存在，以
-   * `linkPropertyId` 为准、忽略 `stiffness` 并给 warning（校验器与派生同口径）。
-   */
-  readonly stiffness?: SixDof
-  /**
    * 引用的 Link 属性（`linkProperties[].id`）；只有 `kind: 'link'` 允许出现。
    *
-   * 与 `stiffness` 相比它是 v10 的规范方式：可表达非线性 / 耦合 / 隔震属性，
-   * 并由多个 Link 共享。迁移把旧的 `stiffness` 包装成一条 `linear` 属性。
+   * v10 起 Link **必须**引用属性库（`linkProperties`）：可表达非线性 / 耦合 /
+   * 隔震属性，并由多个 Link 共享。旧文件的六分量 `stiffness` 只在迁移入口
+   * 读取并转换为 `linear` 属性，不再作为当前格式的兼容输入。
    */
   readonly linkPropertyId?: string
   /**

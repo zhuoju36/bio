@@ -20,13 +20,20 @@
  * 不替用户猜规范口径：`category` 在文档层是可选字段，缺省 = 未分类（界面显示
  * 「未分类」）。用户选了具体类别才写进文档，且该字段进 `inputHash`
  * （改类别会让旧结果过期，ADR-0024 §4）。
+ *
+ * ## 自动生成入口
+ *
+ * 原荷载页的「生成组合」Ribbon 按钮移入左侧列表头部（与「+ 新建」并列）；
+ * 生成是文档写操作，按钮随锁定 / 求解禁用，成功后重读文档并刷新左侧列表。
  */
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { uniqueDefinitionName } from './definition-defaults.js'
 import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import { CASE_TYPE_LABELS } from './case-dialog.js'
+import { createCombinationGenerator } from './combination-generation.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import {
   createDialogKit,
@@ -117,6 +124,50 @@ export function blankCombinationDraft(overrides = {}) {
     factors: [],
     ...overrides,
   }
+}
+
+/**
+ * 新建组合的默认草稿：唯一名称，并在有工况时自动引用第一条兼容工况
+ * （系数 1）。没有 compatible linear-add 工况时退到 envelope；因而不把
+ * 非线性/时程工况硬塞进线性叠加。
+ */
+export function newCombinationDraft(document, options = {}) {
+  const existingNames = (Array.isArray(document?.loadCombinations)
+    ? document.loadCombinations
+    : []
+  )
+    .map((item) => (item !== null && typeof item === 'object' ? item.name : undefined))
+    .filter((name) => typeof name === 'string' && name !== '')
+  const cases = [...casesByName(document).values()]
+  const linearCase = cases.find(
+    (loadCase) =>
+      loadCase !== null &&
+      typeof loadCase === 'object' &&
+      loadCase.type !== 'nonlinear-static' &&
+      loadCase.type !== 'time-history',
+  )
+  const fallback = linearCase ?? cases[0]
+  const name =
+    typeof options.name === 'string' && options.name.trim() !== ''
+      ? options.name
+      : uniqueDefinitionName(
+          t('workbench.default-name.combination'),
+          existingNames,
+        )
+  return blankCombinationDraft({
+    name,
+    ...(fallback === undefined
+      ? {}
+      : {
+          kind:
+            linearCase !== undefined
+              ? 'linear-add'
+              : fallback.type === 'response-spectrum'
+                ? 'linear-add'
+                : 'envelope',
+          factors: [{ caseName: String(fallback.name), factor: '1' }],
+        }),
+  })
 }
 
 /** 从文档里的一条既有组合生成草稿。 */
@@ -442,18 +493,20 @@ export function openCombinationDialog(api, options = {}) {
   // 左侧列表只是让用户能看见/切换已有组合；误点一下不该把编辑态带偏。
   let draft =
     existing === undefined || existing === null
-      ? blankCombinationDraft({
+      ? newCombinationDraft(currentDocument, {
           ...(typeof options.defaultName === 'string' ? { name: options.defaultName } : {}),
         })
       : draftFromCombination(existing)
   let editingName = typeof existing?.name === 'string' ? existing.name : undefined
   let saving = false
+  let generating = false
   let dirty = false
   let closed = false
   let disposeDocumentChanged = () => {}
   let stopDeleteLock = () => {}
   let stopApplyLock = () => {}
   let stopOkLock = () => {}
+  let stopGenerateLock = () => {}
 
   const handle = openWorkbenchDialog(api, {
     id: COMBINATION_DIALOG_ID,
@@ -467,12 +520,13 @@ export function openCombinationDialog(api, options = {}) {
       if (!dirty || closed) return true
       const confirm = resolveConfirm(api, options.confirm)
       if (confirm === undefined) return true
-      return confirm('荷载组合有未保存的修改，确定关闭？')
+      return confirm(t('workbench.auto.3ce117d52b'))
     },
     onClose: () => {
       stopDeleteLock()
       stopApplyLock()
       stopOkLock()
+      stopGenerateLock()
       closed = true
       disposeDocumentChanged()
       disposeDocumentChanged = () => {}
@@ -487,9 +541,32 @@ export function openCombinationDialog(api, options = {}) {
   const layout = kit.element('div', 'bio-dialog-split combination-dialog-layout')
   const listPane = kit.element('div', 'bio-dialog-list-pane combination-list-pane')
   const listHost = kit.element('div', 'combination-list')
-  listPane.append(listHost)
   layout.append(listPane, root)
   handle.body.append(layout)
+
+  // 左侧列表头部固定：新建与「生成组合」都是组合定义的入口，生成后列表原地刷新。
+  const listHeader = kit.element('div', 'bio-form-toolbar combination-list-header')
+  const listTitle = kit.element('div', 'bio-dialog-list-title combination-list-title', '')
+  const newButton = kit.button({
+    label: t('workbench.case.dialog.new'),
+    className: 'combination-list-new',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      void startNewCombination()
+    },
+  })
+  const generateButton = kit.button({
+    label: t('workbench.load.generate'),
+    className: 'combination-generate',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      void runGenerate()
+    },
+  })
+  listHeader.append(listTitle, newButton.element, generateButton.element)
+  listPane.append(listHeader, listHost)
 
   const nameInput = kit.text({ className: 'combination-name', value: draft.name })
   const kindSelect = kit.select({
@@ -603,6 +680,7 @@ export function openCombinationDialog(api, options = {}) {
   stopDeleteLock = bindLockedButton(deleteButton, options.store).stop
   stopApplyLock = bindLockedButton(applyButton, options.store).stop
   stopOkLock = bindLockedButton(okButton, options.store).stop
+  stopGenerateLock = bindLockedButton(generateButton, options.store).stop
   handle.footer.append(
     footerError,
     deleteButton.element,
@@ -657,26 +735,10 @@ export function openCombinationDialog(api, options = {}) {
   /** 左列表：重建"文档里现有组合"。 */
   function renderList() {
     listHost.replaceChildren()
-    const header = kit.element('div', 'bio-form-toolbar combination-list-header')
-    header.append(
-      kit.element(
-        'div',
-        'bio-dialog-list-title combination-list-title',
-        t('workbench.combination.dialog.list-title', { count: combinationsOfDocument().length }),
-      ),
-    )
-    const newButton = kit.button({
-      label: t('workbench.case.dialog.new'),
-      className: 'combination-list-new',
-      size: 'sm',
-      variant: 'secondary',
-      onClick: () => {
-        void startNewCombination()
-      },
-    })
-    header.append(newButton.element)
-    listHost.append(header)
     const combinations = combinationsOfDocument()
+    listTitle.textContent = t('workbench.combination.dialog.list-title', {
+      count: combinations.length,
+    })
     if (combinations.length === 0) {
       listHost.append(
         kit.note(
@@ -714,13 +776,13 @@ export function openCombinationDialog(api, options = {}) {
       }
     }
     editingName = undefined
-    draft = blankCombinationDraft()
+    draft = newCombinationDraft(currentDocument)
     dirty = false
     footerError.textContent = ''
-    nameInput.setValue('')
-    kindSelect.setValue('linear-add')
-    categorySelect.setValue('')
-    responseSpectrumRuleSelect.setValue('')
+    nameInput.setValue(draft.name)
+    kindSelect.setValue(draft.kind)
+    categorySelect.setValue(draft.category)
+    responseSpectrumRuleSelect.setValue(draft.responseSpectrumRule)
     renderFactors()
     renderList()
     refresh()
@@ -776,7 +838,7 @@ export function openCombinationDialog(api, options = {}) {
       const row = draft.factors[index] ?? { caseName: '', factor: '1' }
       const rowNode = kit.element('div', `combination-factor-row combination-factor-row-${index}`)
       const choices = [
-        { value: '', label: '请选择…' },
+        { value: '', label: t('workbench.auto.389bb91670') },
         ...known.map((loadCase) => ({
           value: loadCase.name,
           label: `${loadCase.name}（${CASE_TYPE_LABELS[loadCase.type] ?? loadCase.type}）`,
@@ -849,9 +911,11 @@ export function openCombinationDialog(api, options = {}) {
     const first = errors[0]
     errorLine.textContent = first === undefined ? '' : first.message
     errorLine.title = errors.map((error) => error.message).join('\n')
-    applyButton.setDisabled(saving || errors.length > 0)
-    okButton.setDisabled(saving || errors.length > 0)
-    deleteButton.setDisabled(saving || editingName === undefined)
+    applyButton.setDisabled(saving || generating || errors.length > 0)
+    okButton.setDisabled(saving || generating || errors.length > 0)
+    deleteButton.setDisabled(saving || generating || editingName === undefined)
+    generateButton.setDisabled(saving || generating)
+    newButton.setDisabled(saving || generating)
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
@@ -877,6 +941,42 @@ export function openCombinationDialog(api, options = {}) {
     dirty = true
     refresh()
   })
+
+  /** 生成组合：入口在左侧列表头部，成功后就地刷新当前组合列表。 */
+  async function runGenerate() {
+    if (saving || generating) return false
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      return false
+    }
+    footerError.textContent = ''
+    generating = true
+    refresh()
+    try {
+      const controller = createCombinationGenerator({
+        api,
+        source,
+        store: options.store,
+        notify: (message, kind = 'info') => {
+          if (kind === 'error') footerError.textContent = message
+          try {
+            api.notify?.(message, kind)
+          } catch (error) {
+            console.error('[bio-workbench-client] 提示条写入失败', error)
+          }
+        },
+        onGenerated: () => {
+          syncDocument()
+          renderList()
+          options.onSaved?.(undefined)
+        },
+      })
+      return await controller.generate()
+    } finally {
+      generating = false
+      refresh()
+    }
+  }
 
   /** 删除当前组合：仍被其他对象引用时服务端拒绝，窗口保持打开显示原因。 */
   async function remove() {
@@ -923,7 +1023,7 @@ export function openCombinationDialog(api, options = {}) {
     options.onSaved?.(undefined)
     api.setStatus?.(t('workbench.combination.dialog.deleted', { name: editingName }))
     editingName = undefined
-    draft = blankCombinationDraft()
+    draft = newCombinationDraft(currentDocument)
     dirty = false
     nameInput.setValue(draft.name)
     kindSelect.setValue(draft.kind)
@@ -1031,7 +1131,7 @@ export function openCombinationDialog(api, options = {}) {
         } else if (editingName !== undefined) {
           // 当前组合被外部删掉了：退回新建状态，不把旧草稿说成仍存在。
           editingName = undefined
-          draft = blankCombinationDraft()
+          draft = newCombinationDraft(currentDocument)
           nameInput.setValue(draft.name)
           kindSelect.setValue(draft.kind)
           categorySelect.setValue(draft.category)

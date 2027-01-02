@@ -233,11 +233,16 @@ test('Link 属性 delete：被 Link 引用时拒绝并点名构件；解除后�
   assert.match(inUse.message, new RegExp(`#${String(memberId)}`))
   assert.equal(store.getLinkProperty(created.id)?.name, '隔震垫', '被拒绝时属性仍在')
 
-  // 先把 Link 改到 stiffness 简写（清掉 linkPropertyId），再删属性。
+  // 先把 Link 改引用到另一条属性，再删原属性（v10 Link 不能清掉 linkPropertyId）。
+  const replacement = store.addLinkProperty({
+    id: '',
+    name: '备用弹簧',
+    type: 'linear',
+    directions: { U2: { effectiveStiffness: 2e6 } },
+  })
   store.updateMemberV8(memberId, {
-    linkPropertyId: null,
-    stiffness: [0, 0, 1e6, 0, 0, 0],
-  } as never)
+    linkPropertyId: replacement,
+  })
   const removed = okResult(linkPropertyRequest(service, { action: 'remove', name: '隔震垫' }))
   assert.equal(removed.action, 'delete')
   assert.equal(removed.id, created.id)

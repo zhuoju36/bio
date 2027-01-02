@@ -15,7 +15,7 @@
  *
  * ## 树/属性面板怎么改文档
  *
- * 不直接 POST：连接的写入口与刚度对话框都在 `bio-plugin-struct`（视口插件），
+ * 不直接 POST：连接的写入口与连接编辑对话框都在 `bio-plugin-struct`（视口插件），
  * 这里只派发窗口事件 `bio:struct-link-edit` / `bio:struct-link-delete`。
  * `detail.handled` 由接住的一方置 true；没有视口时如实提示"当前没有连接编辑器"，
  * 而不是点一下什么都不发生。
@@ -33,20 +33,11 @@ import { guardDialogEntry } from './lock-rules.js'
 import { jointPointOf, memberJointIds, membersById } from './nodes.js'
 import { toDisplayAngle } from './units.js'
 
-/** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
+/** 工作台 → 视口：请求打开连接编辑对话框。`detail = { link, handled }`。 */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'
 
 /** 工作台 → 视口：请求删除一条连接。`detail = { id, handled }`。 */
 export const LINK_DELETE_EVENT = 'bio:struct-link-delete'
-
-const LINK_AXES = Object.freeze([
-  { key: 'k1', axis: 'UX', kind: 'translation', unit: 'N/m' },
-  { key: 'k2', axis: 'UY', kind: 'translation', unit: 'N/m' },
-  { key: 'k3', axis: 'UZ', kind: 'translation', unit: 'N/m' },
-  { key: 'k4', axis: 'RX', kind: 'rotation', unit: 'N·m/rad' },
-  { key: 'k5', axis: 'RY', kind: 'rotation', unit: 'N·m/rad' },
-  { key: 'k6', axis: 'RZ', kind: 'rotation', unit: 'N·m/rad' },
-])
 
 function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -70,34 +61,6 @@ export function formatLinkPoint(point) {
   return `(${normalized.map((value) => value.toFixed(3)).join(', ')})`
 }
 
-/** 刚度数值的紧凑写法：`1e6` / `0.5` / `1000`（与视口对话框同一口径）。 */
-export function formatStiffnessNumber(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  if (value === 0) return '0'
-  const magnitude = Math.abs(value)
-  if (magnitude >= 1e4 || magnitude < 1e-3) {
-    return value
-      .toExponential()
-      .replace('e+', 'e')
-      .replace('e-0', 'e-')
-  }
-  return String(value)
-}
-
-/** 树/属性面板的刚度摘要：只列非零分量（全 0 时明确说"不连接"）。 */
-export function linkStiffnessSummary(link) {
-  const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
-  const parts = []
-  for (const [index, spec] of LINK_AXES.entries()) {
-    const value = finiteNumber(stiffness[index])
-    if (value === undefined || value === 0) continue
-    parts.push(`${spec.key}=${formatStiffnessNumber(value)} ${spec.unit}`)
-  }
-  return parts.length === 0
-    ? t('workbench.link.no-stiffness')
-    : parts.join(' · ')
-}
-
 /** 树条目用的紧凑坐标：`(0, 0, 0)`（默认 248px 左栏放不下三位小数）。 */
 export function formatLinkPointCompact(point) {
   const normalized = normalizePoint(point)
@@ -106,11 +69,11 @@ export function formatLinkPointCompact(point) {
 }
 
 /**
- * 模型树条目副标题：**刚度摘要在前**，两端坐标在后。
+ * 模型树条目副标题：**连接属性摘要在前**，两端坐标在后。
  *
- * 顺序不是随意：左栏宽度有限，刚度摘要（`k3=1e6 N/m`）是用户扫这一行的
- * 主要目的，坐标用于定位。完整文本（三位小数 + 全部非零分量）同时放在行的
- * `title` 悬停提示里，截断不丢信息。
+ * 顺序不是随意：左栏宽度有限，连接属性（名称 / 类型或"未设置 / 已缺失"）
+ * 是用户扫这一行的主要目的，坐标用于定位。完整文本同时放在行的 `title`
+ * 悬停提示里，截断不丢信息。
  */
 export function linkTreeDetail(document, link) {
   const positions = linkJointPoints(document, link)
@@ -119,10 +82,7 @@ export function linkTreeDetail(document, link) {
     link?.linkGround === true || memberJointIds(link).length === 1
       ? t('workbench.link.ground-label')
       : formatLinkPointCompact(positions[1])
-  const summary =
-    typeof link?.linkPropertyId === 'string' && link.linkPropertyId !== ''
-      ? (linkPropertyBriefText(document, link) ?? linkStiffnessSummary(link))
-      : linkStiffnessSummary(link)
+  const summary = linkPropertyBriefText(document, link)
   return t('workbench.link.detail', {
     first,
     second,
@@ -157,27 +117,6 @@ export function linkTreeLabel(link) {
   return t('workbench.link.label', { id: id === undefined ? '?' : String(id) })
 }
 
-/**
- * 属性面板的 6 行刚度：带单位，0 显示为"不连接"。
- *
- * 返回 `{axis, kind, unit, value, notConnected}`，由面板决定怎么排版；
- * 面板不自己判断 0（"0 就是不连接"只写在契约一处）。
- */
-export function linkStiffnessRows(link) {
-  const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
-  return LINK_AXES.map((spec, index) => {
-    const value = finiteNumber(stiffness[index])
-    const notConnected = value === undefined || value === 0
-    return {
-      axis: spec.axis,
-      kind: spec.kind,
-      unit: spec.unit,
-      notConnected,
-      value: notConnected ? t('workbench.link.not-connected') : `${formatStiffnessNumber(value)} ${spec.unit}`,
-    }
-  })
-}
-
 /* ─────────────── v10 Link 构件字段（ADR-0100）的只读显示 ─────────────── */
 
 /** Link 的 β（弧度存储）显示文本：与构件 β 同一显示口径（度）。 */
@@ -209,12 +148,19 @@ export function linkGroundText(link) {
 /**
  * Link 属性（`linkPropertyId` → `document.linkProperties`）的显示行。
  *
- * 只有 `linkPropertyId` 存在时才走属性库；没有引用时返回 `undefined`，调用方
- * 继续显示 legacy 六刚度（兼容旧文档 / 旧构造）。
+ * v10 起连接只显示属性引用：已引用但缺失 / 未设置都明确给出提示，
+ * 不再回退到旧六刚度简写。
  */
 export function linkPropertyRowsOf(document, link) {
   const id = typeof link?.linkPropertyId === 'string' ? link.linkPropertyId : ''
-  if (id === '') return undefined
+  if (id === '') {
+    return [
+      {
+        label: t('workbench.link.property'),
+        value: t('workbench.link.property-unset'),
+      },
+    ]
+  }
   const property = linkPropertyOf(document, id)
   if (property === undefined) {
     return [
@@ -227,10 +173,10 @@ export function linkPropertyRowsOf(document, link) {
   return linkPropertySummaryRows(property).map((row) => ({ label: row.label, value: row.value }))
 }
 
-/** Link 属性 / legacy 刚度的一句话摘要（模型树用）。 */
+/** Link 属性的一句话摘要（模型树用）；未设置 / 缺失时也明确说明。 */
 export function linkPropertyBriefText(document, link) {
   const id = typeof link?.linkPropertyId === 'string' ? link.linkPropertyId : ''
-  if (id === '') return undefined
+  if (id === '') return t('workbench.link.property-unset')
   const property = linkPropertyOf(document, id)
   if (property === undefined) return t('workbench.link.property-missing', { id })
   return `${t('workbench.link.property')}：${String(property.name ?? id)}（${linkPropertyTypeLabel(property.type)}）`
@@ -266,11 +212,11 @@ export function linkWarnings(warnings, linkId) {
  * 深拷贝一条 Link（跨包事件只传值；接收方改不动面板里的文档对象）。
  *
  * 视口编辑对话框仍收 v6 的 `positions`，所以 v7 的 `joints` 在这里换算成坐标
- * （编辑端点本阶段未切）。id / name / stiffness 原样保留。
+ * （编辑端点本阶段未切）。id / name / linkPropertyId / β / 局部轴 / 落地原样保留；
+ * v10 的连接不再携带六刚度简写。
  */
 function copyLink(document, link) {
   const positions = linkJointPoints(document, link)
-  const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
   const axes = link?.linkAxes
   return {
     ...(finiteNumber(link?.id) === undefined ? {} : { id: finiteNumber(link.id) }),
@@ -278,7 +224,6 @@ function copyLink(document, link) {
     positions: positions.map((point) =>
       Array.isArray(point) ? [point[0], point[1], point[2]] : point,
     ),
-    stiffness: stiffness.map((value) => value),
     ...(typeof link?.beta === 'number' && Number.isFinite(link.beta) ? { beta: link.beta } : {}),
     ...(axes !== null &&
     typeof axes === 'object' &&
@@ -303,7 +248,7 @@ function defaultWindow() {
 }
 
 /**
- * 请求打开连接的刚度对话框（模型树点击 / 属性面板「编辑刚度…」）。
+ * 请求打开连接编辑对话框（模型树点击 / 属性面板的编辑入口）。
  *
  * @returns {boolean} 是否被视口接住
  */
@@ -359,7 +304,7 @@ export async function requestLinkDelete(view, link, targetWindow = defaultWindow
     view?.api,
     resolveConfirm(view),
     t('workbench.link.delete-confirm', { id: String(id) }),
-    { title: '删除连接', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+    { title: t('workbench.confirm.delete-link-title'), detail: t('workbench.confirm.undo-detail'), confirmLabel: t('workbench.confirm.delete-label'), tone: 'danger' },
   )
   if (!accepted) return false
   if (
