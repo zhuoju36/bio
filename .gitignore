@@ -45,4 +45,5 @@ packages/bio-desktop/packager-tmp/
 .ui-e2e-tmp/
 .desktop-e2e-tmp/
 .suite-plugin-e2e-tmp/
+.bundle-plugin-e2e-tmp/
 tests/e2e-ui/.electron-tools/
